@@ -19,11 +19,29 @@ fn image_file() -> Result<Option<DynamicImage>> {
     Ok(image_source()?.map(|(image, _)| image))
 }
 fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::ImageInfo)>> {
+    use std::io::Read;
+    #[cfg(target_os = "macos")]
+    let extensions = ["png", "jpg", "jpeg", "heic", "heif"];
+    #[cfg(not(target_os = "macos"))]
+    let extensions = ["png", "jpg", "jpeg"];
     if let Some(path) = rfd::FileDialog::new()
-        .add_filter("Immagine", &["png", "jpg", "jpeg"])
+        .add_filter("Immagine", &extensions)
         .pick_file()
     {
-        Ok(Some(studio_pdf::image_layout::decode(&fs::read(path)?)?))
+        let mut bytes = Vec::new();
+        fs::File::open(&path)?
+            .take(64 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        #[cfg(target_os = "macos")]
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif"))
+        {
+            let image = continuity::heif_from_file(&bytes)?;
+            let info = studio_pdf::image_layout::ImageInfo::from_image(&image);
+            return Ok(Some((image, info)));
+        }
+        Ok(Some(studio_pdf::image_layout::decode(&bytes)?))
     } else {
         Ok(None)
     }

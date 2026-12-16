@@ -226,7 +226,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "ocrimage",
-        "Riconosci il testo di un’immagine PNG o JPEG con Apple Vision.",
+        "Riconosci il testo di un’immagine PNG, JPEG o HEIC/HEIF con Apple Vision.",
     ),
     (
         "ocrsettings",
@@ -251,7 +251,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("text", "Fai clic sul foglio e scrivi una riga di testo."),
     (
         "image",
-        "Inserisci un’immagine PNG o JPEG con le sue proporzioni. Le misure si regolano nel pannello Modifica immagine.",
+        "Inserisci un’immagine PNG, JPEG o HEIC/HEIF con le sue proporzioni. Le misure si regolano nel pannello Modifica immagine.",
     ),
     (
         "select",

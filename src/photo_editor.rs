@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use studio_pdf::photo::Editor;
+use studio_pdf::photo::{level_frame, suggested_level, Adjustments, Corners, Edge, Editor, FRAME};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Target {
@@ -31,9 +31,13 @@ enum Tool {
     Clone,
     Erase,
     Restore,
+    Heal,
 }
 enum Operation {
     Preview,
+    Filter(Filter),
+    Reset,
+    Edge(Edge),
     Crop([u32; 4]),
     Rotate,
     Stroke {
@@ -55,7 +59,7 @@ struct Completion {
     target: Target,
     generation: u64,
     editor: Option<Editor>,
-    preview: Option<ColorImage>,
+    preview: Option<::image::RgbaImage>,
     error: Option<String>,
 }
 enum Gesture {
@@ -63,6 +67,124 @@ enum Gesture {
     Stroke(Vec<[f32; 2]>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Retouch,
+    Adjust,
+    Level,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    Adjust(Adjustments),
+    Rectify(Corners),
+}
+
+impl Filter {
+    fn apply(self, editor: &mut Editor) -> Result<()> {
+        match self {
+            Self::Adjust(values) => editor.adjust(values),
+            Self::Rectify(points) => editor.rectify(points),
+        }
+    }
+}
+
+struct Sample {
+    generation: u64,
+    filter: Filter,
+    result: std::result::Result<ColorImage, String>,
+}
+
+#[derive(Default)]
+struct Preview {
+    source: Option<Arc<::image::RgbaImage>>,
+    pending: Option<mpsc::Receiver<Sample>>,
+    rendered: Option<(Filter, TextureHandle)>,
+    failed: Option<Filter>,
+}
+
+impl Preview {
+    /// Una sola anteprima in volo. I cursori possono cambiare mentre viene
+    /// elaborata. Si scartano risultati relativi a valori o revisioni superati.
+    fn show(
+        &mut self,
+        ctx: &Context,
+        generation: u64,
+        requested: Option<Filter>,
+    ) -> Option<String> {
+        let mut failure = None;
+        if let Some(result) = self.pending.as_ref().map(|worker| worker.try_recv()) {
+            match result {
+                Ok(sample) => {
+                    self.pending = None;
+                    if sample.generation == generation && requested == Some(sample.filter) {
+                        match sample.result {
+                            Ok(bitmap) => {
+                                self.rendered = Some((
+                                    sample.filter,
+                                    ctx.load_texture(
+                                        "Anteprima regolazioni",
+                                        bitmap,
+                                        TextureOptions::LINEAR,
+                                    ),
+                                ));
+                                self.failed = None;
+                            }
+                            Err(e) => {
+                                self.failed = requested;
+                                failure = Some(e);
+                            }
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.failed = requested;
+                    failure = Some("Anteprima interrotta. Azzera le regolazioni e riprova.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let Some(filter) = requested else {
+            self.rendered = None;
+            self.failed = None;
+            return failure;
+        };
+        if self.pending.is_some()
+            || self.failed == requested
+            || self
+                .rendered
+                .as_ref()
+                .is_some_and(|(key, _)| *key == filter)
+        {
+            return failure;
+        }
+        let source = self.source.clone()?;
+        let (sender, receiver) = mpsc::channel();
+        self.pending = Some(receiver);
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<ColorImage> {
+                let thumb = scaled(&source, 880);
+                let rendered = match filter {
+                    Filter::Adjust(settings) => settings.apply(&thumb)?,
+                    Filter::Rectify(points) => {
+                        studio_pdf::photo::preview_rectification(&thumb, points)?
+                    }
+                };
+                Ok(bitmap(&rendered))
+            })()
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Sample {
+                generation,
+                filter,
+                result,
+            });
+            repaint.request_repaint();
+        });
+        failure
+    }
+}
 pub(super) struct PhotoEditor {
     target: Target,
     selection: Selection,
@@ -72,6 +194,17 @@ pub(super) struct PhotoEditor {
     cancelled: Arc<AtomicBool>,
     generation: u64,
     texture: Option<TextureHandle>,
+    original: Option<TextureHandle>,
+    comparing: bool,
+    panel: Panel,
+    preview: Preview,
+    values: Adjustments,
+    angle: f32,
+    perspective: bool,
+    corners: Corners,
+    corner_drag: Option<usize>,
+    show_correction: bool,
+    apply_on_complete: bool,
     pixels: [u32; 2],
     tool: Tool,
     radius: f32,
@@ -89,8 +222,17 @@ impl Drop for PhotoEditor {
     }
 }
 
-fn preview(image: &::image::RgbaImage) -> ColorImage {
-    let thumb = ::image::imageops::thumbnail(image, 1600, 1600);
+fn scaled(image: &::image::RgbaImage, limit: u32) -> ::image::RgbaImage {
+    let (w, h) = image.dimensions();
+    let longest = w.max(h);
+    if longest <= limit {
+        return image.clone();
+    }
+    let side = |v: u32| ((v * limit + longest / 2) / longest).max(1);
+    ::image::imageops::thumbnail(image, side(w), side(h))
+}
+
+fn bitmap(thumb: &::image::RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied(
         [thumb.width() as usize, thumb.height() as usize],
         thumb.as_raw(),
@@ -100,6 +242,15 @@ fn preview(image: &::image::RgbaImage) -> ColorImage {
 fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
     match operation {
         Operation::Preview => Ok(()),
+        Operation::Filter(filter) => filter.apply(editor),
+        Operation::Reset => {
+            editor.reset();
+            Ok(())
+        }
+        Operation::Edge(edge) => {
+            editor.refine(edge);
+            Ok(())
+        }
         Operation::Crop(area) => editor.crop(area),
         Operation::Rotate => editor.rotate_clockwise(),
         Operation::Stroke {
@@ -112,6 +263,7 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
             Tool::Clone => editor.clone_stroke(source, &points, radius, opacity),
             Tool::Erase => editor.erase_stroke(&points, radius, opacity),
             Tool::Restore => editor.restore_stroke(&points, radius, opacity),
+            Tool::Heal => editor.heal_stroke(&points, radius, opacity),
             Tool::Crop => Ok(()),
         },
         Operation::Background => {
@@ -147,6 +299,17 @@ impl PhotoEditor {
             cancelled: Arc::new(AtomicBool::new(false)),
             generation: 0,
             texture: None,
+            original: None,
+            comparing: false,
+            panel: Panel::Retouch,
+            preview: Preview::default(),
+            values: Adjustments::default(),
+            angle: 0.,
+            perspective: false,
+            corners: FRAME,
+            corner_drag: None,
+            show_correction: false,
+            apply_on_complete: false,
             pixels,
             tool: if locked { Tool::Erase } else { Tool::Crop },
             radius: 20.,
@@ -201,7 +364,7 @@ impl PhotoEditor {
             if cancelled.load(Ordering::Acquire) {
                 return;
             }
-            let bitmap = preview(editor.image());
+            let bitmap = scaled(editor.image(), 1600);
             let _ = sender.send(Completion {
                 target,
                 generation,
@@ -220,7 +383,12 @@ impl PhotoEditor {
         if let Some(editor) = self.working.take() {
             if matches!(
                 operation,
-                Operation::Crop(_) | Operation::Rotate | Operation::Undo | Operation::Redo
+                Operation::Crop(_)
+                    | Operation::Rotate
+                    | Operation::Undo
+                    | Operation::Redo
+                    | Operation::Reset
+                    | Operation::Filter(Filter::Rectify(_))
             ) {
                 self.clone_source = None;
                 self.choosing_source = self.tool == Tool::Clone;
@@ -256,9 +424,22 @@ impl PhotoEditor {
         }
         self.working = completed.editor;
         self.error = completed.error;
-        if let Some(bitmap) = completed.preview {
-            self.texture =
-                Some(ctx.load_texture("Anteprima editor foto", bitmap, TextureOptions::LINEAR));
+        if self.error.is_none() {
+            self.clear_filter();
+        }
+        if let Some(thumb) = completed.preview {
+            let texture = ctx.load_texture(
+                "Anteprima editor foto",
+                bitmap(&thumb),
+                TextureOptions::LINEAR,
+            );
+            if self.original.is_none() {
+                self.original = Some(texture.clone());
+            }
+            self.texture = Some(texture);
+            self.preview.source = Some(Arc::new(thumb));
+            self.preview.rendered = None;
+            self.preview.failed = None;
         }
     }
 
@@ -360,12 +541,436 @@ impl PhotoEditor {
         }
     }
 
+    fn filter(&self) -> Option<Filter> {
+        match self.panel {
+            Panel::Adjust if self.values != Adjustments::default() => {
+                Some(Filter::Adjust(self.values))
+            }
+            Panel::Level if self.corners != FRAME => Some(Filter::Rectify(self.corners)),
+            Panel::Level if self.angle != 0. => level_frame(self.pixels, self.angle)
+                .ok()
+                .map(Filter::Rectify),
+            _ => None,
+        }
+    }
+
+    fn clear_filter(&mut self) {
+        self.values = Adjustments::default();
+        self.angle = 0.;
+        self.corners = FRAME;
+        self.corner_drag = None;
+        self.show_correction = false;
+        self.error = None;
+    }
+
+    fn corners_overlay(&mut self, ui: &mut Ui, rect: Rect) {
+        let screen = |[x, y]: [f32; 2]| rect.min + vec2(x, y) * rect.size();
+        // Gestisci anche un trascinamento completo in un solo frame.
+        for event in ui.input(|i| i.raw.events.clone()) {
+            match event {
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    pos,
+                    ..
+                } => {
+                    self.corner_drag = self
+                        .corners
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &point)| (i, screen(point).distance(pos)))
+                        .filter(|(_, dist)| *dist <= 14.)
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(i, _)| i);
+                }
+                Event::PointerMoved(pos)
+                | Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    pos,
+                    ..
+                } => {
+                    if let Some(i) = self.corner_drag {
+                        let p = (pos - rect.min) / rect.size();
+                        self.corners[i] = [p.x.clamp(0., 1.), p.y.clamp(0., 1.)];
+                        self.error = None;
+                    }
+                    if matches!(event, Event::PointerButton { .. }) {
+                        self.corner_drag = None;
+                    }
+                }
+                Event::PointerGone => self.corner_drag = None,
+                _ => {}
+            }
+        }
+        if self.corner_drag.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if ui.input(|i| i.pointer.hover_pos()).is_some_and(|position| {
+            self.corners
+                .iter()
+                .any(|&p| screen(p).distance(position) <= 14.)
+        }) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        self.paint_corners(ui, rect);
+    }
+
+    fn paint_corners(&self, ui: &Ui, rect: Rect) {
+        let points = self
+            .corners
+            .map(|[x, y]| rect.min + vec2(x, y) * rect.size());
+        for i in 0..4 {
+            ui.painter()
+                .line_segment([points[i], points[(i + 1) % 4]], Stroke::new(2_f32, BLUE));
+        }
+        for point in points {
+            ui.painter()
+                .circle(point, 7., WHITE, Stroke::new(2_f32, BLUE));
+        }
+    }
+
+    fn filters(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        ui.spacing_mut().slider_width = 138.;
+        if self.panel == Panel::Adjust {
+            for (name, value, min, max) in [
+                ("Luminosità", &mut self.values.brightness, -100., 100.),
+                ("Contrasto", &mut self.values.contrast, -100., 100.),
+                ("Saturazione", &mut self.values.saturation, -100., 100.),
+                ("Esposizione", &mut self.values.exposure, -3., 3.),
+                ("Nitidezza", &mut self.values.sharpness, 0., 100.),
+                ("Riduzione rumore", &mut self.values.denoise, 0., 100.),
+                ("Opacità", &mut self.values.opacity, 0., 100.),
+            ] {
+                ui.label(name);
+                let mut slider = Slider::new(value, min..=max);
+                slider = if name == "Esposizione" {
+                    slider.fixed_decimals(1).step_by(0.1).suffix(" EV")
+                } else {
+                    slider.integer().suffix(" %")
+                };
+                let response = ui.add(slider);
+                #[cfg(test)]
+                interaction::record(ui, name, response.rect);
+                if response.double_clicked() {
+                    *value = if name == "Opacità" { 100. } else { 0. };
+                }
+            }
+        } else {
+            ui.label(RichText::new("Inquadratura").strong());
+            ui.horizontal(|ui| {
+                for (value, label) in [(false, "Raddrizza"), (true, "Prospettiva")] {
+                    let response = ui.add_enabled(
+                        self.filter().is_none() || self.perspective == value,
+                        Button::selectable(self.perspective == value, label),
+                    );
+                    #[cfg(test)]
+                    interaction::record(ui, label, response.rect);
+                    if response.clicked() {
+                        self.perspective = value;
+                    }
+                }
+            });
+            ui.separator();
+            if self.perspective {
+                ui.label("Trascina i quattro punti blu sugli angoli del foglio fotografato.");
+                if button(
+                    ui,
+                    if self.show_correction {
+                        "Modifica angoli"
+                    } else {
+                        "Anteprima correzione"
+                    },
+                    self.corners != FRAME,
+                ) {
+                    self.show_correction = !self.show_correction;
+                    self.error = None;
+                }
+                ui.label(RichText::new("Il foglio riempirà il riquadro attuale. Le proporzioni del riquadro restano invariate.").small());
+            } else {
+                if button(
+                    ui,
+                    "Raddrizza automaticamente",
+                    self.preview.source.is_some(),
+                ) {
+                    if let Some(angle) = self
+                        .preview
+                        .source
+                        .as_ref()
+                        .and_then(|src| suggested_level(src))
+                    {
+                        self.angle = angle;
+                        self.error = if angle == 0. {
+                            Some("Le linee rilevate sono già orizzontali.".into())
+                        } else {
+                            None
+                        };
+                    } else {
+                        self.error = Some(
+                            "Nessuna linea orizzontale netta. Regola l’inclinazione a mano.".into(),
+                        );
+                    }
+                }
+                ui.label("Inclinazione");
+                if ui
+                    .add(
+                        Slider::new(&mut self.angle, -15.0..=15.0)
+                            .fixed_decimals(1)
+                            .step_by(0.1)
+                            .suffix("°"),
+                    )
+                    .changed()
+                {
+                    self.error = None;
+                }
+                ui.label(RichText::new("La correzione ritaglia i margini per evitare angoli vuoti, senza cambiare le dimensioni sul foglio.").small());
+            }
+        }
+        ui.separator();
+        let pending = self.filter();
+        if button(ui, "Conferma regolazioni", pending.is_some()) {
+            if let Some(filter) = pending {
+                self.queue(&ctx, Operation::Filter(filter));
+            }
+        }
+        if button(
+            ui,
+            "Azzera regolazioni",
+            pending.is_some() || self.error.is_some(),
+        ) {
+            self.clear_filter();
+        }
+        if pending.is_some() {
+            ui.label(
+                RichText::new("Conferma o azzera prima di passare a un altro strumento.").small(),
+            );
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let previous = self.filter();
+        ui.set_width(220.);
+        let pending = self.filter().is_some() || self.crop.is_some() || self.gesture.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            for (panel, label) in [
+                (Panel::Retouch, "Strumenti"),
+                (Panel::Adjust, "Regola"),
+                (Panel::Level, "Geometria"),
+            ] {
+                let ready = (!pending && !self.busy() && self.working.is_some())
+                    && (!self.locked || panel != Panel::Level);
+                let r = ui.add_enabled(ready, Button::selectable(self.panel == panel, label));
+                #[cfg(test)]
+                interaction::record(ui, label, r.rect);
+                if r.clicked() {
+                    self.panel = panel;
+                    self.clear_filter();
+                }
+            }
+        });
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt(("foto-strumenti", self.panel as usize))
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                ui.set_width(215.);
+                ui.add_enabled_ui(!self.busy() && self.working.is_some(), |ui| {
+                    if self.panel == Panel::Retouch {
+                        self.tools(ui);
+                    } else {
+                        self.filters(ui);
+                    }
+                });
+            });
+        if previous != self.filter() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn tools(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        for (tool, label, tip) in [
+            (
+                Tool::Crop,
+                "Ritaglia",
+                "Conserva una parte della foto senza allungarla.",
+            ),
+            (
+                Tool::Clone,
+                "Clona una zona",
+                "Copia da una zona vicina per coprire piccoli difetti.",
+            ),
+            (
+                Tool::Erase,
+                "Gomma sfondo",
+                "Dipingi a mano per rendere trasparente lo sfondo.",
+            ),
+            (
+                Tool::Restore,
+                "Ripristina bordi",
+                "Dipingi per recuperare i bordi e la maschera originali.",
+            ),
+            (
+                Tool::Heal,
+                "Rimuovi oggetto",
+                "Dipingi su un piccolo difetto per ricostruire il colore dai pixel circostanti.",
+            ),
+        ] {
+            let enabled =
+                (tool != Tool::Crop || !self.locked) && (self.crop.is_none() || tool == Tool::Crop);
+            let r = ui
+                .add_enabled(enabled, Button::selectable(self.tool == tool, label))
+                .on_hover_text(tip);
+            #[cfg(test)]
+            interaction::record(ui, label, r.rect);
+            if r.clicked() {
+                self.tool = tool;
+                self.gesture = None;
+                self.choosing_source = tool == Tool::Clone && self.clone_source.is_none();
+                self.error = None;
+            }
+        }
+        ui.add_space(6.);
+        if self.tool == Tool::Crop {
+            ui.label("Trascina sulla foto per scegliere l’area da conservare.");
+            if let Some(area) = self.crop_pixels() {
+                ui.label(format!("{} × {} pixel", area[2], area[3]));
+            }
+            if button(
+                ui,
+                "Conferma ritaglio",
+                !self.locked && self.crop_pixels().is_some(),
+            ) {
+                if let Some(area) = self.crop_pixels() {
+                    self.queue(&ctx, Operation::Crop(area));
+                }
+            }
+            if button(ui, "Annulla selezione", self.crop.is_some()) {
+                self.crop = None;
+            }
+        } else {
+            if self.tool == Tool::Clone {
+                if button(ui, "Scegli area da copiare", true) {
+                    self.choosing_source = true;
+                }
+                ui.label(if self.choosing_source {
+                    RichText::new("Fai clic sulla zona da copiare.").color(BLUE)
+                } else {
+                    RichText::new("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic.")
+                });
+            } else if self.tool == Tool::Heal {
+                ui.label("Copri il difetto con un tratto un po’ più ampio. Funziona meglio su sfondi uniformi.");
+            }
+            ui.label("Dimensione pennello (pixel)");
+            let mut diameter = self.radius * 2.;
+            let brush = ui.add(Slider::new(&mut diameter, 2.0..=400.0).logarithmic(true));
+            #[cfg(test)]
+            interaction::record(ui, "Dimensione pennello", brush.rect);
+            #[cfg(not(test))]
+            let _ = brush;
+            self.radius = diameter / 2.;
+            ui.label("Intensità");
+            let mut percent = self.opacity * 100.;
+            ui.add(Slider::new(&mut percent, 5.0..=100.0).suffix(" %"));
+            self.opacity = percent / 100.;
+        }
+        ui.separator();
+        if button(ui, "Ruota a destra", !self.locked && self.crop.is_none()) {
+            self.queue(&ctx, Operation::Rotate);
+        }
+        if self.locked {
+            ui.label(RichText::new("Dimensioni bloccate. Per ritagliare o ruotare, chiudi l’editor e sbloccale nel pannello.").small());
+        }
+        ui.separator();
+        if button(ui, "Rimuovi sfondo automaticamente", self.crop.is_none()) {
+            self.queue(&ctx, Operation::Background);
+        }
+        ui.label(
+            RichText::new("Ripristina bordi recupera le parti cancellate dalla maschera.").small(),
+        );
+        ui.label(RichText::new("Rifinisci il bordo").strong());
+        ui.horizontal_wrapped(|ui| {
+            for (edge, label) in [
+                (Edge::Shrink, "Riduci"),
+                (Edge::Grow, "Espandi"),
+                (Edge::Soften, "Sfuma"),
+            ] {
+                if button(ui, label, self.crop.is_none()) {
+                    self.queue(&ctx, Operation::Edge(edge));
+                }
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui, outcome: &mut Outcome) {
+        let ready = !self.busy()
+            && self.working.is_some()
+            && self.gesture.is_none()
+            && self.crop.is_none()
+            && self.corner_drag.is_none();
+        let pending = self.filter();
+        ui.horizontal(|ui| {
+            if button(
+                ui,
+                "Annulla ritocco",
+                ready && (pending.is_some() || self.working.as_ref().is_some_and(Editor::can_undo)),
+            ) {
+                self.undo(ui.ctx());
+            }
+            if button(
+                ui,
+                "Ripeti ritocco",
+                ready && pending.is_none() && self.working.as_ref().is_some_and(Editor::can_redo),
+            ) {
+                self.queue(ui.ctx(), Operation::Redo);
+            }
+            if button(
+                ui,
+                "Ripristina originale",
+                ready && (pending.is_some() || self.working.as_ref().is_some_and(Editor::changed)),
+            ) {
+                self.clear_filter();
+                self.queue(ui.ctx(), Operation::Reset);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, "Applica foto", ready) {
+                    if let Some(filter) = pending {
+                        self.apply_on_complete = true;
+                        self.queue(ui.ctx(), Operation::Filter(filter));
+                    } else {
+                        *outcome = Outcome::Apply;
+                    }
+                }
+                if button(ui, "Annulla foto", true) {
+                    *outcome = Outcome::Cancel;
+                }
+            });
+        });
+    }
+
+    fn undo(&mut self, ctx: &Context) {
+        if self.filter().is_some() || self.crop.is_some() {
+            self.clear_filter();
+            self.crop = None;
+        } else if self.working.as_ref().is_some_and(Editor::can_undo) {
+            self.queue(ctx, Operation::Undo);
+        }
+    }
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
         let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter()
             .rect_filled(outer, 9., Color32::from_rgb(223, 227, 233));
         let available = outer.shrink(14.);
-        let pixels = vec2(self.pixels[0] as f32, self.pixels[1] as f32).max(Vec2::splat(1.));
+        let displayed = if self.comparing {
+            self.working
+                .as_ref()
+                .map(Editor::original_pixels)
+                .unwrap_or(self.pixels)
+        } else {
+            self.pixels
+        };
+        let pixels = vec2(displayed[0] as f32, displayed[1] as f32).max(Vec2::splat(1.));
         let scale = (available.width() / pixels.x).min(available.height() / pixels.y);
         let rect = Rect::from_center_size(available.center(), pixels * scale);
         let response = ui.interact(rect, Id::new("foto-canvas"), Sense::click_and_drag());
@@ -392,13 +997,59 @@ impl PhotoEditor {
                 );
             }
         }
-        if let Some(texture) = &self.texture {
+        let points = self.panel == Panel::Level && self.perspective && !self.show_correction;
+        let requested = if points || self.busy() {
+            None
+        } else {
+            self.filter()
+        };
+        if let Some(error) = self.preview.show(ui.ctx(), self.generation, requested) {
+            self.error = Some(error);
+        }
+        let texture = if self.comparing {
+            self.original.as_ref()
+        } else if requested.is_some() && self.preview.failed.is_none() {
+            self.preview
+                .rendered
+                .as_ref()
+                .map(|(_, tex)| tex)
+                .or(self.texture.as_ref())
+        } else {
+            self.texture.as_ref()
+        };
+        if let Some(texture) = texture {
             ui.painter().image(
                 texture.id(),
                 rect,
                 Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                 WHITE,
             );
+        }
+        if self.comparing {
+            return;
+        }
+        if !self.busy() && self.panel != Panel::Retouch {
+            if points {
+                self.corners_overlay(ui, rect);
+            } else if self.panel == Panel::Level && !self.perspective {
+                for step in 1..4 {
+                    let y = rect.top() + rect.height() * step as f32 / 4.;
+                    ui.painter().line_segment(
+                        [pos2(rect.left(), y), pos2(rect.right(), y)],
+                        Stroke::new(1_f32, Color32::from_rgba_unmultiplied(20, 120, 255, 140)),
+                    );
+                }
+            }
+            if self.preview.pending.is_some() {
+                ui.painter().text(
+                    outer.left_bottom() + vec2(8., -5.),
+                    Align2::LEFT_BOTTOM,
+                    "Anteprima…",
+                    FontId::proportional(12.),
+                    INK,
+                );
+            }
+            return;
         }
         self.input(ui.ctx(), rect);
         let to_screen = |point: [f32; 2]| rect.min + vec2(point[0], point[1]) * scale;
@@ -598,111 +1249,73 @@ impl Studio {
         }
         state.poll(ctx);
         match action.take() {
-            Some(Action::Undo)
-                if !state.busy() && state.working.as_ref().is_some_and(Editor::can_undo) =>
-            {
-                state.queue(ctx, Operation::Undo)
-            }
+            Some(Action::Undo) if !state.busy() => state.undo(ctx),
             Some(Action::Redo)
-                if !state.busy() && state.working.as_ref().is_some_and(Editor::can_redo) =>
+                if !state.busy()
+                    && state.filter().is_none()
+                    && state.working.as_ref().is_some_and(Editor::can_redo) =>
             {
                 state.queue(ctx, Operation::Redo)
             }
             _ => {}
         }
         let mut outcome = Outcome::Keep;
+        if !state.busy() && std::mem::take(&mut state.apply_on_complete) && state.error.is_none() {
+            outcome = Outcome::Apply;
+        }
         ctx.input_mut(|input| {
             if input.consume_key(Modifiers::NONE, Key::Escape) {
                 outcome = Outcome::Cancel;
             }
             let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
                 || input.consume_key(Modifiers::COMMAND, Key::Y);
-            if redo && !state.busy() && state.working.as_ref().is_some_and(Editor::can_redo) {
-                state.queue(ctx, Operation::Redo);
-            } else if !redo
-                && input.consume_key(Modifiers::COMMAND, Key::Z)
+            if redo
                 && !state.busy()
-                && state.working.as_ref().is_some_and(Editor::can_undo)
+                && state.filter().is_none()
+                && state.working.as_ref().is_some_and(Editor::can_redo)
             {
-                state.queue(ctx, Operation::Undo);
+                state.queue(ctx, Operation::Redo);
+            } else if !redo && input.consume_key(Modifiers::COMMAND, Key::Z) && !state.busy() {
+                state.undo(ctx);
             }
         });
         let available = ctx.content_rect().size();
         let width = (available.x - 48.).clamp(660., 1220.);
         let height = (available.y - 64.).clamp(450., 860.);
-        let modal = Modal::new(Id::new("editor-fotografia")).frame(Frame::window(&ctx.style()).fill(appearance::palette(ctx).panel).inner_margin(16.)).show(ctx, |ui| {
-            ui.set_width(width);
-            ui.horizontal(|ui| {
-                ui.heading("Editor foto");
-                ui.label(format!("{} × {} pixel", state.pixels[0], state.pixels[1]));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Chiudi editor foto", true) { outcome = Outcome::Cancel; }
-                });
-            });
-            ui.label("Le modifiche restano in questa copia fino ad Applica. Prima di aggiornare o cambiare documento, scegli Applica o Annulla.");
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                state.canvas(ui, vec2(width - 248., height - 157.));
-                ui.allocate_ui_with_layout(vec2(232., height - 157.), Layout::top_down(Align::Min), |ui| {
-                    ScrollArea::vertical().max_height(height - 157.).show(ui, |ui| {
-                        ui.set_width(220.);
-                        ui.label(RichText::new("Strumenti").strong());
-                        for (tool, label) in [(Tool::Crop, "Ritaglia"), (Tool::Clone, "Clona una zona"), (Tool::Erase, "Gomma sfondo"), (Tool::Restore, "Ripristina bordi")] {
-                            let response = ui.add_enabled(!state.busy() && (tool != Tool::Crop || !state.locked), Button::selectable(state.tool == tool, label)).on_hover_text(match tool {
-                                Tool::Crop => "Conserva una parte della foto senza allungarla.",
-                                Tool::Clone => "Copia da una zona vicina per coprire piccoli difetti.",
-                                Tool::Erase => "Dipingi a mano per rendere trasparente lo sfondo.",
-                                Tool::Restore => "Dipingi per recuperare i bordi e la maschera originali.",
-                            });
-                            #[cfg(test)] interaction::record(ui, label, response.rect);
-                            if response.clicked() { state.tool = tool; state.gesture = None; state.choosing_source = tool == Tool::Clone && state.clone_source.is_none(); }
-                        }
-                        ui.add_space(6.);
-                        if state.tool == Tool::Crop {
-                            ui.label("Trascina sulla foto per scegliere l’area da conservare.");
-                            if let Some(area) = state.crop_pixels() { ui.label(format!("{} × {} pixel", area[2], area[3])); }
-                            if button(ui, "Conferma ritaglio", !state.busy() && !state.locked && state.crop_pixels().is_some()) {
-                                if let Some(area) = state.crop_pixels() { state.queue(ctx, Operation::Crop(area)); }
-                            }
-                            if button(ui, "Annulla selezione", state.crop.is_some()) { state.crop = None; }
-                        } else {
-                            if state.tool == Tool::Clone {
-                                if button(ui, "Scegli area da copiare", !state.busy()) { state.choosing_source = true; }
-                                ui.label(if state.choosing_source { RichText::new("Fai clic sulla zona da copiare.").color(BLUE) } else { RichText::new("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic.") });
-                            }
-                            ui.label("Dimensione pennello (pixel)");
-                            let mut diameter = state.radius * 2.;
-                            let brush = ui.add(Slider::new(&mut diameter, 2.0..=400.0).logarithmic(true));
-                            #[cfg(test)] interaction::record(ui, "Dimensione pennello", brush.rect);
-                            #[cfg(not(test))] let _ = brush;
-                            state.radius = diameter / 2.;
-                            ui.label("Intensità");
-                            let mut percent = state.opacity * 100.;
-                            ui.add(Slider::new(&mut percent, 5.0..=100.0).suffix(" %"));
-                            state.opacity = percent / 100.;
-                        }
-                        ui.separator();
-                        if button(ui, "Ruota a destra", !state.busy() && !state.locked) { state.queue(ctx, Operation::Rotate); }
-                        if state.locked { ui.label(RichText::new("Dimensioni bloccate. Per ritagliare o ruotare, chiudi l’editor e sbloccale nel pannello.").small()); }
-                        ui.add_space(6.);
-                        if button(ui, "Rimuovi sfondo automaticamente", !state.busy() && state.working.is_some()) { state.queue(ctx, Operation::Background); }
-                        ui.label(RichText::new("Ripristina bordi recupera le parti cancellate dalla maschera.").small());
-                        ui.separator();
-                        let undo = !state.busy() && state.working.as_ref().is_some_and(Editor::can_undo);
-                        let redo = !state.busy() && state.working.as_ref().is_some_and(Editor::can_redo);
-                        if button(ui, "Annulla ritocco", undo) { state.queue(ctx, Operation::Undo); }
-                        if button(ui, "Ripeti ritocco", redo) { state.queue(ctx, Operation::Redo); }
+        let modal = Modal::new(Id::new("editor-fotografia"))
+            .frame(Frame::window(&ctx.style()).fill(appearance::palette(ctx).panel).inner_margin(16.))
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.heading("Editor foto");
+                    ui.label(format!("{} × {} pixel", state.pixels[0], state.pixels[1]));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Chiudi editor foto", true) { outcome = Outcome::Cancel; }
+                        let r=ui.add_enabled(state.original.is_some() && !state.busy(),Button::new("Prima / dopo"));
+                        #[cfg(test)] interaction::record(ui,"Prima / dopo",r.rect);
+                        state.comparing=r.is_pointer_button_down_on();
+                        r.on_hover_text("Tieni premuto per mostrare la foto originale.");
                     });
                 });
+                if let Some(error)=&state.error {
+                    ui.label(RichText::new(error).color(RED));
+                } else if state.comparing {
+                    ui.label(RichText::new("Foto originale. Rilascia per tornare alla modifica.").color(BLUE));
+                } else if state.filter().is_some() {
+                    ui.label("Anteprima. Conferma per continuare il ritocco o scegli Applica foto per aggiornare il PDF.");
+                } else {
+                    ui.label("Le modifiche restano in questa copia fino ad Applica foto.");
+                }
+                ui.separator();
+                ui.horizontal_top(|ui| {
+                    state.canvas(ui,vec2(width-248.,height-146.));
+                    ui.allocate_ui_with_layout(vec2(232.,height-146.),Layout::top_down(Align::Min),|ui|{
+                        state.sidebar(ui);
+                    });
+                });
+                ui.separator();
+                state.footer(ui,&mut outcome);
             });
-            if let Some(error) = &state.error { ui.label(RichText::new(error).color(RED)); }
-            ui.separator();
-            ui.horizontal(|ui| { ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ready = !state.busy() && state.working.is_some() && state.gesture.is_none() && state.crop.is_none();
-                if button(ui, "Applica foto", ready) { outcome = Outcome::Apply; }
-                if button(ui, "Annulla foto", true) { outcome = Outcome::Cancel; }
-            }); });
-        });
         appearance::record_region(ctx, modal.response.rect, 12., glass::Role::Floating);
         match outcome {
             Outcome::Cancel => {
@@ -1089,6 +1702,281 @@ mod tests {
             }
         }
         pilot.click("Annulla foto");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_adjustments_preview_restore_and_commit_exactly_one_pdf_change() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        let initial = pilot.studio.current().history.current().clone();
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.click("Regola");
+        for _ in 0..3 {
+            pilot.frame(vec![]);
+        }
+        assert!(pilot.studio.ui.photo_editor.as_ref().unwrap().panel == Panel::Adjust);
+        pilot.click("Luminosità");
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.values.brightness > 0.);
+        assert!(!state.working.as_ref().unwrap().changed());
+        assert!(Arc::ptr_eq(
+            &initial,
+            pilot.studio.current().history.current()
+        ));
+        pilot.click("Conferma regolazioni");
+        pilot.ready();
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.working.as_ref().unwrap().changed());
+        assert_eq!(state.values, Adjustments::default());
+        let before = appearance::layout(&pilot.ctx)
+            .into_iter()
+            .find(|(n, _)| n == "Prima / dopo")
+            .unwrap()
+            .1
+            .center();
+        for pressed in [true, false] {
+            pilot.frame(vec![
+                Event::PointerMoved(before),
+                Event::PointerButton {
+                    pressed,
+                    pos: before,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            assert_eq!(
+                pilot.studio.ui.photo_editor.as_ref().unwrap().comparing,
+                pressed
+            );
+        }
+        pilot.click("Ripristina originale");
+        pilot.ready();
+        assert!(!pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .changed());
+        pilot.click("Annulla ritocco");
+        pilot.ready();
+        assert!(pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .changed());
+        pilot.click("Applica foto");
+        assert!(
+            pilot.studio.ui.photo_editor.is_none(),
+            "{}",
+            pilot.studio.status
+        );
+        assert!(!Arc::ptr_eq(
+            &initial,
+            pilot.studio.current().history.current()
+        ));
+        pilot.studio.action(&pilot.ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(
+            &initial,
+            pilot.studio.current().history.current()
+        ));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_perspective_respects_corner_drag_and_preserves_original_until_apply() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        let initial = pilot.studio.current().history.current().clone();
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.click("Geometria");
+        for _ in 0..3 {
+            pilot.frame(vec![]);
+        }
+        pilot.click("Prospettiva");
+        let rect = pilot.canvas();
+        pilot.drag(rect.min, rect.min + rect.size() * 0.1);
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.corners[0].iter().all(|v| (*v - 0.1).abs() < 0.001));
+        pilot.click("Anteprima correzione");
+        assert!(
+            pilot
+                .studio
+                .ui
+                .photo_editor
+                .as_ref()
+                .unwrap()
+                .show_correction
+        );
+        pilot.click("Conferma regolazioni");
+        pilot.ready();
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.working.as_ref().unwrap().changed());
+        assert_eq!(state.pixels, [160, 80]);
+        assert_eq!(state.corners, FRAME);
+        pilot.click("Annulla foto");
+        assert!(Arc::ptr_eq(
+            &initial,
+            pilot.studio.current().history.current()
+        ));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_controls_fit_on_compact_window_and_pending_opacity_applies_once() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.size = vec2(850., 600.);
+        for _ in 0..4 {
+            pilot.frame(vec![]);
+        }
+        pilot.click("Rimuovi oggetto");
+        assert!(pilot.studio.ui.photo_editor.as_ref().unwrap().tool == Tool::Heal);
+        pilot.click("Regola");
+        for _ in 0..3 {
+            pilot.frame(vec![]);
+        }
+        for label in [
+            "Regola",
+            "Geometria",
+            "Strumenti",
+            "Prima / dopo",
+            "Ripristina originale",
+            "Applica foto",
+            "Annulla foto",
+            "Anteprima foto",
+            "Luminosità",
+        ] {
+            let rect = appearance::layout(&pilot.ctx)
+                .into_iter()
+                .find(|(n, _)| n == label)
+                .unwrap()
+                .1;
+            assert!(
+                pilot.ctx.content_rect().contains_rect(rect),
+                "{label} oltre il pannello {rect:?}"
+            );
+        }
+        pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_mut()
+            .unwrap()
+            .values
+            .opacity = 60.;
+        pilot.frame(vec![]);
+        pilot.click("Applica foto");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Some(state) = pilot.studio.ui.photo_editor.as_ref() {
+            assert!(state.error.is_none(), "{:?}", state.error);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            pilot.frame(vec![]);
+        }
+        let photo = pilot
+            .studio
+            .engine
+            .photo_image(pilot.studio.selected.as_ref().unwrap())?;
+        assert_eq!(photo.get_pixel(4, 4)[3], 153);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_preview_keeps_aspect_ratio_and_drops_stale_worker_result() {
+        let img = ::image::RgbaImage::new(700, 300);
+        let thumb = scaled(&img, 350);
+        assert_eq!(thumb.dimensions(), (350, 150));
+        let ctx = Context::default();
+        let (sender, receiver) = mpsc::channel();
+        let mut pending = Preview {
+            pending: Some(receiver),
+            ..Default::default()
+        };
+        let filter = Filter::Adjust(Adjustments::default());
+        sender
+            .send(Sample {
+                generation: 0,
+                filter,
+                result: Ok(bitmap(&thumb)),
+            })
+            .unwrap();
+        assert!(pending.show(&ctx, 1, Some(filter)).is_none());
+        assert!(pending.rendered.is_none());
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_pipeline_roundtrip_retains_geometry_text_and_unselected_objects() -> Result<()> {
+        use pdfium_render::prelude::*;
+        use studio_pdf::photo::{level_frame, Adjustments, Edge};
+        let engine = Engine::load(&library()?)?;
+        let source = ::image::RgbaImage::from_fn(160, 84, |x, y| {
+            if (60..=66).contains(&x) && (42..=48).contains(&y) {
+                ::image::Rgba([255, 0, 0, 255])
+            } else {
+                ::image::Rgba([x as u8, y as u8, 134, 255])
+            }
+        });
+        let image = DynamicImage::ImageRgba8(source);
+        let first = engine.add_image(&engine.blank()?, 0, [24., 160., 184., 244.], &image)?;
+        let second = engine.add_image(&first, 0, [280., 300., 360., 342.], &image)?;
+        let pdf = engine.insert_text(
+            &second,
+            0,
+            [44., 44.],
+            "Scheda di prova",
+            TextStylePdf::default(),
+        )?;
+        let selected = engine.select_item(&pdf, 0, 0)?;
+        let other = engine.photo_image(&engine.select_item(&pdf, 0, 1)?)?;
+        let mut editor = Editor::new(engine.photo_image(&selected)?)?;
+        editor.heal_stroke(&[[60.5, 45.5], [66.5, 45.5]], 9., 1.)?;
+        assert_eq!(editor.image().get_pixel(62, 44)[2], 134);
+        editor.erase_stroke(&[[18.5, 24.5]], 6., 1.)?;
+        editor.refine(Edge::Soften);
+        editor.rectify(level_frame(editor.pixels(), 2.)?)?;
+        editor.adjust(Adjustments {
+            brightness: 2.,
+            contrast: 4.,
+            saturation: -20.,
+            exposure: 0.2,
+            denoise: 20.,
+            sharpness: 13.,
+            opacity: 80.,
+        })?;
+        let result = engine.replace_photo(&pdf, &selected, &editor)?;
+        let changed = engine.photo_image(&engine.select_item(&result, 0, 0)?)?;
+        let untouched = engine.photo_image(&engine.select_item(&result, 0, 1)?)?;
+        assert_eq!(untouched, other);
+        assert_eq!(changed.dimensions(), (160, 84));
+        assert_eq!(changed.get_pixel(62, 44)[3], 204);
+        let reader = Pdfium::default();
+        let reread = reader.load_pdf_from_byte_slice(&result, None)?;
+        let page = reread.pages().get(0)?;
+        assert_eq!(page.objects().len(), 3);
+        assert_eq!(
+            page.objects().get(2)?.as_text_object().unwrap().text(),
+            "Scheda di prova"
+        );
+        let m = page.objects().get(0)?.matrix()?;
+        assert_eq!(
+            [m.a(), m.b(), m.c(), m.d(), m.e(), m.f()],
+            [160., 0., 0., 84., 24., 160.]
+        );
         Ok(())
     }
 }

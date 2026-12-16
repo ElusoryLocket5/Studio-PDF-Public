@@ -16,6 +16,7 @@ const MAX_GEOMETRY_STEPS: usize = 512;
 enum Geometry {
     Crop([u32; 4]),
     Clockwise,
+    Warp(Corners),
 }
 
 /// Formato privato della bozza: non contiene percorsi né riferimenti al PDF.
@@ -154,6 +155,7 @@ impl Editor {
             return false;
         };
         self.redo.push(std::mem::replace(&mut self.state, previous));
+        self.trim_history(false);
         true
     }
 
@@ -162,6 +164,7 @@ impl Editor {
             return false;
         };
         self.undo.push(std::mem::replace(&mut self.state, next));
+        self.trim_history(true);
         true
     }
 
@@ -176,21 +179,27 @@ impl Editor {
             geometry,
             hash,
         };
+        self.replace(state);
+    }
+
+    fn replace(&mut self, state: State) {
         self.undo.push(std::mem::replace(&mut self.state, state));
         self.redo.clear();
-        // Count both buffers conservatively. A reference shared with another
-        // state is counted again; retaining less history is always safe.
-        let cost = |s: &State| s.image.as_raw().len() + s.reference.as_raw().len();
-        let mut bytes: usize = self.undo.iter().map(cost).sum();
-        while self.undo.len() > MAX_HISTORY_STEPS
-            || (bytes > MAX_HISTORY_BYTES && self.undo.len() > 1)
-        {
-            bytes -= cost(&self.undo.remove(0));
-        }
-        // A maximum-sized raster and its reference may exceed the budget as a
-        // pair. Retain the previous image only when it fits the fixed limit.
-        if bytes > MAX_HISTORY_BYTES {
-            self.undo.clear();
+        self.trim_history(false);
+    }
+
+    fn trim_history(&mut self, prefer_undo: bool) {
+        // Count shared references conservatively. After reset or crop, moving
+        // a larger frame to Redo can increase the combined history size.
+        let cost = |state: &State| state.image.as_raw().len() + state.reference.as_raw().len();
+        let mut bytes: usize = self.undo.iter().chain(&self.redo).map(cost).sum();
+        while self.undo.len() + self.redo.len() > MAX_HISTORY_STEPS || bytes > MAX_HISTORY_BYTES {
+            let from = if self.redo.is_empty() || (!prefer_undo && !self.undo.is_empty()) {
+                &mut self.undo
+            } else {
+                &mut self.redo
+            };
+            bytes -= cost(&from.remove(0));
         }
     }
 
@@ -257,6 +266,7 @@ impl Editor {
                     ];
                     pixels = [width, height];
                 }
+                Geometry::Warp(_) => {}
                 Geometry::Clockwise => {
                     let width = a.hypot(b);
                     let height = c.hypot(d);
@@ -302,17 +312,13 @@ impl Editor {
         {
             return Err("Scegli una sorgente del timbro dentro la foto.".into());
         }
-        let coverage = brush(self.pixels(), points, radius, opacity)?;
-        let Some(first) = points.first() else {
+        let Some(coverage) = brush(self.pixels(), points, radius, opacity)? else {
             return Ok(());
         };
-        let delta = [source[0] - first[0], source[1] - first[1]];
+        let delta = [source[0] - points[0][0], source[1] - points[0][1]];
         let mut image = self.image().clone();
-        for (x, y, pixel) in image.enumerate_pixels_mut() {
-            let weight = coverage[(y * width + x) as usize];
-            if weight == 0 {
-                continue;
-            }
+        for (x, y, weight) in coverage.active() {
+            let pixel = image.get_pixel_mut(x, y);
             let sx = (x as f32 + delta[0]).round() as i64;
             let sy = (y as f32 + delta[1]).round() as i64;
             if sx < 0 || sy < 0 || sx >= i64::from(width) || sy >= i64::from(height) {
@@ -346,14 +352,18 @@ impl Editor {
         opacity: f32,
         restore: bool,
     ) -> Result<()> {
-        let coverage = brush(self.pixels(), points, radius, opacity)?;
+        let Some(coverage) = brush(self.pixels(), points, radius, opacity)? else {
+            return Ok(());
+        };
         let mut image = self.image().clone();
-        for ((pixel, original), weight) in image
-            .pixels_mut()
-            .zip(self.state.reference.pixels())
-            .zip(coverage)
-        {
-            pixel[3] = mix(pixel[3], if restore { original[0] } else { 0 }, weight);
+        for (x, y, weight) in coverage.active() {
+            let pixel = image.get_pixel_mut(x, y);
+            let alpha = if restore {
+                self.state.reference.get_pixel(x, y)[0]
+            } else {
+                0
+            };
+            pixel[3] = mix(pixel[3], alpha, weight);
         }
         self.commit(
             image,
@@ -428,6 +438,7 @@ impl Editor {
                     imageops::crop_imm(&reference, area[0], area[1], area[2], area[3]).to_image()
                 }
                 Geometry::Clockwise => imageops::rotate90(&reference),
+                Geometry::Warp(points) => Warp::new(points)?.reference(&reference),
             };
         }
         if reference.dimensions() != current.dimensions() {
@@ -460,6 +471,7 @@ fn geometry_equal(a: &[Geometry], b: &[Geometry]) -> bool {
         && a.iter().zip(b).all(|(a, b)| match (a, b) {
             (Geometry::Crop(a), Geometry::Crop(b)) => a == b,
             (Geometry::Clockwise, Geometry::Clockwise) => true,
+            (Geometry::Warp(a), Geometry::Warp(b)) => a == b,
             _ => false,
         })
 }
@@ -468,12 +480,33 @@ fn mix(a: u8, b: u8, weight: u8) -> u8 {
     ((u32::from(a) * u32::from(255 - weight) + u32::from(b) * u32::from(weight) + 127) / 255) as u8
 }
 
+/// La maschera occupa solo il rettangolo toccato dal pennello. Anche sulle
+/// foto grandi un ritocco puntuale resta una piccola allocazione temporanea.
+struct PaintRegion {
+    x: u32,
+    y: u32,
+    mask: GrayImage,
+}
+impl PaintRegion {
+    fn active(&self) -> impl Iterator<Item = (u32, u32, u8)> + '_ {
+        self.mask
+            .enumerate_pixels()
+            .filter_map(|(x, y, p)| (p[0] != 0).then_some((x + self.x, y + self.y, p[0])))
+    }
+
+    fn weight(&self, x: u32, y: u32) -> u8 {
+        self.mask
+            .get_pixel_checked(x.wrapping_sub(self.x), y.wrapping_sub(self.y))
+            .map_or(0, |p| p[0])
+    }
+}
+
 fn brush(
     [width, height]: [u32; 2],
     points: &[[f32; 2]],
     radius: f32,
     opacity: f32,
-) -> Result<Vec<u8>> {
+) -> Result<Option<PaintRegion>> {
     if !radius.is_finite()
         || !(0.25..=4096.).contains(&radius)
         || !opacity.is_finite()
@@ -486,18 +519,36 @@ fn brush(
     {
         return Err("Tratto o dimensioni del pennello non validi.".into());
     }
-    let mut mask = vec![0u8; width as usize * height as usize];
     if opacity == 0. || points.is_empty() {
-        return Ok(mask);
+        return Ok(None);
     }
+    let extent = |axis: usize, limit: u32| {
+        let min = points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+        let max = points
+            .iter()
+            .map(|p| p[axis])
+            .fold(f32::NEG_INFINITY, f32::max);
+        (
+            ((min - radius).floor() as u32).min(limit),
+            ((max + radius).ceil() as u32).min(limit),
+        )
+    };
+    let (xmin, xmax) = extent(0, width);
+    let (ymin, ymax) = extent(1, height);
+    if xmin >= xmax || ymin >= ymax {
+        return Ok(None);
+    }
+    let mut mask = GrayImage::new(xmax - xmin, ymax - ymin);
     let mut work = 0u64;
+    let mut stamps = 0u32;
     let mut stamp = |point: [f32; 2]| -> Result<()> {
-        let left = (point[0] - radius).floor().clamp(0., width as f32) as u32;
-        let right = (point[0] + radius).ceil().clamp(0., width as f32) as u32;
-        let top = (point[1] - radius).floor().clamp(0., height as f32) as u32;
-        let bottom = (point[1] + radius).ceil().clamp(0., height as f32) as u32;
+        let left = (point[0] - radius).floor().clamp(xmin as f32, xmax as f32) as u32;
+        let right = (point[0] + radius).ceil().clamp(xmin as f32, xmax as f32) as u32;
+        let top = (point[1] - radius).floor().clamp(ymin as f32, ymax as f32) as u32;
+        let bottom = (point[1] + radius).ceil().clamp(ymin as f32, ymax as f32) as u32;
         work += u64::from(right - left) * u64::from(bottom - top);
-        if work > 300_000_000 {
+        stamps += 1;
+        if work > 300_000_000 || stamps > 1_000_000 {
             return Err("Tratto troppo esteso: dividilo in passaggi più brevi.".into());
         }
         for y in top..bottom {
@@ -506,7 +557,7 @@ fn brush(
                     (x as f32 + 0.5 - point[0]).hypot(y as f32 + 0.5 - point[1]) / radius;
                 let coverage = ((1. - distance) / 0.4).clamp(0., 1.) * opacity;
                 let value = (coverage * 255.).round() as u8;
-                let pixel = &mut mask[(y * width + x) as usize];
+                let pixel = &mut mask.get_pixel_mut(x - xmin, y - ymin)[0];
                 *pixel = (*pixel).max(value);
             }
         }
@@ -529,9 +580,456 @@ fn brush(
             ])?;
         }
     }
-    Ok(mask)
+    Ok(mask
+        .as_raw()
+        .iter()
+        .any(|v| *v != 0)
+        .then_some(PaintRegion {
+            x: xmin,
+            y: ymin,
+            mask,
+        }))
 }
 
+/// Regolazioni combinate in un'unica revisione e su un solo buffer d'uscita.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Adjustments {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub exposure: f32,
+    pub sharpness: f32,
+    pub denoise: f32,
+    pub opacity: f32,
+}
+
+impl Default for Adjustments {
+    fn default() -> Self {
+        Self {
+            brightness: 0.,
+            contrast: 0.,
+            saturation: 0.,
+            exposure: 0.,
+            sharpness: 0.,
+            denoise: 0.,
+            opacity: 100.,
+        }
+    }
+}
+
+impl Adjustments {
+    pub fn apply(self, src: &RgbaImage) -> Result<RgbaImage> {
+        validate_image(src)?;
+        if !(-3.0..=3.0).contains(&self.exposure)
+            || [self.brightness, self.contrast, self.saturation]
+                .iter()
+                .any(|v| !(-100.0..=100.0).contains(v))
+            || [self.sharpness, self.denoise, self.opacity]
+                .iter()
+                .any(|v| !(0.0..=100.0).contains(v))
+        {
+            return Err("Regolazioni fuori intervallo.".into());
+        }
+        let exposure = 2_f32.powf(self.exposure);
+        let contrast = 1. + self.contrast * 0.01;
+        let saturation = 1. + self.saturation * 0.01;
+        let offset = self.brightness * 1.275 + 127.5 * (1. - contrast);
+        let (w, h) = src.dimensions();
+        Ok(RgbaImage::from_fn(w, h, |x, y| {
+            let mut px = *src.get_pixel(x, y);
+            if px[3] == 0 {
+                return px;
+            }
+            let mut rgb = [px[0] as f32, px[1] as f32, px[2] as f32];
+            if self.denoise > 0. || self.sharpness > 0. {
+                // Il filtro antirumore attenua differenze piccole e conserva i bordi.
+                // I pixel trasparenti non contaminano i colori adiacenti.
+                let mut blur = [0.; 3];
+                let mut smoothed = [0.; 3];
+                let (mut count, mut weight) = (0., 0.);
+                for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        let p = src.get_pixel(xx, yy);
+                        let a = p[3] as f32;
+                        let delta = (0..3).map(|k| (rgb[k] - p[k] as f32).powi(2)).sum::<f32>();
+                        let t = a / (1. + delta / 3600.);
+                        for k in 0..3 {
+                            blur[k] += p[k] as f32 * a;
+                            smoothed[k] += p[k] as f32 * t;
+                        }
+                        count += a;
+                        weight += t;
+                    }
+                }
+                for k in 0..3 {
+                    rgb[k] += (smoothed[k] / weight - rgb[k]) * self.denoise * 0.01;
+                    rgb[k] += (rgb[k] - blur[k] / count) * self.sharpness * 0.02;
+                }
+            }
+            let gray = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            for k in 0..3 {
+                let v = gray + (rgb[k] - gray) * saturation;
+                px[k] = (v * exposure * contrast + offset).round() as u8;
+            }
+            px[3] = (px[3] as f32 * self.opacity * 0.01).round() as u8;
+            px
+        }))
+    }
+}
+
+/// Vertici in senso orario, a partire dall'angolo superiore sinistro.
+pub type Corners = [[f32; 2]; 4];
+pub const FRAME: Corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+
+/// Mappa inversa da un fotogramma rettangolare ai quattro angoli del foglio.
+/// Si campiona il colore premoltiplicato per evitare aloni attorno al soggetto.
+struct Warp([f32; 8]);
+
+impl Warp {
+    fn new(points: Corners) -> Result<Self> {
+        if points.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+            return Err("Posiziona gli angoli dentro la foto.".into());
+        }
+        for i in 0..4 {
+            let [ax, ay] = points[i];
+            let [bx, by] = points[(i + 1) % 4];
+            let [cx, cy] = points[(i + 2) % 4];
+            if (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) < 0.0001 {
+                return Err(
+                    "I quattro angoli del documento devono essere distinti e non incrociarsi."
+                        .into(),
+                );
+            }
+        }
+        let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
+        let (a, b, c, d) = (x1 - x2, x3 - x2, y1 - y2, y3 - y2);
+        let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
+        let det = a * d - b * c;
+        let (g, h) = ((sx * d - sy * b) / det, (a * sy - c * sx) / det);
+        if [1. + g, 1. + h, 1. + g + h]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.00001)
+        {
+            return Err("Prospettiva eccessiva. Avvicina i vertici al bordo.".into());
+        }
+        Ok(Self([
+            x1 * (1. + g) - x0,
+            x3 * (1. + h) - x0,
+            x0,
+            y1 * (1. + g) - y0,
+            y3 * (1. + h) - y0,
+            y0,
+            g,
+            h,
+        ]))
+    }
+
+    fn sample(&self, w: u32, h: u32, x: u32, y: u32) -> [(u32, u32, f32); 4] {
+        let [a, b, c, d, e, f, g, k] = self.0;
+        let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+        let z = 1. / (1. + u * g + v * k);
+        let xx = ((a * u + b * v + c) * z * w as f32 - 0.5).clamp(0., (w - 1) as f32);
+        let yy = ((d * u + e * v + f) * z * h as f32 - 0.5).clamp(0., (h - 1) as f32);
+        let (x0, y0) = (xx as u32, yy as u32);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (p, q) = (xx - x0 as f32, yy - y0 as f32);
+        [
+            (x0, y0, (1. - p) * (1. - q)),
+            (x1, y0, p * (1. - q)),
+            (x0, y1, (1. - p) * q),
+            (x1, y1, p * q),
+        ]
+    }
+
+    fn reference(&self, src: &GrayImage) -> GrayImage {
+        let (w, h) = src.dimensions();
+        GrayImage::from_fn(w, h, |x, y| {
+            let alpha = self
+                .sample(w, h, x, y)
+                .iter()
+                .map(|&(xx, yy, t)| src.get_pixel(xx, yy)[0] as f32 * t)
+                .sum::<f32>();
+            Luma([alpha.round() as u8])
+        })
+    }
+
+    fn image(&self, src: &RgbaImage) -> RgbaImage {
+        let (w, h) = src.dimensions();
+        RgbaImage::from_fn(w, h, |x, y| {
+            let mut rgb = [0.; 3];
+            let mut alpha = 0.;
+            let mut raw = [0.; 3];
+            for (xx, yy, t) in self.sample(w, h, x, y) {
+                let px = src.get_pixel(xx, yy);
+                let a = px[3] as f32 * t;
+                alpha += a;
+                for k in 0..3 {
+                    rgb[k] += px[k] as f32 * a;
+                    raw[k] += px[k] as f32 * t;
+                }
+            }
+            let mut out = image::Rgba([0, 0, 0, alpha.round() as u8]);
+            for k in 0..3 {
+                out[k] = if alpha > 0. { rgb[k] / alpha } else { raw[k] }.round() as u8;
+            }
+            out
+        })
+    }
+}
+
+/// Anteprima a risoluzione limitata, senza cronologia o maschera di recupero.
+pub fn preview_rectification(src: &RgbaImage, points: Corners) -> Result<RgbaImage> {
+    validate_image(src)?;
+    Ok(Warp::new(points)?.image(src))
+}
+
+/// Calcola il campo interno più grande con le proporzioni iniziali.
+pub fn level_frame([w, h]: [u32; 2], degrees: f32) -> Result<Corners> {
+    validate_pixels([w, h])?;
+    if !(-15.0..=15.0).contains(&degrees) {
+        return Err("Scegli una correzione fra −15° e 15°.".into());
+    }
+    let (sin, cos) = (-degrees.to_radians()).sin_cos();
+    let ratio = w as f32 / h as f32;
+    let scale = 1. / (cos + sin.abs() * ratio.max(1. / ratio));
+    Ok(FRAME.map(|[x, y]| {
+        let (x, y) = (x - 0.5, y - 0.5);
+        [
+            (0.5 + (cos * x - sin * y / ratio) * scale).clamp(0., 1.),
+            (0.5 + (sin * x * ratio + cos * y) * scale).clamp(0., 1.),
+        ]
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Soften,
+    Shrink,
+    Grow,
+}
+
+impl Editor {
+    pub fn reset(&mut self) {
+        if !self.changed() {
+            return;
+        }
+        let reference =
+            GrayImage::from_fn(self.original.width(), self.original.height(), |x, y| {
+                Luma([self.original.get_pixel(x, y)[3]])
+            });
+        self.replace(State {
+            image: self.original.clone(),
+            hash: self.original_hash,
+            reference: Arc::new(reference),
+            geometry: Vec::new(),
+        });
+    }
+
+    pub fn adjust(&mut self, values: Adjustments) -> Result<()> {
+        if values != Adjustments::default() {
+            self.commit(
+                values.apply(self.image())?,
+                self.state.reference.clone(),
+                self.state.geometry.clone(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn rectify(&mut self, points: Corners) -> Result<()> {
+        if points == FRAME {
+            return Ok(());
+        }
+        if self.state.geometry.len() >= MAX_GEOMETRY_STEPS {
+            return Err("Troppe trasformazioni nella stessa sessione fotografica.".into());
+        }
+        let transform = Warp::new(points)?;
+        let mut geometry = self.state.geometry.clone();
+        geometry.push(Geometry::Warp(points));
+        self.commit(
+            transform.image(self.image()),
+            Arc::new(transform.reference(&self.state.reference)),
+            geometry,
+        );
+        Ok(())
+    }
+
+    /// Interpolazione bidirezionale da bordi visibili, senza leggere dal risultato.
+    /// Il tratto richiede soltanto la maschera alpha e due indici per colonna.
+    pub fn heal_stroke(&mut self, points: &[[f32; 2]], radius: f32, opacity: f32) -> Result<()> {
+        let [w, h] = self.pixels();
+        let Some(coverage) = brush([w, h], points, radius, opacity)? else {
+            return Ok(());
+        };
+        let src = self.image();
+        let mut output = src.clone();
+        let free = |x: u32, y: u32| coverage.weight(x, y) == 0 && src.get_pixel(x, y)[3] > 0;
+        let xs = coverage.x..coverage.x + coverage.mask.width();
+        let mut above: Vec<_> = xs
+            .clone()
+            .map(|x| (0..coverage.y).rev().find(|&y| free(x, y)))
+            .collect();
+        let mut below = vec![0; xs.len()];
+        let mut filled = false;
+        for y in coverage.y..coverage.y + coverage.mask.height() {
+            let mut left = (0..coverage.x).rev().find(|&x| free(x, y));
+            let mut right = 0;
+            for (ix, x) in xs.clone().enumerate() {
+                if free(x, y) {
+                    above[ix] = Some(y);
+                    left = Some(x);
+                    continue;
+                }
+                let intensity = coverage.weight(x, y);
+                if intensity == 0 || src.get_pixel(x, y)[3] == 0 {
+                    continue;
+                }
+                right = right.max(x + 1);
+                while right < w && !free(right, y) {
+                    right += 1;
+                }
+                below[ix] = below[ix].max(y + 1);
+                while below[ix] < h && !free(x, below[ix]) {
+                    below[ix] += 1;
+                }
+                let mut color = [0.; 3];
+                let mut sum = 0.;
+                for (xx, yy) in [
+                    (left.unwrap_or(w), y),
+                    (right, y),
+                    (x, above[ix].unwrap_or(h)),
+                    (x, below[ix]),
+                ] {
+                    if xx >= w || yy >= h {
+                        continue;
+                    }
+                    let sample = src.get_pixel(xx, yy);
+                    let weight = sample[3] as f32 / (xx.abs_diff(x) + yy.abs_diff(y)) as f32;
+                    sum += weight;
+                    for k in 0..3 {
+                        color[k] += sample[k] as f32 * weight;
+                    }
+                }
+                if sum > 0. {
+                    filled = true;
+                    let pixel = output.get_pixel_mut(x, y);
+                    for k in 0..3 {
+                        pixel[k] = mix(pixel[k], (color[k] / sum).round() as u8, intensity);
+                    }
+                }
+            }
+        }
+        if !filled {
+            return Err("Lascia una zona visibile attorno al difetto per ricostruirlo.".into());
+        }
+        self.commit(
+            output,
+            self.state.reference.clone(),
+            self.state.geometry.clone(),
+        );
+        Ok(())
+    }
+
+    /// Un passaggio lungo il bordo, senza dipingere fuori dalla maschera di origine.
+    pub fn refine(&mut self, edge: Edge) {
+        let src = self.image();
+        let (w, h) = src.dimensions();
+        let result = RgbaImage::from_fn(w, h, |x, y| {
+            let mut p = *src.get_pixel(x, y);
+            let mut acc = 0u32;
+            let mut count = 0;
+            let mut lo = 255;
+            let mut hi = 0;
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let a = src.get_pixel(xx, yy)[3];
+                    acc += a as u32;
+                    count += 1;
+                    lo = lo.min(a);
+                    hi = hi.max(a);
+                }
+            }
+            p[3] = match edge {
+                Edge::Soften => ((acc + count / 2) / count) as u8,
+                Edge::Shrink => lo,
+                Edge::Grow => hi,
+            }
+            .min(self.state.reference.get_pixel(x, y)[0]);
+            p
+        });
+        self.commit(
+            result,
+            self.state.reference.clone(),
+            self.state.geometry.clone(),
+        );
+    }
+}
+
+/// Angolo correttivo suggerito dalla concentrazione dei bordi orizzontali.
+/// Campionamento limitato, nessuna elaborazione sul documento originale.
+pub fn suggested_level(image: &RgbaImage) -> Option<f32> {
+    let (w, h) = image.dimensions();
+    if w < 24 || h < 16 || validate_image(image).is_err() {
+        return None;
+    }
+    let mut votes = vec![0f32; (h + w) as usize + 4];
+    let mut points = Vec::new();
+    let step_x = w.div_ceil(240) as usize;
+    let step_y = h.div_ceil(200) as usize;
+    let gray = |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        (r as f32 * 0.2126 + g as f32 * 0.7152 + b as f32 * 0.0722) * a as f32 / 255.
+    };
+    for y in (1..h - 1).step_by(step_y) {
+        for x in (1..w - 1).step_by(step_x) {
+            let dy = (gray(x, y + 1) - gray(x, y - 1)).abs();
+            let dx = (gray(x + 1, y) - gray(x - 1, y)).abs();
+            if dy > 32. && dy > dx * 1.35 {
+                points.push((x as f32 - w as f32 / 2., y as f32 + w as f32 / 2., dy));
+            }
+        }
+    }
+    if points.len() < 16 {
+        return None;
+    }
+    let score = |angle: f32, bins: &mut [f32]| {
+        bins.fill(0.);
+        let slope = angle.to_radians().tan();
+        for &(x, y, weight) in &points {
+            let pos = y + slope * x;
+            let index = pos as usize;
+            let fract = pos - index as f32;
+            bins[index] += weight * (1. - fract);
+            bins[index + 1] += weight * fract;
+        }
+        bins.iter().map(|count| count * count).sum::<f32>()
+    };
+    let mut best = 0.;
+    let mut peak = 0.;
+    let mut average = 0.;
+    for i in -30..=30 {
+        let angle = i as f32 * 0.5;
+        let energy = score(angle, &mut votes);
+        average += energy / 61.;
+        if energy > peak {
+            peak = energy;
+            best = angle;
+        }
+    }
+    if peak < average * 1.45 {
+        return None;
+    }
+    let coarse = best;
+    for i in -4..=4 {
+        let angle = (coarse + i as f32 * 0.1).clamp(-15., 15.);
+        let energy = score(angle, &mut votes);
+        if energy > peak {
+            peak = energy;
+            best = angle;
+        }
+    }
+    Some(best)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,6 +1147,188 @@ mod tests {
                 <= MAX_HISTORY_BYTES
         );
         assert!(editor.erase_stroke(&[[f32::NAN, 1.]], 1., 1.).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn removal_reconstructs_gradient_locally_and_never_uses_covered_pixels() -> Result<()> {
+        let gradient = RgbaImage::from_fn(81, 51, |x, y| {
+            Rgba([(2 * x + y) as u8, x as u8, (y * 3) as u8, 173])
+        });
+        let mut defect = gradient.clone();
+        for y in 23..=27 {
+            for x in 23..=47 {
+                defect.put_pixel(x, y, Rgba([255, 0, 234, 173]));
+            }
+        }
+        let mut editor = Editor::new(defect.clone())?;
+        editor.heal_stroke(&[[23.5, 25.5], [47.5, 25.5]], 6., 1.)?;
+        assert_eq!(editor.image(), &gradient);
+        assert!(editor.undo());
+        assert_eq!(editor.image(), &defect);
+        assert!(editor.heal_stroke(&[[40., 25.]], 100., 1.).is_err());
+        assert!(!editor.changed());
+        assert!(editor.heal_stroke(&[[f32::NAN, 0.]], 2., 1.).is_err());
+        assert!(editor.redo());
+        assert_eq!(editor.image(), &gradient);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_adjustments_are_bounded_and_keep_one_history_entry() -> Result<()> {
+        let mut editor = Editor::new(sample())?;
+        editor.adjust(Adjustments::default())?;
+        assert!(!editor.can_undo());
+        for v in [-0.1, 100.1, f32::NAN, f32::INFINITY] {
+            assert!(editor
+                .adjust(Adjustments {
+                    opacity: v,
+                    ..Default::default()
+                })
+                .is_err());
+        }
+        let base = editor.image().clone();
+        let settings = Adjustments {
+            brightness: 5.,
+            contrast: 30.,
+            saturation: -100.,
+            exposure: 0.5,
+            sharpness: 20.,
+            denoise: 40.,
+            opacity: 50.,
+        };
+        editor.adjust(settings)?;
+        assert_eq!(editor.image(), &settings.apply(&base)?);
+        let pixel = editor.image().get_pixel(7, 3);
+        assert_eq!(pixel[0], pixel[1]);
+        assert_eq!(pixel[0], pixel[2]);
+        assert_eq!(pixel[3], 96);
+        assert_eq!(editor.image().get_pixel(0, 0), base.get_pixel(0, 0));
+        assert!(editor.undo());
+        assert_eq!(editor.image(), &base);
+        assert!(!editor.can_undo());
+        assert!(editor.redo());
+        assert!(!editor.geometry_changed());
+        editor.crop([1, 1, 7, 5])?;
+        editor.rotate_clockwise()?;
+        editor.reset();
+        assert_eq!(editor.image(), &base);
+        assert!(!editor.changed());
+        assert!(editor.undo());
+        assert_eq!(editor.pixels(), [5, 7]);
+        Ok(())
+    }
+
+    #[test]
+    fn denoise_and_sharpen_change_detail_in_opposite_directions() -> Result<()> {
+        let mut image = RgbaImage::from_pixel(5, 5, Rgba([84, 84, 84, 255]));
+        image.put_pixel(2, 2, Rgba([105, 105, 105, 255]));
+        let detail = |s: Adjustments| s.apply(&image).map(|p| p.get_pixel(2, 2)[0]);
+        assert!(
+            detail(Adjustments {
+                denoise: 100.,
+                ..Default::default()
+            })? < 105
+        );
+        assert!(
+            detail(Adjustments {
+                sharpness: 100.,
+                ..Default::default()
+            })? > 105
+        );
+        assert_eq!(
+            detail(Adjustments {
+                exposure: 1.,
+                ..Default::default()
+            })?,
+            210
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn edge_refinement_respects_alpha_and_restores_original() -> Result<()> {
+        let mut editor = Editor::new(sample())?;
+        editor.erase_stroke(&[[5.5, 3.5]], 1., 1.)?;
+        let alpha = |e: &Editor, x| e.image().get_pixel(x, 3)[3];
+        assert_eq!(alpha(&editor, 5), 0);
+        editor.refine(Edge::Grow);
+        assert_eq!(alpha(&editor, 5), 192);
+        assert_eq!(alpha(&editor, 0), 0);
+        assert!(editor.undo());
+        editor.refine(Edge::Soften);
+        assert!((1..192).contains(&alpha(&editor, 5)));
+        assert!(editor.undo());
+        editor.refine(Edge::Shrink);
+        assert_eq!(alpha(&editor, 4), 0);
+        editor.reset();
+        assert_eq!(editor.image(), &sample());
+        Ok(())
+    }
+
+    #[test]
+    fn photo_geometry_rectifies_without_changing_pdf_placement() -> Result<()> {
+        let mut editor = Editor::new(sample())?;
+        editor.rectify(FRAME)?;
+        assert!(!editor.changed() && !editor.can_undo());
+        for broken in [
+            [[0., 0.]; 4],
+            [FRAME[1], FRAME[0], FRAME[2], FRAME[3]],
+            [[f32::NAN, 0.]; 4],
+        ] {
+            assert!(editor.rectify(broken).is_err());
+        }
+        let rect = [[0.125, 0.15], [0.92, 0.04], [0.95, 0.9], [0.18, 0.98]];
+        editor.rectify(rect)?;
+        assert_eq!(editor.image(), &preview_rectification(&sample(), rect)?);
+        let initial = [18., 4., -1., 12., 44., 81.];
+        assert_eq!(editor.placement(initial)?, initial);
+        assert_eq!(editor.pixels(), editor.original_pixels());
+        let before = editor.image().clone();
+        editor.erase_stroke(&[[4.5, 4.5]], 2., 1.)?;
+        let mut restored = Editor::from_snapshot(editor.snapshot())?;
+        restored.restore_stroke(&[[6., 4.]], 20., 1.)?;
+        assert_eq!(restored.image(), &before);
+        editor.reset();
+        assert_eq!(editor.image(), &sample());
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_level_detects_sloping_baselines_and_declines_flat_photos() -> Result<()> {
+        let image = RgbaImage::from_fn(320, 180, |x, y| {
+            let v = if (y as f32 - x as f32 * 6f32.to_radians().tan()).rem_euclid(21.) < 4. {
+                0
+            } else {
+                255
+            };
+            Rgba([v, v, v, 255])
+        });
+        let angle = suggested_level(&image).expect("inclinazione rilevata");
+        assert!((angle + 6.).abs() < 0.5, "angolo {angle}");
+        let mut editor = Editor::new(image)?;
+        editor.rectify(level_frame(editor.pixels(), angle)?)?;
+        let remaining = suggested_level(editor.image()).expect("linee presenti");
+        assert!(remaining.abs() < 0.5, "residuo {remaining}");
+        assert_eq!(level_frame(editor.pixels(), 0.)?, FRAME);
+        assert!(level_frame(editor.pixels(), 16.).is_err());
+        assert_eq!(suggested_level(&RgbaImage::new(220, 380)), None);
+        Ok(())
+    }
+
+    #[test]
+    fn small_brush_uses_only_local_memory_and_clips_at_the_image_boundary() -> Result<()> {
+        let local = brush([16000, 5000], &[[359.5, 120.5]], 2., 1.)?.unwrap();
+        assert_eq!(local.mask.dimensions(), (5, 5));
+        assert_eq!(local.weight(359, 120), 255);
+        assert_eq!(local.weight(0, 0), 0);
+        assert!(brush([16000, 5000], &[[-250., 25.]], 8., 1.)?.is_none());
+        let mut editor = Editor::new(sample())?;
+        editor.erase_stroke(&[[-100., 3.], [120., 3.]], 1., 1.)?;
+        for x in 1..12 {
+            assert_eq!(editor.image().get_pixel(x, 3)[3], 0)
+        }
+        assert_eq!(editor.image().get_pixel(7, 6)[3], 192);
         Ok(())
     }
 }

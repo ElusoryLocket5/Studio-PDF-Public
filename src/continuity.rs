@@ -331,6 +331,7 @@ struct Rect {
 unsafe extern "C" {
     fn CGImageSourceCreateWithData(data: *const c_void, options: *const c_void) -> *const c_void;
     fn CGImageSourceGetCount(source: *const c_void) -> usize;
+    fn CGImageSourceGetPrimaryImageIndex(source: *const c_void) -> usize;
     fn CGImageSourceCopyPropertiesAtIndex(
         source: *const c_void,
         index: usize,
@@ -399,6 +400,19 @@ impl Drop for Cf {
 /// Header properties are checked before decoding. ImageIO applies EXIF
 /// orientation while retaining the source resolution; only PDF placement is scaled.
 fn decode_image(data: &NSData) -> std::result::Result<DynamicImage, String> {
+    decode_source(data, false)
+}
+
+/// Nei contenitori HEIF del selettore file si inserisce la foto principale.
+/// Il lettore Continuity continua a rifiutare documenti multipagina.
+pub(super) fn heif_from_file(bytes: &[u8]) -> Result<DynamicImage> {
+    if bytes.len() > MAX_BYTES || bytes.get(4..8) != Some(b"ftyp") {
+        return Err("File HEIC/HEIF non valido o più grande di 64 MB.".into());
+    }
+    Ok(decode_source(&NSData::with_bytes(bytes), true)?)
+}
+
+fn decode_source(data: &NSData, primary: bool) -> std::result::Result<DynamicImage, String> {
     let error =
         || "L’immagine ricevuta non è leggibile o ha dimensioni non supportate.".to_string();
     // SAFETY: all Create/Copy results are released locally; NSData is toll-free
@@ -411,10 +425,23 @@ fn decode_image(data: &NSData) -> std::result::Result<DynamicImage, String> {
         if source.0.is_null() {
             return Err(error());
         }
-        if CGImageSourceGetCount(source.0) != 1 {
+        let count = CGImageSourceGetCount(source.0);
+        let index = if primary {
+            CGImageSourceGetPrimaryImageIndex(source.0)
+        } else {
+            0
+        };
+        if index >= count {
+            return Err(error());
+        }
+        if count != 1 && !primary {
             return Err("Il contenuto contiene più immagini: richiedi una scansione PDF per conservare tutte le pagine.".into());
         }
-        let properties = Cf(CGImageSourceCopyPropertiesAtIndex(source.0, 0, ptr::null()));
+        let properties = Cf(CGImageSourceCopyPropertiesAtIndex(
+            source.0,
+            index,
+            ptr::null(),
+        ));
         if properties.0.is_null() {
             return Err(error());
         }
@@ -466,7 +493,7 @@ fn decode_image(data: &NSData) -> std::result::Result<DynamicImage, String> {
         if options.0.is_null() {
             return Err(error());
         }
-        let image = CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.0);
+        let image = CGImageSourceCreateThumbnailAtIndex(source.0, index, options.0);
         if image.is_null() {
             return Err(error());
         }
@@ -736,5 +763,73 @@ mod tests {
         // SAFETY: documented NSPasteboard method omitted by the binding (oneway void).
         let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
         assert!(matches!(result, Payload::Pdf(bytes) if bytes==pdf));
+    }
+
+    #[test]
+    fn heif_rejects_empty_or_invalid_payloads() {
+        assert!(heif_from_file(&[]).is_err());
+        assert!(heif_from_file(b"this is not a HEIC image").is_err());
+    }
+
+    #[test]
+    #[ignore = "richiede encoder HEIC macOS"]
+    fn heic_principale_da_file_conserva_pixel_e_orientamento() -> Result<()> {
+        use objc2_foundation::NSMutableData;
+        #[link(name = "ImageIO", kind = "framework")]
+        unsafe extern "C" {
+            fn CGImageDestinationCreateWithData(
+                output: *mut c_void,
+                kind: *const c_void,
+                count: usize,
+                options: *const c_void,
+            ) -> *const c_void;
+            fn CGImageDestinationAddImageFromSource(
+                dest: *const c_void,
+                source: *const c_void,
+                index: usize,
+                options: *const c_void,
+            );
+            fn CGImageDestinationFinalize(dest: *const c_void) -> bool;
+        }
+        let pixels = image::RgbImage::from_fn(160, 120, |_, y| {
+            if y < 60 {
+                image::Rgb([250, 8, 2])
+            } else {
+                image::Rgb([12, 40, 248])
+            }
+        });
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+            pixels.as_raw(),
+            160,
+            120,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let data = NSData::with_bytes(&bytes);
+        let output = NSMutableData::new();
+        let kind = NSString::from_str("public.heic");
+        // SAFETY: i dati restano vivi durante la codifica. CFData e CFString
+        // hanno gli stessi riferimenti delle rispettive classi Foundation.
+        unsafe {
+            let source = Cf(CGImageSourceCreateWithData(
+                (&*data as *const NSData).cast(),
+                ptr::null(),
+            ));
+            assert!(!source.0.is_null());
+            let dest = Cf(CGImageDestinationCreateWithData(
+                (&*output as *const NSMutableData).cast_mut().cast(),
+                (&*kind as *const NSString).cast(),
+                1,
+                ptr::null(),
+            ));
+            assert!(!dest.0.is_null());
+            CGImageDestinationAddImageFromSource(dest.0, source.0, 0, ptr::null());
+            assert!(CGImageDestinationFinalize(dest.0));
+        }
+        let photo = heif_from_file(&output.to_vec())?.to_rgba8();
+        assert_eq!(photo.dimensions(), (160, 120));
+        assert!(photo.get_pixel(30, 10)[0] > 200);
+        assert!(photo.get_pixel(30, 86)[2] > 200);
+        Ok(())
     }
 }
