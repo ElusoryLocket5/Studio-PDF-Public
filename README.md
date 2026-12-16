@@ -25,6 +25,10 @@ Nell’editor foto trovi regolazioni di luce e colore, maschere, confronto con l
 
 L’OCR di Apple Vision crea PDF ricercabili o testo TXT da documenti e foto, con avanzamento e annullamento. PDF a Word offre contenuto modificabile o una copia visiva delle pagine. PDF a Excel riconosce tabelle semplici in fogli separati.
 
+### 0.9.3
+
+Modalità scura indipendente da Classico e Liquid Glass e barra scorrevole nelle finestre strette. Il menu File offre Condividi e Versioni precedenti con cronologia locale facoltativa. Il menu Finestra apre istantanee PDF in sola lettura. Word conserva anche le scansioni con scritte sovrapposte.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 

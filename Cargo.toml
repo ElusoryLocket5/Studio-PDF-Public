@@ -1,6 +1,6 @@
 [package]
 name = "studio-pdf"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2021"
 publish = false
 default-run = "studio-pdf"
@@ -29,7 +29,7 @@ required-features = ["desktop"]
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSGeometry", "NSURL", "NSAttributedString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSGeometry", "NSURL", "NSAttributedString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "std", "NSDate", "NSDateFormatter", "NSFormatter", "NSItemProvider", "NSProgress", "block2"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNObservation", "objc2-core-foundation", "std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSSpellChecker", "NSPrintInfo", "NSPrintOperation", "NSApplication", "NSAlert", "NSButton", "NSControl", "NSPopUpButton", "NSTextField", "NSMenu", "NSMenuItem", "NSEvent", "NSView", "NSWindow", "NSPasteboard", "NSResponder", "NSCell", "NSFont", "NSGraphicsContext", "NSAttributedString", "NSUserInterfaceItemIdentification", "objc2-core-foundation", "block2", "std"] }
-objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFDocument", "PDFPage", "objc2-app-kit", "std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSSpellChecker", "NSPrintInfo", "NSPrintOperation", "NSApplication", "NSAlert", "NSButton", "NSControl", "NSPopUpButton", "NSTextField", "NSMenu", "NSMenuItem", "NSEvent", "NSView", "NSWindow", "NSPasteboard", "NSResponder", "NSCell", "NSFont", "NSGraphicsContext", "NSAttributedString", "NSUserInterfaceItemIdentification", "objc2-core-foundation", "block2", "std", "NSSharingService", "NSGraphics"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["PDFDocument", "PDFPage", "objc2-app-kit", "std", "PDFView"] }
