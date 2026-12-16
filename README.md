@@ -95,6 +95,10 @@ Confronta due schede anche con modifiche in corso. Le pagine corrispondenti veng
 
 Controlli sui permessi e sui metadati, campo di firma digitale posizionabile e verifica dell’integrità delle revisioni. L’esportazione per archivio crea una copia immagine, senza testo selezionabile né moduli interattivi. La conformità PDF/A-2b richiede una verifica positiva con veraPDF locale.
 
+### 1.9.0
+
+Liquid Glass usa grigi caldi opachi, riflessi satinati e selezioni arancioni. Le transizioni di 190 ms rispettano Riduci movimento. Restano disponibili Classico e modalità scura, con le stesse posizioni dei comandi. Personalizza apre le Impostazioni e la busta apre la condivisione di macOS senza inviare nulla in automatico.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
