@@ -96,6 +96,28 @@ impl Engine {
         d.save_to(&mut data)?;
         self.checked(data, count)
     }
+    /// I nomi dei campi sono condivisi fra tutte le pagine del documento.
+    pub fn unused_field_name(&self, bytes: &[u8], base: &str) -> Result<String> {
+        let doc = Document::load_mem(bytes)?;
+        let Ok(form) = doc.catalog()?.get(b"AcroForm") else {
+            return Ok(base.to_owned());
+        };
+        let fields = read_list(&doc, doc.dereference(form)?.1.as_dict()?, b"Fields")?;
+        let mut used = std::collections::HashSet::new();
+        for field in &fields {
+            if let Ok(name) = doc.dereference(field)?.1.as_dict()?.get(b"T") {
+                used.insert(value(name));
+            }
+        }
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while used.contains(&name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        Ok(name)
+    }
+
     pub fn fields(&self, bytes: &[u8], page: i32) -> Result<Vec<Field>> {
         let doc = Document::load_mem(bytes)?;
         if doc.is_encrypted() {

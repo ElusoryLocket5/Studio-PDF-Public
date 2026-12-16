@@ -137,6 +137,135 @@ impl ImageEdit {
     }
 }
 
+impl ImageEdit {
+    fn valid_size(&self, page: Vec2) -> Option<[f32; 2]> {
+        self.draft_points()
+            .filter(|[w, h]| *w <= page.x + 0.001 && *h <= page.y + 0.001)
+    }
+
+    fn stepped(&self, width: bool, delta: f32, page: Vec2) -> Option<Self> {
+        if self.locked {
+            return None;
+        }
+        let mut next = self.clone();
+        let value = if width {
+            &mut next.width
+        } else {
+            &mut next.height
+        };
+        // Il passo è nell'unità dell'utente, anche con una risoluzione diversa da 72 ppi.
+        *value = dimension_number(measure(value)? + delta, self.units);
+        next.link_dimension(width);
+        next.valid_size(page)?;
+        Some(next)
+    }
+}
+
+// Due zone cliccabili in una sola colonna della griglia. Il tratto disegnato
+// resta nitido anche senza i glifi delle frecce nel font selezionato.
+fn photo_dimension(ui: &mut Ui, state: &mut ImageEdit, page: Vec2, width: bool) -> bool {
+    let (label, field, up, down) = if width {
+        (
+            "Larghezza",
+            "Larghezza immagine",
+            "Aumenta larghezza",
+            "Riduci larghezza",
+        )
+    } else {
+        (
+            "Altezza",
+            "Altezza immagine",
+            "Aumenta altezza",
+            "Riduci altezza",
+        )
+    };
+    ui.label(label);
+    let (box_rect, _) = ui.allocate_exact_size(vec2(24., 30.), Sense::hover());
+    let base = ui.visuals().widgets.inactive;
+    ui.painter().rect(
+        box_rect,
+        6,
+        base.weak_bg_fill,
+        base.bg_stroke,
+        StrokeKind::Inside,
+    );
+    let mid = box_rect.center().y;
+    ui.painter().hline(
+        box_rect.shrink(2.).x_range(),
+        mid,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    let mut clicked = false;
+    for (name, delta) in [(up, 1.), (down, -1.)] {
+        let mut half = box_rect;
+        if delta > 0. {
+            half.max.y = mid;
+        } else {
+            half.min.y = mid;
+        }
+        let next = state.stepped(width, delta, page);
+        let enabled = next.is_some() && ui.is_enabled();
+        let response = ui.interact(
+            half,
+            ui.id().with(name),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, name));
+        #[cfg(test)]
+        interaction::record(ui, name, response.rect);
+        if enabled && (response.hovered() || response.has_focus()) {
+            ui.painter()
+                .rect_filled(half.shrink(1.), 4, ui.style().interact(&response).bg_fill);
+        }
+        let c = half.center();
+        let color = if enabled {
+            ui.style().interact(&response).fg_stroke.color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        ui.painter().add(Shape::line(
+            vec![
+                c + vec2(-3.5, delta * 1.6),
+                c + vec2(0., -delta * 1.6),
+                c + vec2(3.5, delta * 1.6),
+            ],
+            Stroke::new(1.4_f32, color),
+        ));
+        if enabled && response.clicked() {
+            if let Some(next) = next {
+                *state = next;
+                clicked = true;
+            }
+        }
+        response.on_hover_text(format!("{name} di 1 {}", state.units.label()));
+    }
+    let value = if width {
+        &mut state.width
+    } else {
+        &mut state.height
+    };
+    let edit = ui.add_sized(
+        [112., 27.],
+        TextEdit::singleline(value)
+            .id_salt(field)
+            .char_limit(64)
+            .horizontal_align(Align::RIGHT)
+            .margin(vec2(7., 5.)),
+    );
+    #[cfg(test)]
+    interaction::record(ui, field, edit.rect);
+    if edit.changed() {
+        state.link_dimension(width);
+    }
+    ui.end_row();
+    // In egui Invio conclude il TextEdit a riga singola togliendogli il focus.
+    clicked || edit.lost_focus()
+}
+
 fn dimension_field(ui: &mut Ui, label: &str, value: &mut String) -> Response {
     ui.label(label);
     let response = ui.add_sized(
@@ -331,6 +460,9 @@ impl Studio {
         }
         let page = self.view.as_ref().unwrap().points;
         let background = self.view.as_ref().and_then(|v| v.background_for(object));
+        let target = (self.current().id, self.current().page, object);
+        let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
+        let mut resize = None;
         let Some(state) = self
             .ui
             .image_edit
@@ -400,7 +532,7 @@ impl Studio {
                     locked.on_hover_text(
                         "Protegge larghezza e altezza. Puoi continuare a spostare l’immagine.",
                     );
-                    ui.add_enabled_ui(!state.locked, |ui| {
+                    ui.add_enabled_ui(editable && !state.locked, |ui| {
                         let previous = state.units;
                         let units = [
                             (Unit::Points, "Punti (pt)"),
@@ -418,21 +550,12 @@ impl Studio {
                             state.change_units(previous);
                         }
                         ui.add_space(3.);
-                        Grid::new("dimensioni-immagine")
-                            .spacing(vec2(12., 9.))
+                        let mut confirm = false;
+                        Grid::new(("dimensioni-immagine", target))
+                            .spacing(vec2(7., 8.))
                             .show(ui, |ui| {
-                                let width = dimension_field(ui, "Larghezza", &mut state.width);
-                                #[cfg(test)]
-                                interaction::record(ui, "Larghezza immagine", width.rect);
-                                if width.changed() {
-                                    state.link_dimension(true);
-                                }
-                                let height = dimension_field(ui, "Altezza", &mut state.height);
-                                #[cfg(test)]
-                                interaction::record(ui, "Altezza immagine", height.rect);
-                                if height.changed() {
-                                    state.link_dimension(false);
-                                }
+                                confirm |= photo_dimension(ui, state, page, true);
+                                confirm |= photo_dimension(ui, state, page, false);
                             });
                         let proportions =
                             ui.checkbox(&mut state.proportions, "Mantieni proporzioni");
@@ -453,26 +576,25 @@ impl Studio {
                             );
                         }
                         let points = state.draft_points();
-                        let fits = points.is_some_and(|p| p[0] <= page.x + 0.001 && p[1] <= page.y + 0.001);
+                        let valid = state.valid_size(page);
+                        let changed = valid.filter(|p| state.dirty(*p));
                         if points.is_none() {
                             ui.label(
                                 RichText::new("Inserisci due misure valide, maggiori di zero.")
                                     .small()
                                     .color(appearance::ui_color(ui.ctx(),RED)),
                             );
-                        } else if !fits {
+                        } else if valid.is_none() {
                             ui.label(RichText::new("Le dimensioni superano la pagina.").small().color(appearance::ui_color(ui.ctx(),RED)));
                         }
                         let apply = ui.add_enabled(
-                            fits && points.is_some_and(|p| state.dirty(p)),
+                            changed.is_some(),
                             Button::new("Applica").min_size(vec2(100., 29.)),
                         );
                         #[cfg(test)]
                         interaction::record(ui, "Applica immagine", apply.rect);
-                        if apply.clicked() {
-                            if let Some(points) = points {
-                                *act = Some(Action::ImageResize(points));
-                            }
+                        if apply.clicked() || confirm {
+                            resize = changed;
                         }
                         let initial = [
                             state.original[2] - state.original[0],
@@ -485,7 +607,7 @@ impl Studio {
                         #[cfg(test)]
                         interaction::record(ui, "Dimensioni iniziali", restore.rect);
                         if restore.clicked() {
-                            *act = Some(Action::ImageResize(initial));
+                            resize = Some(initial);
                         }
                     });
                     ui.add_space(8.);
@@ -502,6 +624,28 @@ impl Studio {
                     );
                 });
             });
+        // Il clic che sposta il focus può selezionare un'altra foto nello stesso
+        // frame. Applica la misura alla selezione di partenza prima del foglio.
+        // Applica, Invio, perdita del focus e frecce confluiscono in un solo passo.
+        if let Some(points) = resize.filter(|_| {
+            editable
+                && !state.locked
+                && self.ui.dialog.is_none()
+                && self.ui.photo_editor.is_none()
+                && !self.ui.settings_open
+                && !matches!(
+                    act,
+                    Some(Action::Clear | Action::Undo | Action::Redo | Action::Cmd("delete"))
+                )
+                && !ctx.input(|i| i.key_pressed(Key::Escape))
+        }) {
+            if let Err(error) = self.action(ctx, Action::ImageResize(points)) {
+                self.status = error.to_string();
+                self.error = true;
+                self.ui.tip = Some(ctx.input(|i| i.time) + 7.);
+            }
+            ctx.request_repaint();
+        }
         appearance::record_region(ctx, panel.response.rect, 0., glass::Role::Sidebar);
         appearance::glass_edge(
             &ctx.layer_painter(panel.response.layer_id),

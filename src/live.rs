@@ -417,7 +417,8 @@ impl Edit {
             out.state.cursor.set_char_range(Some(selection));
             out.state.clone().store(ui.ctx(), id);
             self.focus = false;
-        } else if out.response.clicked_elsewhere()
+        } else if action.is_none()
+            && out.response.clicked_elsewhere()
             && ui.rect_contains_pointer(ui.clip_rect())
             && ui.input(|i| i.pointer.primary_clicked())
             && !Popup::is_any_open(ui.ctx())

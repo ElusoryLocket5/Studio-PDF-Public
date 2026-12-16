@@ -22,6 +22,140 @@ fn content(pdf: &Document, id: lopdf::ObjectId) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
+// PDFium accorpa gli spazi U+0020 contigui durante l’estrazione, anche
+// quando il PDF li contiene e li disegna tutti. Recuperiamo solo le ripetizioni
+// effettivamente scritte nei Tj/TJ, mai gli spazi stimati dalla larghezza.
+#[derive(Default)]
+pub(super) struct Spacing(std::cell::OnceCell<std::collections::HashMap<usize, String>>);
+
+impl Spacing {
+    // Nell’anteprima evita una seconda lettura dell’intero documento in
+    // assenza di spazi sospetti. La geometria serve solo per decidere se
+    // controllare lo stream. Non viene usata per ricostruire il testo.
+    pub(super) fn possible(chars: &PdfPageTextChars<'_>) -> bool {
+        chars.iter().enumerate().any(|(i, ch)| {
+            if ch.unicode_char() != Some(' ') || ch.is_generated().unwrap_or(false) {
+                return false;
+            }
+            let Ok(next) = chars.get(i + 1) else {
+                return true;
+            };
+            if next.is_generated().unwrap_or(true) {
+                return true;
+            }
+            let (Ok(r), Ok(x)) = (ch.loose_bounds(), next.origin_x()) else {
+                return true;
+            };
+            (r.right().value - x.value).abs() > 0.1
+        })
+    }
+
+    pub(super) fn restore(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        p: &PdfPage<'_>,
+        index: usize,
+        observed: String,
+    ) -> String {
+        if !observed.contains(' ') {
+            return observed;
+        }
+        let rows = self
+            .0
+            .get_or_init(|| Self::read(bytes, page, p).unwrap_or_default());
+        if let Some(raw) = rows.get(&index) {
+            let mut last_space = false;
+            let collapsed = raw.chars().filter(|&c| {
+                let repeated = last_space && c == ' ';
+                last_space = c == ' ';
+                !repeated
+            });
+            if collapsed.eq(observed.chars()) {
+                return raw.clone();
+            }
+        }
+        observed
+    }
+
+    fn read(
+        bytes: &[u8],
+        page: i32,
+        p: &PdfPage<'_>,
+    ) -> Result<std::collections::HashMap<usize, String>> {
+        let doc = Document::load_mem(bytes)?;
+        let id = structure::page_id(&doc, page)?;
+        let fonts = doc.get_page_fonts(id)?;
+        let mut encodings = std::collections::HashMap::new();
+        let mut positions = kinds(p).into_iter().enumerate().filter(|(_, k)| *k == b't');
+        let mut font = None;
+        let mut stack = Vec::new();
+        let mut rows = std::collections::HashMap::new();
+        let stream = lopdf::content::Content::decode(&content(&doc, id)?)?;
+        for op in &stream.operations {
+            match op.operator.as_str() {
+                "q" => stack.push(font),
+                "Q" => font = stack.pop().ok_or(UNSAFE)?,
+                "Tf" => font = op.operands.first().and_then(|v| v.as_name().ok()),
+                "Tj" | "TJ" | "'" | "\"" => {
+                    let mut data = Vec::new();
+                    let arg = op.operands.last().ok_or(UNSAFE)?;
+                    if op.operator == "TJ" {
+                        for value in arg.as_array()? {
+                            if let Ok(part) = value.as_str() {
+                                data.extend_from_slice(part);
+                            }
+                        }
+                    } else {
+                        data.extend_from_slice(arg.as_str()?);
+                    }
+                    if data.is_empty() {
+                        continue;
+                    }
+                    let (i, _) = positions.next().ok_or(UNSAFE)?;
+                    let Some(name) = font else { continue };
+                    let Some(f) = fonts.get(name) else { continue };
+                    let cid = f
+                        .get(b"Subtype")
+                        .and_then(lopdf::Object::as_name)
+                        .is_ok_and(|s| s == b"Type0");
+                    let candidate = if cid {
+                        data.chunks_exact(2)
+                            .zip(data.chunks_exact(2).skip(1))
+                            .any(|(a, b)| a == b)
+                    } else {
+                        data.windows(2).any(|s| s == b"  ")
+                    };
+                    if !candidate {
+                        continue;
+                    }
+                    let Some(enc) = encodings
+                        .entry(name)
+                        .or_insert_with(|| f.get_font_encoding(&doc).ok())
+                    else {
+                        continue;
+                    };
+                    if let Ok(raw) = Document::decode_text(enc, &data) {
+                        // Alcuni font CID assegnano lo stesso glifo a spazio
+                        // e spazio non separabile. PDFium decide quale legge.
+                        let raw = if cid { raw.replace('\u{a0}', " ") } else { raw };
+                        if raw.contains("  ")
+                            && raw.chars().count() * if cid { 2 } else { 1 } == data.len()
+                        {
+                            rows.insert(i, raw);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if positions.next().is_some() {
+            return Err(UNSAFE.into());
+        }
+        Ok(rows)
+    }
+}
+
 // Il motore genera i codici dei glifi per il font esistente su una
 // copia usa e getta. Della copia utilizziamo solo gli operandi di testo.
 pub(super) fn encoded_text(bytes: &[u8], page: i32, kinds: &[u8], index: usize) -> Result<Vec<u8>> {

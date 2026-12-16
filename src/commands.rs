@@ -45,7 +45,41 @@ pub(super) fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_l
         Ok(None)
     }
 }
+// Ripetiamo solo i gesti di inserimento espliciti. Firma, importazioni,
+// ritaglio e comandi applicati alla selezione restano operazioni singole.
+pub(super) fn repeatable(tool: &str) -> bool {
+    matches!(
+        tool,
+        "text"
+            | "select"
+            | "snapshot"
+            | "url"
+            | "note"
+            | "free"
+            | "stamp"
+            | "ink"
+            | "line"
+            | "oval"
+            | "highlight"
+            | "strike"
+            | "underline"
+            | "white"
+            | "redact"
+            | "quick-symbol"
+            | "check"
+            | "field"
+            | "combo"
+            | "list"
+            | "radio"
+            | "button"
+    )
+}
+
 impl Studio {
+    pub(super) fn pending_placement(&self) -> bool {
+        !self.ui.draw.is_empty() && !repeatable(self.ui.draw)
+    }
+
     pub(super) fn reset_page(&mut self) {
         self.ui.mix.clear();
         self.ui.explicit_multi = false;
@@ -333,7 +367,9 @@ impl Studio {
                 }
                 self.ui.tab = 3;
                 self.ui.home = false;
-                self.ui.draw = "";
+                if self.ui.draw != "text" {
+                    self.ui.draw = "";
+                }
                 self.modify = true;
                 font_picker::open_search(ctx);
             }
@@ -934,6 +970,12 @@ impl Studio {
                     _ => ("Nota adesiva", ""),
                 };
                 let mut dialog = Dialog::new(c, title, initial);
+                if matches!(
+                    c,
+                    "check" | "field" | "combo" | "list" | "radio" | "button" | "sigfield"
+                ) {
+                    dialog.text = self.engine.unused_field_name(&bytes, initial)?;
+                }
                 dialog.rect = r;
                 if matches!(c, "combo" | "list" | "radio") {
                     dialog.text2 = "Opzione 1 | Opzione 2".into();

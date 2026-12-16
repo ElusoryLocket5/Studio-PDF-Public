@@ -3567,3 +3567,266 @@ fn firma_trackpad_riaperta_si_sposta_si_ridimensiona_e_si_elimina() -> Result<()
     assert_eq!(t.studio.current().history.current(), &before_delete);
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pannello_immagine_frecce_invio_e_cambio_focus_sul_bordo() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    let bounds = [0., 250., 412.532_07, 525.021_36];
+    let blank = t.studio.current().history.current();
+    let first = t.studio.engine.add_image(blank, 0, bounds, &image)?;
+    let bytes = t
+        .studio
+        .engine
+        .add_image(&first, 0, [480., 160., 560., 200.], &image)?;
+    t.studio.change(&t.ctx, bytes, "")?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    for _ in 0..5 {
+        t.frame(vec![]);
+    }
+    let before = t.studio.current().history.current().clone();
+    let revision = t.studio.current().revision;
+    let check = |t: &Pilot, w: f32, h: f32, steps: u64| {
+        t.ok();
+        let [l, b, r, top] = selected_image_bounds(t);
+        assert!(
+            l.abs() < 0.01 && ((r - l) - w).abs() < 0.01 && ((top - b) - h).abs() < 0.01,
+            "{:?}, {w} × {h}",
+            [l, b, r, top]
+        );
+        assert_eq!(t.studio.current().revision, revision + steps);
+        assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[0]);
+        assert_eq!(
+            t.studio.view.as_ref().unwrap().items[1].bounds,
+            [480., 160., 560., 200.]
+        );
+    };
+    let locate = |t: &Pilot, label: &str| {
+        t.ctx
+            .data(|d| d.get_temp::<Pos2>(Id::new(("comando-testo", label))))
+            .unwrap()
+    };
+    let up = locate(&t, "Aumenta larghezza");
+    let down = locate(&t, "Riduci larghezza");
+    let field = locate(&t, "Larghezza immagine");
+    assert!(up.x < field.x && up.x == down.x && up.y < field.y && down.y > field.y);
+    t.tool("Aumenta larghezza");
+    check(&t, bounds[2] + 1., (bounds[2] + 1.) / 1.5, 1);
+    t.tool("Riduci altezza");
+    check(&t, bounds[2] - 0.5, (bounds[2] - 0.5) / 1.5, 2);
+    t.tool("Larghezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("300,75".into())]);
+    assert_eq!(t.studio.current().revision, revision + 2);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    check(&t, 300.75, 200.5, 3);
+    t.tool("Altezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("160".into())]);
+    t.tool("Larghezza immagine");
+    check(&t, 240., 160., 4);
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("275".into())]);
+    t.tool("Aumenta larghezza");
+    check(&t, 276., 184., 5);
+    t.tool("Larghezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("150".into())]);
+    t.tool("Applica immagine");
+    check(&t, 150., 100., 6);
+    t.tool("Mantieni proporzioni");
+    t.tool("Aumenta altezza");
+    check(&t, 150., 101., 7);
+    t.tool("Blocca dimensioni");
+    t.tool("Riduci altezza");
+    check(&t, 150., 101., 7);
+    t.tool("Blocca dimensioni");
+    t.tool("Dimensioni iniziali");
+    check(&t, bounds[2], bounds[3] - bounds[1], 8);
+    for _ in 0..8 {
+        t.studio.action(&t.ctx, Action::Undo)?;
+    }
+    assert!(Arc::ptr_eq(&before, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pannello_immagine_passo_unita_e_clic_su_altra_foto() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    let blank = t.studio.current().history.current();
+    let first = t
+        .studio
+        .engine
+        .add_image(blank, 0, [0., 480., 80., 520.], &image)?;
+    let next = t
+        .studio
+        .engine
+        .add_image(&first, 0, [290., 150., 410., 210.], &image)?;
+    t.studio.change(&t.ctx, next, "")?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    for _ in 0..5 {
+        t.frame(vec![]);
+    }
+    t.tool("Unità immagine");
+    t.tool("Pixel (px)");
+    t.tool("Aumenta larghezza");
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(((r - l) - 80.5).abs() < 0.005 && ((top - b) - 40.25).abs() < 0.005);
+    t.tool("Unità immagine");
+    t.tool("Centimetri (cm)");
+    t.tool("Aumenta altezza");
+    let [l, b, r, top] = selected_image_bounds(&t);
+    let cm = 72. / 2.54;
+    assert!(((r - l) - (80.5 + cm * 2.)).abs() < 0.005 && ((top - b) - (40.25 + cm)).abs() < 0.005);
+    let prev = t.studio.current().history.current().clone();
+    t.tool("Altezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("999".into())]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    assert!(Arc::ptr_eq(&prev, t.studio.current().history.current()));
+    t.tool("Altezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("2,54".into())]);
+    let sheet = t.studio.ui.sheet_rect.unwrap();
+    let scale = sheet.width() / t.studio.view.as_ref().unwrap().points.x;
+    let at = Canvas { rect: sheet, scale }
+        .screen([290., 150., 410., 210.])
+        .center();
+    t.click(at.x, at.y);
+    t.ok();
+    assert_eq!(selected_image_bounds(&t), [290., 150., 410., 210.]);
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[1]);
+    let [l, b, r, top] = t.studio.view.as_ref().unwrap().items[0].bounds;
+    assert!(((r - l) - 144.).abs() < 0.005 && ((top - b) - 72.).abs() < 0.005);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&prev, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn inserimenti_ripetuti_riga_invii_esc_e_secondo_clic() -> Result<()> {
+    for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
+        let mut t = image_test_pilot()?;
+        t.studio.ui.appearance.set_appearance(mode, false)?;
+        t.studio.action(&t.ctx, Action::Tab(3))?;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        let button = appearance::layout(&t.ctx)
+            .into_iter()
+            .find(|(name, _)| name == "Aggiungi testo")
+            .unwrap()
+            .1
+            .center();
+        t.click(button.x, button.y);
+        let point = t.studio.ui.sheet_rect.unwrap().center();
+        let initial = t.studio.current().history.current().clone();
+        for n in 0..2 {
+            assert_eq!(t.studio.ui.draw, "text");
+            t.click(point.x, point.y + 55. * n as f32);
+            t.frame(vec![Event::Text(format!("Prova {n}X"))]);
+            t.shortcut(Key::Backspace, Modifiers::NONE);
+            t.shortcut(Key::Enter, Modifiers::NONE);
+            t.ok();
+            assert!(t.studio.edit.is_none());
+            assert_eq!(t.studio.ui.draw, "text");
+            word_text_index(&t, &format!("Prova {n}"))?;
+        }
+        let two = t.studio.current().history.current().clone();
+        t.click(point.x, point.y + 110.);
+        t.frame(vec![Event::Text("Bozza da scartare".into())]);
+        t.shortcut(Key::Escape, Modifiers::NONE);
+        assert!(t.studio.ui.draw.is_empty() && t.studio.edit.is_none());
+        assert_eq!(t.studio.current().history.current(), &two);
+        t.click(button.x, button.y);
+        t.click(point.x, point.y + 110.);
+        t.frame(vec![Event::Text("Confermata".into())]);
+        t.click(button.x, button.y);
+        t.ok();
+        assert!(t.studio.ui.draw.is_empty() && t.studio.edit.is_none());
+        word_text_index(&t, "Confermata")?;
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert_eq!(t.studio.current().history.current(), &two);
+        t.studio.action(&t.ctx, Action::Undo)?;
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert_eq!(t.studio.current().history.current(), &initial);
+        t.click(button.x, button.y);
+        t.click(button.x, button.y);
+        assert!(t.studio.ui.draw.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn inserimenti_ripetuti_strumenti_e_moduli() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(5))?;
+    for tool in [
+        "line",
+        "oval",
+        "highlight",
+        "strike",
+        "underline",
+        "ink",
+        "white",
+        "redact",
+    ] {
+        t.studio.action(&t.ctx, Action::Cmd(tool))?;
+        for y in [10., 50.] {
+            t.studio.ui.points = vec![[20., y], [100., y + 15.]];
+            t.studio
+                .action(&t.ctx, Action::Paint(tool, [20., y, 100., y + 15.]))?;
+            assert_eq!(t.studio.ui.draw, tool);
+            assert!(t.studio.ui.points.is_empty());
+        }
+        t.shortcut(Key::Escape, Modifiers::NONE);
+        assert!(t.studio.ui.draw.is_empty());
+    }
+    t.studio.action(&t.ctx, Action::Tab(7))?;
+    t.studio.action(&t.ctx, Action::Cmd("field"))?;
+    for (name, y) in [("Campo", 220.), ("Campo 2", 270.)] {
+        t.studio
+            .action(&t.ctx, Action::Paint("field", [20., y, 200., y + 20.]))?;
+        assert_eq!(t.studio.ui.dialog.as_ref().unwrap().text, name);
+        t.studio.action(&t.ctx, Action::Submit)?;
+        assert_eq!(t.studio.ui.draw, "field");
+    }
+    assert_eq!(t.studio.view.as_ref().unwrap().fields.len(), 2);
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    assert!(t.studio.ui.draw.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn inserimenti_ripetuti_spazi_consecutivi_senza_errore() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Cmd("text"))?;
+    t.studio.action(&t.ctx, Action::AddText([32., 640.]))?;
+    t.frame(vec![]);
+    let line = "13  2     7";
+    for ch in line.chars() {
+        t.frame(vec![Event::Text(ch.to_string())]);
+        let edit = t.studio.edit.as_ref().unwrap();
+        assert!(edit.problem().is_none(), "{:?}", edit.problem());
+        assert!(edit.alternative().is_none());
+    }
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert_eq!(t.studio.ui.draw, "text");
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    let index = word_text_index(&t, line)?;
+    t.studio.action(&t.ctx, Action::Pick(index, true))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("13    2".into())]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    word_text_index(&t, "13    2")?;
+    assert!(t.studio.ui.draw.is_empty());
+    Ok(())
+}

@@ -550,6 +550,7 @@ impl Engine {
             return Err("Posiziona la colonna entro una pagina non ruotata.".into());
         }
         let mut indices = vec![];
+        let spacing = text_stream::Spacing::default();
         for (i, s) in edit
             .original
             .into_iter()
@@ -560,7 +561,7 @@ impl Engine {
                 .as_text_object()
                 .ok_or("La selezione del paragrafo è cambiata.")?;
             let m = t.matrix()?;
-            if t.text() != s
+            if spacing.restore(bytes, page, &p, i, t.text()) != s
                 || indices.contains(&i)
                 || !t.is_visible()
                 || m.a() <= 0.
@@ -664,6 +665,7 @@ impl Engine {
         frame.marks = edit.marks;
         frame.highlight_rgb = edit.highlight_rgb;
         frame.bounds[2] = x + options.width;
+        let spacing = text_stream::Spacing::default();
         for (i, row) in rows.iter().enumerate() {
             let obj = p.objects().get(start + i)?;
             let text = obj
@@ -681,7 +683,10 @@ impl Engine {
             let color = obj.fill_color()?;
             // PDFium può includere uno spazio sintetico fra oggetti separati sulla stessa riga.
             // Solo una spaziatura intenzionale ammette questa differenza.
-            let actual = text.text();
+            let mut actual = text.text();
+            if actual != row.text && row.text.contains("  ") {
+                actual = spacing.restore(&result, page, &p, start + i, actual);
+            }
             let matches = actual == row.text
                 || (row.gap_after && actual.strip_suffix(' ') == Some(row.text.as_str()));
             if [color.red(), color.green(), color.blue()] != style.rgb

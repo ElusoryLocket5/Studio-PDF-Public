@@ -545,6 +545,12 @@ impl Studio {
                 if !is_glass {
                     appearance::record_region(ctx, ui.max_rect(), 0., glass::Role::Toolbar);
                 }
+                // Mentre si scrive, solo il comando già attivo può confermare
+                // la casella e uscire. Gli altri comandi restano bloccati.
+                let toggle = (self.ui.draw == "text"
+                    && self.edit.as_ref().is_some_and(|e| !e.is_paragraph())
+                    && self.ui.dialog.is_none())
+                .then(|| ui.new_child(UiBuilder::new().id_salt("fine-inserimento")));
                 if locked {
                     ui.visuals_mut().disabled_alpha = 1.;
                     ui.disable();
@@ -882,7 +888,7 @@ impl Studio {
                             }
                         }
                     }
-                    self.ribbon(ui, w, act);
+                    self.ribbon(ui, w, act, toggle.as_ref());
                     self.document_tabs(ui, w, act);
                 }
             });
@@ -964,7 +970,7 @@ impl Studio {
             }
         }
     }
-    fn ribbon(&mut self, ui: &mut Ui, w: f32, act: &mut Option<Action>) {
+    fn ribbon(&mut self, ui: &mut Ui, w: f32, act: &mut Option<Action>, toggle: Option<&Ui>) {
         let colors = appearance::palette(ui.ctx());
         let n = self.ui.tab;
         let entries = BARS[n];
@@ -1076,8 +1082,11 @@ impl Studio {
                             )
                     }
                 };
+            let armed = self.ui.draw == cmd
+                || (cmd == "signature" && self.ui.draw == "quick-symbol")
+                || (cmd == "advanced_comment" && self.ui.draw.starts_with("measure_"));
             let on = ok
-                && (self.ui.draw == cmd
+                && (armed
                     || match cmd {
                         "grid" => self.ui.grid,
                         "ruler" => self.ui.rulers,
@@ -1090,7 +1099,8 @@ impl Studio {
                     });
             #[cfg(test)]
             appearance::record_layout(ui.ctx(), e.label, r.intersect(display));
-            let hit = ui.interact(
+            let target = toggle.filter(|_| armed).unwrap_or(ui);
+            let hit = target.interact(
                 r.intersect(display),
                 ui.id().with(("strumento", n, i)),
                 if ok { Sense::click() } else { Sense::hover() },
@@ -1185,7 +1195,7 @@ impl Studio {
                 }
             }
             if hit.clicked() && ok {
-                *act = Some(if self.ui.draw == cmd {
+                *act = Some(if armed && self.edit.is_none() {
                     Action::Clear
                 } else {
                     Action::Cmd(cmd)
@@ -2361,7 +2371,7 @@ impl Studio {
             && !message.is_empty()
             && (problem.is_some()
                 || self.ui.tip.is_some_and(|t| ctx.input(|i| i.time) < t)
-                || !self.ui.draw.is_empty())
+                || self.pending_placement())
         {
             Area::new("messaggio".into())
                 .fixed_pos(pos2(54., h - 55.))

@@ -237,7 +237,7 @@ pub const HELP: &[(&str, &str)] = &[
         "pptx",
         "Crea diapositive con testo modificabile o conserva ogni pagina come immagine.",
     ),
-    ("text", "Fai clic sul foglio e scrivi una riga di testo."),
+    ("text", "Scrivi sul foglio e premi Invio per inserire un’altra casella. Esc o un secondo clic su Aggiungi testo per uscire."),
     (
         "image",
         "Inserisci un’immagine PNG, JPEG o HEIC/HEIF con le sue proporzioni. Le misure si regolano nel pannello Modifica immagine.",

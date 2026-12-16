@@ -5,6 +5,8 @@ use std::{cell::RefCell, collections::VecDeque, ffi::OsString};
 
 enum Request {
     File(PathBuf),
+    #[cfg(target_os = "macos")]
+    Batch(Vec<PathBuf>),
     Error(String),
 }
 
@@ -37,6 +39,26 @@ fn enqueue(requests: impl IntoIterator<Item = Request>) {
 
 pub(super) fn enqueue_paths(paths: impl IntoIterator<Item = PathBuf>) {
     enqueue(paths.into_iter().map(Request::File));
+}
+
+#[cfg(target_os = "macos")]
+fn enqueue_batch(paths: Vec<PathBuf>) -> Result<()> {
+    if paths.iter().any(|path| !path.is_absolute()) {
+        return Err("Il Finder non ha fornito percorsi completi.".into());
+    }
+    automation::selection(&paths)?;
+    if QUEUE.with(|q| {
+        q.borrow()
+            .pending
+            .iter()
+            .filter(|r| matches!(r, Request::Batch(_)))
+            .count()
+            >= 8
+    }) {
+        return Err("Completa prima i lotti in attesa.".into());
+    }
+    enqueue([Request::Batch(paths)]);
+    Ok(())
 }
 
 fn request_quit() {
@@ -90,10 +112,32 @@ impl Studio {
         if !allow_apply || self.edit.is_some() || self.ui.dialog.is_some() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if QUEUE.with(|q| matches!(q.borrow().pending.front(), Some(Request::Batch(_))))
+            && (self.session_restore_pending()
+                || self.ui.settings_open
+                || self.ui.photo_editor.is_some()
+                || self.ui.update_close_approved
+                || self.pending_placement()
+                || self.drag_start.is_some())
+        {
+            return;
+        }
         let request = QUEUE.with(|queue| queue.borrow_mut().pending.pop_front());
         let Some(request) = request else { return };
         let result = match request {
             Request::File(path) => self.action(ctx, Action::Load(path)),
+            #[cfg(target_os = "macos")]
+            Request::Batch(paths) => {
+                self.pause_update_installation();
+                let mut dialog = Dialog::new("batch", "In lotto · Finder", "");
+                dialog.extra.batch_files = paths;
+                self.ui.dialog = Some(dialog);
+                self.ui.menu = false;
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                Ok(())
+            }
             Request::Error(message) => Err(message.into()),
         };
         if let Err(error) = result {
@@ -117,10 +161,10 @@ mod native {
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationDidFinishLaunchingNotification,
-        NSApplicationWillFinishLaunchingNotification,
+        NSApplicationWillFinishLaunchingNotification, NSPasteboard, NSPasteboardWriting,
     };
     use objc2_foundation::{
-        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
+        NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSNotification, NSNotificationCenter,
         NSObject, NSObjectProtocol, NSString, NSURL,
     };
     use std::{cell::Cell, ffi::CStr, os::unix::ffi::OsStringExt, os::unix::fs::MetadataExt, ptr};
@@ -178,6 +222,21 @@ mod native {
             #[unsafe(method(reinstallOpenDocuments:))]
             fn did_launch(&self, _notification: &NSNotification) {
                 self.register();
+                let app=NSApplication::sharedApplication(self.mtm());
+                // SAFETY: the retained receiver implements the exact selector
+                // declared in NSServices and does not replace winit's delegate.
+                unsafe { app.setServicesProvider(Some(self)); }
+            }
+
+            #[unsafe(method(studioPDFBatch:userData:error:))]
+            fn studio_batch(&self, board:&NSPasteboard, _user_data:Option<&NSString>, error:*mut *mut NSString) {
+                if let Err(problem)=batch_paths(board).and_then(enqueue_batch) {
+                    if !error.is_null() {
+                        // SAFETY: AppKit supplies an optional NSString ** out
+                        // parameter. The returned error has autoreleased lifetime.
+                        unsafe { *error=Retained::autorelease_ptr(NSString::from_str(&problem.to_string())); }
+                    }
+                }
             }
 
             #[unsafe(method(handleOpenDocuments:withReplyEvent:))]
@@ -278,6 +337,19 @@ mod native {
         Ok(())
     }
 
+    // AppKit può completare la registrazione dei servizi dopo la notifica di avvio.
+    // Imposta nuovamente il provider anche quando la prima finestra è pronta.
+    pub(crate) fn bind_services() {
+        RECEIVER.with(|slot| {
+            let slot = slot.borrow();
+            if let Some(receiver) = slot.as_ref() {
+                let app = NSApplication::sharedApplication(receiver.mtm());
+                // SAFETY: retained for the process lifetime, implements the NSServices selector.
+                unsafe { app.setServicesProvider(Some(&**receiver)) }
+            }
+        });
+    }
+
     fn file_path(descriptor: &NSAppleEventDescriptor) -> std::result::Result<PathBuf, String> {
         let url = descriptor
             .fileURLValue()
@@ -289,6 +361,10 @@ mod native {
                 converted.and_then(|converted| converted.fileURLValue())
             })
             .ok_or("Il Finder non ha fornito un riferimento a un file locale valido.")?;
+        local_url_path(&url)
+    }
+
+    fn local_url_path(url: &NSURL) -> std::result::Result<PathBuf, String> {
         if !url.isFileURL() {
             return Err("Sono supportati solo documenti PDF locali, non indirizzi web.".into());
         }
@@ -300,6 +376,31 @@ mod native {
             return Err("Il percorso del documento è vuoto.".into());
         }
         Ok(PathBuf::from(OsString::from_vec(bytes)))
+    }
+
+    fn batch_paths(board: &NSPasteboard) -> Result<Vec<PathBuf>> {
+        let classes = NSArray::from_slice(&[NSURL::class()]);
+        // SAFETY: NSURL conforms to NSPasteboardReading. Request only this
+        // class and validate every result. Never look at the general clipboard.
+        let objects = unsafe { board.readObjectsForClasses_options(&classes, None) }
+            .ok_or("Seleziona uno o più PDF nel Finder.")?;
+        if objects.count() > commands::batch::MAX_FILES {
+            return Err("Seleziona al massimo 500 PDF.".into());
+        }
+        objects
+            .iter()
+            .map(|object| {
+                let url = object
+                    .downcast_ref::<NSURL>()
+                    .ok_or("Riferimento non valido.")?;
+                if url.host().is_some_and(|host| {
+                    !host.is_empty() && !host.to_string().eq_ignore_ascii_case("localhost")
+                }) {
+                    return Err("Seleziona file PDF locali.".into());
+                }
+                Ok(local_url_path(url)?)
+            })
+            .collect()
     }
 
     fn parse_event(event: &NSAppleEventDescriptor) -> Vec<Request> {
@@ -345,6 +446,86 @@ mod native {
         Ok("Finder/Dock: Open Documents e Quit registrati prima degli eventi iniziali; uscita instradata alla conferma documenti, delegate winit conservato".into())
     }
 
+    fn probe_service(app: &NSApplication, paths: &[PathBuf]) -> Result<()> {
+        use objc2::runtime::ProtocolObject;
+        let provider = app
+            .servicesProvider()
+            .ok_or("Provider dei servizi Finder non installato.")?;
+        if provider.downcast_ref::<Receiver>().is_none() {
+            return Err("Provider dei servizi Finder non valido.".into());
+        }
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let urls = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy())))
+            .collect::<Vec<_>>();
+        let writing = urls
+            .iter()
+            .map(|url| ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&**url))
+            .collect::<Vec<_>>();
+        board.clearContents();
+        let sent = board.writeObjects(&NSArray::from_slice(&writing));
+        let mut error = ptr::null_mut::<NSString>();
+        // SAFETY: Dispatch the registered public service selector on our own
+        // Receiver and release the private pasteboard after synchronous delivery.
+        unsafe {
+            let _: () = msg_send![&*provider,studioPDFBatch:&*board,userData:ptr::null::<NSString>(),error: &raw mut error];
+            let _: () = msg_send![&*board, releaseGlobally];
+        }
+        if !sent || !error.is_null() {
+            return Err("Il servizio In lotto non ha ricevuto la selezione.".into());
+        }
+        let Some(Request::Batch(actual)) = QUEUE.with(|q| q.borrow_mut().pending.pop_front())
+        else {
+            return Err("La selezione del servizio non è stata accodata come lotto.".into());
+        };
+        if actual.len() != paths.len()
+            || !actual.iter().zip(paths).all(|(a, b)| {
+                fs::metadata(a)
+                    .ok()
+                    .zip(fs::metadata(b).ok())
+                    .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+            })
+        {
+            return Err("Il servizio ha alterato i percorsi selezionati.".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede un pasteboard diretto di macOS"]
+    fn automation_private_finder_pasteboard() -> Result<()> {
+        use objc2::runtime::ProtocolObject;
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let first = NSURL::fileURLWithPath(&NSString::from_str("/private/tmp/Prova %20.pdf"));
+        let second = NSURL::fileURLWithPath(&NSString::from_str("/private/tmp/Prova 2.pdf"));
+        let writing = NSArray::from_slice(&[
+            ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*first),
+            ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*second),
+        ]);
+        board.clearContents();
+        assert!(board.writeObjects(&writing));
+        let paths = batch_paths(&board)?;
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/private/tmp/Prova %20.pdf"),
+                PathBuf::from("/private/tmp/Prova 2.pdf")
+            ]
+        );
+        board.clearContents();
+        assert!(board.setString_forType(
+            &NSString::from_str("file:///private/tmp/notfile.pdf"),
+            &NSString::from_str("public.utf8-plain-text")
+        ));
+        assert!(batch_paths(&board).is_err() || batch_paths(&board)?.is_empty());
+        // SAFETY: this test created the unique temporary pasteboard.
+        unsafe {
+            let _: () = msg_send![&*board, releaseGlobally];
+        }
+        Ok(())
+    }
+
     /// Dispatch an actual Apple Event through Foundation's registered handler.
     /// It never sends events to another process or opens a personal document.
     pub(crate) fn probe(context: &Context) -> Result<String> {
@@ -361,6 +542,7 @@ mod native {
         }) {
             app.finishLaunching();
         }
+        bind_services();
         let previous_delegate = app.delegate();
         let target = NSAppleEventDescriptor::currentProcessDescriptor();
         // SAFETY: public constructor; the native AE types are UInt32, SInt16,
@@ -410,6 +592,7 @@ mod native {
             .map(|r| match r {
                 Request::File(p) => Ok(p),
                 Request::Error(e) => Err(e),
+                Request::Batch(_) => Err("Il servizio ha ricevuto un'apertura normale.".into()),
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // macOS may return canonically decomposed Unicode (NFD). File identity
@@ -421,7 +604,9 @@ mod native {
                     .zip(fs::metadata(expected).ok())
                     .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
             });
+        let service = probe_service(&app, &expected);
         fs::remove_dir_all(&directory)?;
+        service?;
         if !same_files {
             return Err("Il ricevitore Finder ha alterato o perso i percorsi.".into());
         }
@@ -501,16 +686,51 @@ mod native {
         if !unchanged {
             return Err("Il ricevitore Finder ha sostituito il delegate.".into());
         }
-        Ok("Finder/Dock/updater: Open Documents, Quit e notifiche reali; cambio stato risveglia egui senza Quit, uscita separata accodata senza terminare e delegate originale verificati".into())
+        Ok("Finder/Dock/updater: servizio In lotto, Open Documents, Quit e notifiche reali; cambio stato risveglia egui senza Quit, uscita separata accodata senza terminare e delegate originale verificati".into())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use native::{diagnostic_report, install, probe};
+pub(super) use native::{bind_services, diagnostic_report, install, probe};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn automation_finder_defers_until_safe_and_never_starts_conversion() -> Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("output/pdf/B-destinazione.pdf");
+        let ctx = Context::default();
+        for demo in [false, true] {
+            let mut studio = Studio::new(Engine::load(&library()?)?, demo, None);
+            let before = studio.current().history.current().clone();
+            let files = vec![path.clone()];
+            enqueue_batch(files.clone())?;
+            studio.ui.settings_open = true;
+            studio.receive_open_requests(&ctx, true);
+            assert!(studio.ui.dialog.is_none());
+            studio.ui.settings_open = false;
+            if demo {
+                studio.refresh(&ctx, 1, 0)?;
+                studio.action(&ctx, Action::AddText([50., 150.]))?;
+                studio.edit.as_mut().unwrap().new = "Bozza intatta".into();
+                studio.receive_open_requests(&ctx, true);
+                assert!(studio.ui.dialog.is_none());
+                assert_eq!(studio.edit.take().unwrap().new, "Bozza intatta");
+            }
+            studio.receive_open_requests(&ctx, true);
+            let dialog = studio.ui.dialog.as_ref().unwrap();
+            assert_eq!(dialog.cmd, "batch");
+            assert_eq!(dialog.extra.batch_files, files);
+            assert!(dialog.extra.batch.is_none() && dialog.extra.file.is_none());
+            assert_eq!(studio.ui.empty, !demo);
+            assert!(Arc::ptr_eq(&before, studio.current().history.current()));
+            assert!(QUEUE.with(|q| q.borrow().pending.is_empty()));
+        }
+        Ok(())
+    }
 
     #[test]
     fn argomenti_documenti_preservano_percorsi_e_ignorano_opzioni() {

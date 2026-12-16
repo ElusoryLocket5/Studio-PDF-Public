@@ -17,6 +17,7 @@ mod acquisition;
 mod appearance;
 #[cfg(target_os = "macos")]
 mod apple;
+mod automation;
 mod catalog;
 mod choices;
 mod chrome;
@@ -245,6 +246,8 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
         APP_NAME,
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            open_events::bind_services();
             #[cfg(unix)]
             if let Some(owner) = &studio.instance {
                 owner.bind_context(&cc.egui_ctx);
@@ -292,6 +295,16 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
 }
 
 fn main() {
+    // Comandi Rapidi non apre finestre, non acquisisce la sessione e non inoltra i
+    // PDF all'eventuale finestra di Studio PDF già aperta.
+    let mut args = env::args_os().skip(1);
+    if args.next().is_some_and(|s| s == "--automazione") {
+        if let Err(error) = automation::run(args) {
+            eprintln!("Studio PDF · {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Claim before NSApplication/Apple Events, PDFium, session restoration or updater startup.
     #[cfg(unix)]
     let owner = {
@@ -974,6 +987,20 @@ impl Studio {
                 return self.select_elements(ctx, group.clone());
             }
         }
+        // Il cambio di pagina ricostruisce la vista e azzera lo strumento.
+        // Ripristinalo solo dopo la riuscita del suo gesto sullo stesso PDF.
+        let tool = self.ui.draw;
+        let repeat = commands::repeatable(tool)
+            && match &action {
+                Replace => tool == "text",
+                Paint(kind, _) => *kind == tool,
+                Submit => self.ui.dialog.as_ref().is_some_and(|d| d.cmd == tool),
+                Page(_) | Undo | Redo => true,
+                _ => false,
+            };
+        let symbol = (repeat && tool == "quick-symbol")
+            .then(|| self.ui.signature.clone())
+            .flatten();
         match action {
             Clear => {
                 #[cfg(target_os = "macos")]
@@ -981,6 +1008,7 @@ impl Studio {
                     self.ui.pending_ocr = None;
                 }
                 self.edit = None;
+                self.drag_start = None;
                 self.ui.draw = "";
                 self.ui.menu = false;
                 self.ui.search_open = false;
@@ -1037,6 +1065,8 @@ impl Studio {
                 apple::reference_window(&self.current().name, &data, page)?;
                 self.status="Istantanea aperta in sola lettura. Le modifiche successive restano nella finestra principale.".into();
             }
+            // Il secondo clic conferma prima la riga in corso. Esc annulla invece la bozza.
+            Cmd(name) if name == tool && commands::repeatable(tool) => self.action(ctx, Clear)?,
             Cmd(name) => self.command(ctx, name)?,
             Choose(n) => {
                 self.ui.recent.get(n).cloned().map_or_else(
@@ -1057,7 +1087,7 @@ impl Studio {
             Search => self.search(ctx)?,
             ScrollHit(d) => self.goto_hit(ctx, d)?,
             Paint(kind, area) => self.paint(ctx, kind, area)?,
-            AddText(pos) => {
+            AddText(pos) if writable => {
                 self.selected = None;
                 self.edit = Some(Edit::start(
                     EditAt::New(pos),
@@ -1070,7 +1100,9 @@ impl Studio {
                 edit.highlight_rgb = self.ui.highlight_rgb;
                 self.status =
                     "Scrivi sul foglio. Clic fuori o Invio per finire, Esc per annullare.".into();
-                self.ui.draw = "";
+                if tool != "text" {
+                    self.ui.draw = "";
+                }
             }
             Format(style, marks) if writable => {
                 let rgb = self.ui.highlight_rgb;
@@ -1458,6 +1490,21 @@ impl Studio {
             }
             _ => return Err("Comando non disponibile in questa modalità.".into()),
         }
+        if repeat
+            && self.ui.draw.is_empty()
+            && self.ui.dialog.is_none()
+            && self.view.as_ref().is_some_and(|v| {
+                matches!(tool, "select" | "snapshot") || (self.modify && !v.read_only)
+            })
+        {
+            self.ui.draw = tool;
+            self.ui.signature = symbol;
+            self.ui.points.clear();
+            self.drag_start = None;
+            if tool == "text" {
+                self.status = "Fai clic per un’altra casella. Esc per uscire.".into();
+            }
+        }
         Ok(())
     }
 
@@ -1502,7 +1549,10 @@ impl Studio {
                 return None;
             }
             if i.key_pressed(Key::Escape) {
-                if i.viewport().fullscreen.unwrap_or(false) {
+                if self.ui.draw.is_empty()
+                    && self.edit.is_none()
+                    && i.viewport().fullscreen.unwrap_or(false)
+                {
                     exit_full = true;
                 }
                 return Some(Clear);
@@ -2032,7 +2082,7 @@ impl Studio {
             || self.ui.settings_open
             || self.ui.photo_editor.is_some()
             || self.ui.update_close_approved
-            || !self.ui.draw.is_empty()
+            || self.pending_placement()
             || self.drag_start.is_some()
         {
             return Ok(());

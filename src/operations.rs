@@ -328,9 +328,14 @@ impl Engine {
             let rotated = p.rotation()? != PdfPageRenderRotation::None;
             let before = hits.len();
             let page_text = p.text()?;
-            for obj in p.objects().iter() {
+            let spacing = text_stream::Spacing::default();
+            let exact = q.contains("  ");
+            for (index, obj) in p.objects().iter().enumerate() {
                 if let Some(t) = obj.as_text_object() {
-                    let text = page_text.for_object(t);
+                    let mut text = page_text.for_object(t);
+                    if exact {
+                        text = spacing.restore(bytes, page, &p, index, text);
+                    }
                     if text.to_lowercase().contains(&q) {
                         let r = obj.bounds()?.to_rect();
                         hits.push(Found {
@@ -408,7 +413,13 @@ impl Engine {
         let check = self.open(&result)?;
         let saved = check.pages().get(page)?;
         let obj = saved.objects().get(n)?;
-        if !obj.as_text_object().is_some_and(|t| t.text() == text) {
+        if !obj.as_text_object().is_some_and(|t| {
+            let observed = t.text();
+            observed == text
+                || (text.contains("  ")
+                    && text_stream::Spacing::default().restore(&result, page, &saved, n, observed)
+                        == text)
+        }) {
             return Err("Il nuovo testo non si rilegge correttamente.".into());
         }
         drop(obj);
@@ -805,18 +816,22 @@ impl Engine {
         if fonts::has_private_symbols(text) && (old.face != style.face || old.size != style.size) {
             return Err(fonts::PRIVATE_SYMBOL_MESSAGE.into());
         }
-        if style == old {
+        let from = {
             let original = self.open(bytes)?;
-            if original
-                .pages()
-                .get(page)?
-                .objects()
-                .get(index)?
-                .as_text_object()
-                .is_some_and(|row| row.text() == text)
-            {
-                return Ok(bytes.into());
+            let p = original.pages().get(page)?;
+            let object = p.objects().get(index)?;
+            let row = object.as_text_object().ok_or("Seleziona un testo.")?;
+            let source = p.text()?;
+            let observed = source.for_object(row);
+            if observed.contains(' ') && text_stream::Spacing::possible(&row.chars(&source)?) {
+                text_stream::Spacing::default().restore(bytes, page, &p, index, observed)
+            } else {
+                observed
             }
+        };
+        let same_text = from == text;
+        if same_text && style == old {
+            return Ok(bytes.into());
         }
         let mut d = self.editable(bytes)?;
         let new_font = if old.face != style.face {
@@ -831,8 +846,7 @@ impl Engine {
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut o = p.objects().get(index)?;
         let t = o.as_text_object_mut().ok_or("Seleziona un testo.")?;
-        let same_text = t.text() == text;
-        if !same_text && fonts::has_private_symbols(&t.text()) && old.face != style.face {
+        if !same_text && fonts::has_private_symbols(&from) && old.face != style.face {
             return Err(fonts::PRIVATE_SYMBOL_MESSAGE.into());
         }
         let (result, result_index, reused_glyphs) = if let Some(token) = new_font {
@@ -863,7 +877,6 @@ impl Engine {
             let encoded = if same_text {
                 None
             } else {
-                let from = t.text();
                 if t.font().is_embedded()?
                     && text.chars().any(|c| !c.is_ascii() || !from.contains(c))
                 {
@@ -907,7 +920,20 @@ impl Engine {
                 .objects()
                 .get(result_index)?
                 .as_text_object()
-                .is_some_and(|t| same_saved_line(text, &t.text(), reused_glyphs))
+                .is_some_and(|t| {
+                    let observed = t.text();
+                    if observed == text {
+                        return true;
+                    }
+                    let actual = text_stream::Spacing::default().restore(
+                        &result,
+                        page,
+                        &p,
+                        result_index,
+                        observed,
+                    );
+                    same_saved_line(text, &actual, reused_glyphs)
+                })
         {
             return Err("La riga salvata è diversa. Il testo originale è intatto. Prova un altro carattere o riduci la dimensione.".into());
         }
@@ -970,14 +996,36 @@ impl Engine {
             r.top().value,
         ];
         let anchor = [matrix.e(), matrix.f()];
-        let length = row.text().chars().count();
+        let mut value = row.text();
+        let mut length = value.chars().count();
         let mut stops = Vec::with_capacity(length + 1);
         let mut end = bounds[2];
         if let Ok(text) = p.text() {
             if let Ok(chars) = row.chars(&text) {
+                if value.contains(' ') && text_stream::Spacing::possible(&chars) {
+                    value = text_stream::Spacing::default().restore(bytes, page, &p, index, value);
+                    length = value.chars().count();
+                }
+                let mut letters = value.chars().peekable();
                 for ch in chars.iter() {
                     if let Ok(origin) = ch.origin_x() {
                         stops.push(origin.value);
+                        // La pagina di testo di PDFium espone un solo glifo
+                        // per una serie di spazi. Usa il suo avanzamento
+                        // reale anche per il cursore negli spazi finali.
+                        if letters.next() == Some(' ') && letters.peek() == Some(&' ') {
+                            if let Ok(rect) = ch.loose_bounds() {
+                                let step = rect.width().value;
+                                let mut x = origin.value;
+                                while letters.next_if_eq(&' ').is_some() {
+                                    x += step;
+                                    stops.push(x);
+                                }
+                                if stops.len() == length {
+                                    end = end.max(x + step);
+                                }
+                            }
+                        }
                     }
                     if stops.len() == length {
                         if let Ok(rect) = ch.loose_bounds() {
@@ -1020,6 +1068,79 @@ mod transform_tests {
         for changed in [" One", "One  ", "On e", "Two", "One\u{a0}"] {
             assert!(!same_saved_line("One", changed, true));
         }
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn repeated_spaces_survive_insert_reopen_edit_and_resize() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let blank = engine.blank()?;
+        let mut faces = vec![Typeface::Regular, Typeface::Times, Typeface::Courier];
+        if let Some(font) = fonts::installed()
+            .iter()
+            .find(|f| f.unavailable.is_none() && f.family == "Arial")
+        {
+            faces.push(Typeface::System(font.id));
+        }
+        let base = engine.insert_text(&blank, 0, [30., 680.], "Invariato", Style::default())?;
+        for face in faces {
+            let style = Style {
+                face,
+                ..Style::default()
+            };
+            let mut saved = engine.insert_text(&base, 0, [30., 720.], "13  2", style)?;
+            for value in [
+                "13  2",
+                "13  2  ",
+                "13     2",
+                "  13   2  ",
+                "13 2",
+                "13  2",
+            ] {
+                let style = engine.style_at(&saved, 0, 1)?;
+                saved = engine.edit_line(&saved, 0, 1, value, style)?;
+                let view = engine.preview(&saved, 0)?;
+                assert!(matches!(&view.items[0].kind,Kind::Text(s) if s=="Invariato"));
+                assert!(
+                    matches!(&view.items[1].kind,Kind::Text(s) if s==value),
+                    "{face:?} {value:?} {:?}",
+                    view.items[1].kind
+                );
+                let layout = engine.line_geometry(&saved, 0, 1)?;
+                assert_eq!(layout.stops.len(), value.chars().count() + 1);
+                assert!(
+                    layout.stops.windows(2).all(|s| s[1] > s[0]),
+                    "{face:?} {value:?} {:?}",
+                    layout.stops
+                );
+            }
+            assert_eq!(engine.find(&saved, "13  2")?.len(), 1);
+            let mut style = engine.style_at(&saved, 0, 1)?;
+            style.size += 2.;
+            let larger = engine.edit_line(&saved, 0, 1, "13  2", style)?;
+            assert!(
+                matches!(&engine.preview(&larger,0)?.items[1].kind,Kind::Text(s) if s=="13  2")
+            );
+        }
+        let options = Paragraph::new(330.);
+        let (saved, _) = engine.edit_paragraph(
+            &base,
+            0,
+            ParagraphEdit {
+                options: &options,
+                original: Some((0, "Invariato")),
+                anchor: [30., 680.],
+                text: "Città  di    Forlì",
+                style: Style::default(),
+                marks: [false; 3],
+                highlight_rgb: HIGHLIGHT_RGB,
+            },
+        )?;
+        let shorter = engine.replace_text(&saved, 0, "Città  di    Forlì", "Città di Forlì")?;
+        assert!(
+            matches!(&engine.preview(&shorter,0)?.items[0].kind,Kind::Text(s) if s=="Città di Forlì")
+        );
+        Ok(())
     }
 
     const FROM: [f32; 4] = [10., 15., 40., 40.];

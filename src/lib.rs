@@ -386,7 +386,9 @@ impl Engine {
             // for every object. Share one read-only text page until this loop
             // ends, and skip it altogether for image-only scans.
             let page_text = std::cell::OnceCell::new();
-            for o in p.objects().iter() {
+            let spacing = text_stream::Spacing::default();
+            let check_spaces = std::cell::OnceCell::new();
+            for (index, o) in p.objects().iter().enumerate() {
                 let r = o.bounds()?.to_rect();
                 let form = photo_form(&o);
                 let mut bounds = [
@@ -415,7 +417,18 @@ impl Engine {
                                 page_text
                                     .get_or_init(|| p.text().ok())
                                     .as_ref()
-                                    .map(|page| page.for_object(text))
+                                    .map(|source| {
+                                        let observed = source.for_object(text);
+                                        if observed.contains(' ')
+                                            && *check_spaces.get_or_init(|| {
+                                                text_stream::Spacing::possible(&source.chars())
+                                            })
+                                        {
+                                            spacing.restore(bytes, page, &p, index, observed)
+                                        } else {
+                                            observed
+                                        }
+                                    })
                                     .unwrap_or_default(),
                             )
                         } else {
@@ -537,9 +550,11 @@ impl Engine {
         }
         let doc = self.editable(bytes)?;
         let target = doc.pages().get(page)?;
-        let mut matches = target.objects().iter().enumerate().filter(|(_, o)| {
-            o.as_text_object().is_some_and(|text| text.text() == from)
-                || form_text::block(&target, o).is_some_and(|b| b.text == from)
+        let spacing = text_stream::Spacing::default();
+        let mut matches = target.objects().iter().enumerate().filter(|(index, o)| {
+            o.as_text_object().is_some_and(|text| {
+                spacing.restore(bytes, page, &target, *index, text.text()) == from
+            }) || form_text::block(&target, o).is_some_and(|b| b.text == from)
         });
         let (index, object) = matches
             .next()

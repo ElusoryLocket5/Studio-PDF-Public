@@ -441,6 +441,9 @@ mod tests {
             assert!(s.ui.dialog.is_none());
             let before = s.current().history.current().clone();
             s.action(&ctx, Action::Paint("quick-symbol", [55., 320., 75., 340.]))?;
+            assert_eq!(s.ui.draw, "quick-symbol");
+            assert!(s.ui.signature.is_some());
+            s.action(&ctx, Action::Clear)?;
             assert!(s.ui.draw.is_empty() && s.ui.signature.is_none());
             assert_ne!(s.current().history.current(), &before);
             s.action(&ctx, Action::Undo)?;

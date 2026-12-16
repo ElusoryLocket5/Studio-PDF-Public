@@ -695,6 +695,38 @@ impl Tables {
 }
 
 impl Engine {
+    /// Esportazione locale per lotti e Comandi Rapidi. Un solo documento aperto,
+    /// limiti espliciti e una possibilità di annullare fra una pagina e la successiva.
+    pub fn export_text(
+        &self,
+        bytes: &[u8],
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<String> {
+        let doc = self.open(bytes)?;
+        if !doc.permissions().can_extract_text_and_graphics()? {
+            return Err("Estrazione non consentita.".into());
+        }
+        let mut text = String::new();
+        for index in 0..doc.pages().len() {
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Interrotto.".into());
+            }
+            let page = doc.pages().get(index)?;
+            let content = super::searchable::visible_text(&page)?;
+            if text.len().saturating_add(content.len()) > 64 * 1024 * 1024 {
+                return Err("Il testo supera il limite di 64 MB.".into());
+            }
+            if index != 0 {
+                text.push_str("\n\x0C\n");
+            }
+            text.push_str(&content);
+        }
+        if text.trim().is_empty() {
+            return Err("Nessun testo selezionabile. Prova prima l’OCR.".into());
+        }
+        Ok(text)
+    }
+
     pub fn readable_text(&self, bytes: &[u8], page: i32) -> Result<String> {
         let doc = self.open(bytes)?;
         if !doc.permissions().can_extract_text_and_graphics()? || page < 0 {
