@@ -52,6 +52,7 @@ pub const BARS: [&[Entry]; 10] = [
         entry(101, "Iniziali", "initial", "initial", true),
         entry(199, "Nome firmatario", "user", "name", false),
         entry(291, "Data firma", "date", "date", false),
+        entry(408, "Riconosci campi", "fields", "smart-fill", false),
     ],
     &[
         entry(56, "Aggiungi testo", "text", "text", false),
@@ -319,6 +320,7 @@ pub const HELP: &[(&str, &str)] = &[
         "Crea una pagina a partire dall’ultima selezione di oggetti interna.",
     ),
     ("highlight", "Trascina sul testo da evidenziare."),
+    ("smart-fill", "Individua campi, righe e caselle di questa pagina. Verifica l’anteprima prima di applicare i dati."),
     ("ink", "Traccia a mano libera sulla pagina."),
     (
         "reset",

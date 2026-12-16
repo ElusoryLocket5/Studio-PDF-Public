@@ -61,6 +61,7 @@ mod sheet;
 #[cfg(target_os = "macos")]
 mod sign_trackpad;
 mod signature_ui;
+mod smart_fill;
 mod thumbnails;
 mod turbulence;
 #[cfg(target_os = "macos")]

@@ -31,6 +31,7 @@ pub(super) struct Extra {
     pub comments: Option<Box<review_ui::CommentPanel>>,
     pub store: esign::Store,
     pub signature: signature_ui::State,
+    pub smart: Option<Box<smart_fill::Plan>>,
     pub contact_name: String,
     pub contact_email: String,
     pub preview: Option<TextureHandle>,
@@ -40,6 +41,7 @@ pub(super) fn is_dialog(c: &str) -> bool {
         c,
         "versions"
             | "quick-signature"
+            | "smart-fill"
             | "quick-text"
             | "permissions"
             | "digital"
@@ -357,6 +359,10 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                     || ui.input(|i| i.key_pressed(Key::Enter));
                 return;
             }
+            if d.cmd == "smart-fill" {
+                cancel = smart_fill::footer(ui, d, action);
+                return;
+            }
             if d.cmd == "pdfa" {
                 cancel = archive::footer(ui, d, action);
                 return;
@@ -428,6 +434,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
 pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     ui.spacing_mut().item_spacing.y = 10.;
     match d.cmd {
+        "smart-fill" => smart_fill::draw(ui, d, action),
         "versions" => versions::list_ui(ui, d),
         "openpassword" | "sessionpassword" => {
             section_title(ui, "Sicurezza");

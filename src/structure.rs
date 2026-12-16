@@ -2,6 +2,7 @@
 use super::*;
 mod form_fields;
 mod signature_fields;
+pub(super) mod smart;
 pub(super) use signature_fields::only_blank_signatures;
 pub(crate) mod line_marks;
 use crate::operations::inside;

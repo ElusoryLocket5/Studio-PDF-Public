@@ -111,7 +111,7 @@ const RIBBON_ICON_SIZE: f32 = 16.;
 const ISLAND_ENDS: [&[usize]; 10] = [
     &[3, 6, 9],      // Leggi
     &[4, 7, 11, 12], // Creazione e Conversione
-    &[2, 4],         // Compila e Firma
+    &[2, 4, 5],      // Compila e Firma
     &[3, 5, 10, 13], // Modifica
     &[3, 5, 9, 11],  // Pagina
     &[4, 8, 12, 14], // Commento

@@ -277,6 +277,9 @@ impl Studio {
         ) {
             return self.fill_tool(ctx, c);
         }
+        if matches!(c, "smart-fill" | "smart-suggest" | "smart-back") {
+            return self.smart_command(c);
+        }
         if self.special_command(ctx, c)? {
             return Ok(());
         }
@@ -952,6 +955,14 @@ impl Studio {
             .is_some_and(|d| matches!(d.cmd, "review_compare" | "review_comments"))
         {
             return Ok(());
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.cmd == "smart-fill")
+        {
+            return self.submit_smart(ctx);
         }
         if self.special_submit(ctx)? {
             return Ok(());

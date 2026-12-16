@@ -36,6 +36,7 @@ mod structure;
 pub use operations::*;
 use std::{error::Error, fs, io::Write, path::Path, sync::Arc};
 use structure::line_marks::Lines;
+pub use structure::smart::SmartField;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub type Snapshot = Arc<[u8]>;

@@ -852,15 +852,16 @@ fn interazione_fra_schede_e_modifica() -> Result<()> {
 #[test]
 fn catalogo_completo() {
     assert_eq!(catalog::BARS.len(), MODULES.len());
-    assert_eq!(catalog::BARS.iter().map(|bar| bar.len()).sum::<usize>(), 89);
+    assert_eq!(catalog::BARS.iter().map(|bar| bar.len()).sum::<usize>(), 90);
     assert_eq!(
         catalog::BARS
             .iter()
             .flat_map(|bar| bar.iter())
             .filter(|item| !item.command.is_empty())
             .count(),
-        89
+        90
     );
+    assert_eq!(catalog::BARS[2][4].command, "smart-fill");
     for bar in catalog::BARS {
         assert!(bar.windows(2).all(|pair| pair[0].center < pair[1].center));
     }

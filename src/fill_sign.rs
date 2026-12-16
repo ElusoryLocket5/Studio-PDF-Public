@@ -4,7 +4,7 @@ use super::*;
 use studio_pdf::esign::{self, Profile};
 
 #[cfg(target_os = "macos")]
-fn today() -> String {
+pub(super) fn today() -> String {
     use objc2_foundation::{NSDate, NSDateFormatter, NSString};
     let format = NSDateFormatter::new();
     format.setDateFormat(Some(&NSString::from_str("dd/MM/yyyy")));
@@ -12,7 +12,7 @@ fn today() -> String {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn today() -> String {
+pub(super) fn today() -> String {
     String::new()
 }
 
