@@ -95,7 +95,9 @@ fn line(engine: &Engine, data: &[u8], page: i32, text: &str) -> Result<usize> {
     let mut indices = view.items.iter().enumerate().filter_map(|(i, item)| {
         matches!(&item.kind, Kind::Text(value) if value == text).then_some(i)
     });
-    let index = indices.next().ok_or("Missing text object")?;
+    let index = indices
+        .next()
+        .ok_or_else(|| format!("Missing text object {text}"))?;
     assert!(indices.next().is_none(), "duplicated text object");
     Ok(index)
 }
@@ -289,6 +291,91 @@ fn shift_a_pair_of_lines_independently_of_their_bullet() -> Result<()> {
         for k in 0..2 {
             assert!((b[k] - a[k] - delta[k]).abs() < 0.01);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn typeface_colour_and_replacement_leave_both_footer_streams_removable() -> Result<()> {
+    let e = engine()?;
+    for split in [true, false] {
+        let clean = sample(split, 0)?;
+        let numbered = e.decorate(&clean, "{pagina} / {totale}", 0)?;
+        let marked = e.decorate(&numbered, "DOC-{bates}", 0)?;
+        let apply = |src: &Snapshot| -> Result<Snapshot> {
+            let i = line(&e, src, 0, "Title")?;
+            let mut style = e.style_at(src, 0, i)?;
+            style.face = Typeface::TimesBold;
+            let changed = e.edit_line(src, 0, i, "Title", style)?;
+            let j = line(&e, &changed, 0, "Title")?;
+            style.rgb = [108, 13, 135];
+            let colored = e.edit_line(&changed, 0, j, "Title", style)?;
+            e.replace_text(&colored, 0, "Subtitle", "Changed")
+        };
+        let saved = apply(&marked)?;
+        // The two labels are drawn at the same origin. PDFium can merge
+        // overlapping glyphs when extracting text, so check the PDF streams.
+        let marks = |src: &Snapshot| -> Result<Vec<Vec<u8>>> {
+            let doc = Document::load_mem(src)?;
+            let mut result = Vec::new();
+            for id in doc.get_page_contents(doc.get_pages()[&1]) {
+                let stream = doc.get_object(id)?.as_stream()?;
+                if stream.dict.has(b"StudioMark") {
+                    result.push(stream.dict.get(b"StudioOriginal")?.as_str()?.to_vec());
+                }
+            }
+            Ok(result)
+        };
+        assert_eq!(marks(&saved)?.len(), 2);
+        assert_eq!(marks(&saved)?, marks(&marked)?);
+        let stripped = e.remove_marks(&saved, Some(0))?;
+        let expected = apply(&clean)?;
+        for page in [0, 1] {
+            assert!(e.draft_bitmap(&stripped, page)? == e.draft_bitmap(&expected, page)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn resize_vector_selection_keeps_spot_colors_masks_and_page_marks() -> Result<()> {
+    let e = engine()?;
+    for split in [true, false] {
+        let clean = sample(split, 0)?;
+        let numbered = e.decorate(&clean, "{pagina} / {totale}", 0)?;
+        let marked = e.decorate(&numbered, "DOC-{bates}", 0)?;
+        let view = e.preview(&marked, 0)?;
+        // A CMYK path next to a spot-colour patch and a translucent overlay.
+        let (i, rect) = view
+            .items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| matches!(item.kind, Kind::Path) && (item.bounds[0] - 24.).abs() < 0.1)
+            .ok_or("missing rectangle")?;
+        let from = rect.bounds;
+        let to = [34., 34., 78., 84.];
+        let sel = e.select_items(&marked, 0, &[i])?;
+        let out = e.transform(&marked, &sel, from, to)?;
+        let ([w, h], a) = e.draft_bitmap(&marked, 0)?;
+        let (dims, b) = e.draft_bitmap(&out, 0)?;
+        assert_eq!(dims, [w, h]);
+        assert_ne!(a, b);
+        let (before, tail_a) = a.as_chunks::<4>();
+        let (after, tail_b) = b.as_chunks::<4>();
+        assert!(tail_a.is_empty() && tail_b.is_empty());
+        for (index, (left, right)) in before.iter().zip(after).enumerate() {
+            if left == right {
+                continue;
+            }
+            let x = (index % w) as f32 * view.points[0] / w as f32;
+            let y = view.points[1] - (index / w) as f32 * view.points[1] / h as f32;
+            assert!(
+                x >= from[0] - 1. && x <= from[2] + 1. && y >= from[1] - 1. && y <= from[3] + 1.
+            );
+        }
+        assert!(e.draft_bitmap(&marked, 1)? == e.draft_bitmap(&out, 1)?);
+        let unmarked = e.remove_marks(&out, Some(0))?;
+        assert!(e.draft_bitmap(&clean, 1)? == e.draft_bitmap(&unmarked, 1)?);
     }
     Ok(())
 }

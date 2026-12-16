@@ -233,3 +233,118 @@ fn retouch_only_the_selected_graphic_at_its_original_layer() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resize_paired_ring_and_symbol_but_leave_the_callout_and_other_page_alone() -> Result<()> {
+    let engine = engine()?;
+    let mut pdf = Document::load_mem(&fixture()?)?;
+    let id = pdf.get_page_contents(pdf.get_pages()[&1])[0];
+    let stream = pdf.get_object_mut(id)?.as_stream_mut()?;
+    // A leader, a white backing disk, and a single compound path containing
+    // the outer rim, its hole and a cross. All three are independently painted.
+    let mut content = stream.content.clone();
+    content.extend_from_slice(
+        b"
+        q 1 0 0 1 126 80 cm
+        0.1 0.4 0.6 RG 0 -10 m 0 -51 l S
+        1 g 10 0 m 10 5.523 5.523 10 0 10 c -5.523 10 -10 5.523 -10 0 c
+            -10 -5.523 -5.523 -10 0 -10 c 5.523 -10 10 -5.523 10 0 c h f
+        0 0.5 1 0 k
+        10 0 m 10 5.523 5.523 10 0 10 c -5.523 10 -10 5.523 -10 0 c
+            -10 -5.523 -5.523 -10 0 -10 c 5.523 -10 10 -5.523 10 0 c h
+        7 0 m 7 3.866 3.866 7 0 7 c -3.866 7 -7 3.866 -7 0 c
+            -7 -3.866 -3.866 -7 0 -7 c 3.866 -7 7 -3.866 7 0 c h
+        -1 5 m 1 5 l 1 1 l 5 1 l 5 -1 l 1 -1 l 1 -5 l -1 -5 l
+            -1 -1 l -5 -1 l -5 1 l -1 1 l h f* Q",
+    );
+    stream.set_plain_content(content);
+    let mut bytes = vec![];
+    pdf.save_to(&mut bytes)?;
+    let src = engine.decorate(&bytes, "{pagina} / {totale}", 0)?;
+    let ring = |src: &Snapshot| -> Result<Graphic> {
+        engine
+            .preview(src, 0)?
+            .graphics
+            .into_iter()
+            .find(|g| g.kind == GraphicKind::Badge && g.indices.len() == 2 && g.children.is_empty())
+            .ok_or_else(|| "Missing paired graphic".into())
+    };
+    let g = ring(&src)?;
+    assert_eq!(g.bounds, [116., 70., 136., 90.]);
+    let to = [148., 50., 188., 90.];
+    let out = engine.edit_graphic(&src, 0, &g, GraphicEdit::Transform(to))?;
+    let saved = ring(&out)?;
+    assert_eq!(saved.indices, g.indices);
+    assert_eq!(saved.bounds, to);
+    assert_eq!(
+        engine.graphic_colors(&src, 0, &g)?,
+        engine.graphic_colors(&out, 0, &saved)?
+    );
+    let before = engine.render_page(&src, 0, 384)?;
+    let after = engine.render_page(&out, 0, 384)?;
+    assert_ne!(before.get_pixel(126, 208), after.get_pixel(126, 208));
+    assert_eq!(before.get_pixel(126, 208), after.get_pixel(168, 218));
+    for (x, y, pixel) in before.enumerate_pixels() {
+        if !((116..136).contains(&x) && (198..218).contains(&y)
+            || (148..188).contains(&x) && (198..238).contains(&y))
+        {
+            assert_eq!(after.get_pixel(x, y), pixel, "pixel ({x}, {y})");
+        }
+    }
+    assert_eq!(
+        engine.render_page(&src, 1, 384)?,
+        engine.render_page(&out, 1, 384)?
+    );
+    Ok(())
+}
+
+#[test]
+fn keep_independent_removable_footers_and_shared_content_after_transform() -> Result<()> {
+    let engine = engine()?;
+    let src = fixture()?;
+    let numbered = engine.decorate(&src, "{pagina} / {totale}", 0)?;
+    let marked = engine.decorate(&numbered, "DOC-{bates}", 0)?;
+    let apply = |input: &Snapshot, mix: bool| -> Result<Snapshot> {
+        let badge = selected(&engine, input, GraphicKind::Badge)?;
+        if mix {
+            let logo = selected(&engine, input, GraphicKind::Logo)?;
+            engine.translate_elements(input, 0, &[badge.element(), logo.element()], [12., -3.])
+        } else {
+            engine.edit_graphic(
+                input,
+                0,
+                &badge,
+                GraphicEdit::Transform([96., 112., 132., 148.]),
+            )
+        }
+    };
+    for mix in [false, true] {
+        let output = apply(&marked, mix)?;
+        let clean = engine.remove_marks(&output, Some(0))?;
+        let expected = apply(&src, mix)?;
+        for page in [0, 1] {
+            assert_eq!(
+                engine.render_page(&clean, page, 384)?,
+                engine.render_page(&expected, page, 384)?
+            );
+        }
+        assert_eq!(
+            engine.render_page(&marked, 1, 384)?,
+            engine.render_page(&output, 1, 384)?
+        );
+        let pdf = Document::load_mem(&output)?;
+        let keys = pdf.get_pages();
+        let first = pdf.get_page_contents(keys[&1]);
+        let second = pdf.get_page_contents(keys[&2]);
+        assert_eq!((first.len(), second.len()), (3, 3));
+        assert_ne!(first[0], second[0]);
+        for slot in [1, 2] {
+            assert!(pdf
+                .get_object(first[slot])?
+                .as_stream()?
+                .dict
+                .has(b"StudioMark"));
+        }
+    }
+    Ok(())
+}
