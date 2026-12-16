@@ -342,7 +342,8 @@ pub(super) fn transition(ctx: &Context, slot: &'static str, key: usize) -> f32 {
         d.insert_temp(id, Transition { key, began });
         began
     });
-    let progress = ease(((now - began) / 0.19) as f32);
+    let duration = if slot == "ribbon" { 0.22 } else { 0.19 };
+    let progress = ease(((now - began) / duration) as f32);
     if progress < 1. {
         ctx.request_repaint();
     }
@@ -473,18 +474,6 @@ pub(super) fn travel(ctx: &Context, slot: &'static str, target: Rect) -> Rect {
         ctx.request_repaint();
     }
     rect
-}
-
-pub(super) fn selection_light(p: &Painter, target: Rect) {
-    let point = pos2(target.center().x, target.bottom() + 2.);
-    let r = travel(
-        p.ctx(),
-        "modules",
-        Rect::from_center_size(point, egui::vec2(17., 2.)),
-    );
-    let glow = Color32::from_rgb(222, 94, 34);
-    p.rect_filled(r.expand(1.), 2, glow.gamma_multiply(0.13));
-    p.rect_filled(r, 1, glow);
 }
 
 // Translate only the shapes painted inside the guard, never a sibling panel.
@@ -731,15 +720,8 @@ pub(super) fn glass_surface(p: &Painter, rect: Rect, radius: f32, fill: Color32)
     let state = state(p.ctx());
     let corner = CornerRadius::same(radius.round() as u8);
     if super::lens::paint(p, rect, radius, fill) {
-        p.rect_stroke(
-            rect,
-            corner,
-            Stroke::new(
-                0.7_f32,
-                Color32::from_black_alpha(if state.dark { 72 } else { 38 }),
-            ),
-            StrokeKind::Inside,
-        );
+        // The shader already integrates the rounded edge in device pixels.
+        // A second tessellated outline can disagree on the corner radius.
         return true;
     }
     if !state.opaque {

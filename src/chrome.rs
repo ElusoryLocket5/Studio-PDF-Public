@@ -93,6 +93,60 @@ const RIBBON_ICON_Y: f32 = 103.;
 const RIBBON_CAPTION_Y: f32 = 123.;
 const RIBBON_ICON_SIZE: f32 = 16.;
 
+// Indici finali esclusi dei gruppi contigui. Il catalogo resta l'unica
+// sorgente per nomi, icone, coordinate, azioni e scorciatoie.
+const ISLAND_ENDS: [&[usize]; 10] = [
+    &[3, 6, 9],      // Leggi
+    &[4, 7, 11, 12], // Creazione e Conversione
+    &[2, 4],         // Compila e Firma
+    &[3, 5, 10, 13], // Modifica
+    &[3, 5, 9, 11],  // Pagina
+    &[4, 8, 12, 14], // Commento
+    &[2, 5, 7],      // Protezione
+    &[3, 7, 10],     // Modulistica
+    &[2, 3, 5],      // E-Sign
+    &[3, 4],         // OCR
+];
+
+fn islands(tab: usize, rects: &[(Rect, Rect)], display: Rect) -> Vec<Rect> {
+    let mut groups = Vec::with_capacity(ISLAND_ENDS[tab].len());
+    let mut first = 0;
+    for &end in ISLAND_ENDS[tab] {
+        // Only fully visible tools take part. Each sheet of glass stops at
+        // the scroll arrows and never crosses into the next hit target.
+        let visible = rects[first..end]
+            .iter()
+            .filter(|(_, rim)| display.contains_rect(*rim))
+            .map(|(_, rim)| *rim)
+            .reduce(Rect::union);
+        if let Some(r) = visible {
+            groups.push(r);
+        }
+        first = end;
+    }
+    groups
+}
+
+fn island_highlight(p: &Painter, r: Rect, active: bool, hover: f32, pressed: bool) {
+    if active || pressed || hover > 0. {
+        let colors = appearance::palette(p.ctx());
+        let fill = if active || pressed {
+            colors.selected
+        } else {
+            colors.hover.gamma_multiply(hover * 0.88)
+        };
+        p.rect_filled(r, 12, fill);
+        if active {
+            p.rect_stroke(
+                r,
+                12,
+                Stroke::new(0.9_f32, appearance::accent(p.ctx()).gamma_multiply(0.53)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 /// Keep each command centred on its catalogue position. A boundary halfway
 /// between icon centres can cut through a long caption, so partition the empty
 /// space between the actual contents instead. Both themes share the hit areas.
@@ -251,10 +305,20 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         && r.width() == 39.
         && r.height() == 39.
         && matches!(name, "panel" | "bookmark" | "search" | "open" | "sliders");
-    let individual = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass
-        && ((r.top() >= 0. && r.bottom() <= 138.) || side_button);
+    let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
+    let quick_action = r.top() == 4. && r.height() == 40.;
+    let individual = glass && (side_button || quick_action || matches!(name, "prev" | "next"));
+    let flat = glass && !individual && r.top() >= 0. && r.bottom() <= 138.;
     let lens = quick_lens(r);
-    if individual {
+    if flat {
+        island_highlight(
+            ui.painter(),
+            lens,
+            false,
+            hover,
+            res.is_pointer_button_down_on(),
+        );
+    } else if individual {
         glass_command(
             ui.painter(),
             lens,
@@ -291,12 +355,12 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
     }
     if ok && res.has_focus() {
         ui.painter().rect_stroke(
-            if individual {
+            if individual || flat {
                 lens.shrink(1.)
             } else {
                 r.shrink(1.)
             },
-            if individual {
+            if individual || flat {
                 (lens.width() * 0.5 - 1.).round() as u8
             } else {
                 5
@@ -326,7 +390,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         r.center(),
         if name == "down" {
             15.
-        } else if individual {
+        } else if individual || flat {
             (lens.width() * 0.61).min(18.)
         } else {
             20.
@@ -486,7 +550,18 @@ impl Studio {
                     ("add", "Nuovo", true, Cmd("new")),
                     ("down", "Menu File", true, Cmd("menu")),
                 ] {
-                    if control(ui, box_at(x, 4., 40., 40.), ico, txt, ok, !mac) {
+                    if is_glass && matches!(ico, "open" | "add") {
+                        p.vline(x - 4., 16.0..=32., (1., colors.edge.gamma_multiply(0.42)));
+                    }
+                    let mut hit = box_at(x, 4., 40., 40.);
+                    // Plus and its disclosure arrow share a 32 pt step.
+                    if ico == "add" {
+                        hit.max.x -= 4.;
+                    }
+                    if ico == "down" {
+                        hit.min.x += 4.;
+                    }
+                    if control(ui, hit, ico, txt, ok, !mac) {
                         if ico == "down" {
                             self.ui.menu = !self.ui.menu;
                         } else {
@@ -559,8 +634,10 @@ impl Studio {
                 }
                 let edge =
                     appearance::color(ctx, EDGE, Color32::from_rgba_unmultiplied(85, 76, 65, 38));
-                p.hline(0.0..=w, 48., (1_f32, edge));
-                p.hline(0.0..=w, 87., (1_f32, edge));
+                if !is_glass {
+                    p.hline(0.0..=w, 48., (1_f32, edge));
+                    p.hline(0.0..=w, 87., (1_f32, edge));
+                }
                 if control(ui, box_at(9., 52., 32., 32.), "menu", "File", true, false) {
                     self.ui.menu = !self.ui.menu;
                 }
@@ -591,24 +668,43 @@ impl Studio {
                     .iter()
                     .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), INK).size().x)
                     .collect();
-                let remaining = ((avail - widths.iter().sum::<f32>() - 12.) / 10.).clamp(4., 24.);
+                // Identical positions for all active categories. Paint the
+                // moving selection before *any* labels, even on a reverse jump.
+                let remaining =
+                    ((avail - widths.iter().sum::<f32>()) / widths.len() as f32).clamp(4., 25.);
+                let tabs = widths
+                    .iter()
+                    .map(|width| {
+                        let r = box_at(x, 53., width + remaining, 29.);
+                        x = r.right();
+                        r
+                    })
+                    .collect::<Vec<_>>();
+                if is_glass && !home {
+                    let active = appearance::travel(
+                        ctx,
+                        "modules",
+                        tabs[self.ui.tab].shrink2(vec2(1., 0.5)),
+                    );
+                    glass_command(&p, active, 14., true, true, 0., false);
+                }
                 for (n, title) in MODULES.iter().enumerate() {
                     let active = !home && self.ui.tab == n;
-                    let gap = if active { 12. } else { 0. };
-                    let r = box_at(x, 55., widths[n] + remaining + gap, 25.);
+                    let r = tabs[n];
                     #[cfg(test)]
                     appearance::record_layout(ctx, title, r);
                     let hit = ui.interact(r, ui.id().with(("tab", n)), Sense::click());
                     if is_glass {
-                        glass_command(
-                            &p,
-                            r.shrink2(vec2(1.5, 1.)),
-                            11.5,
-                            true,
-                            active,
-                            appearance::hover(ctx, hit.id, hit.hovered()),
-                            hit.is_pointer_button_down_on(),
-                        );
+                        let hover = appearance::hover(ctx, hit.id, hit.hovered() && !active);
+                        if !active {
+                            island_highlight(
+                                &p,
+                                r.shrink2(vec2(1.5, 1.)),
+                                false,
+                                hover,
+                                hit.is_pointer_button_down_on(),
+                            );
+                        }
                         if hit.has_focus() {
                             p.rect_stroke(
                                 r.shrink2(vec2(2.5, 2.)),
@@ -628,15 +724,17 @@ impl Studio {
                             p.rect_filled(pill, 5, appearance::ui_color(ctx, TINT));
                         }
                     }
-                    if active {
-                        if is_glass {
-                            appearance::selection_light(&p, r);
-                        }
-                        p.circle_filled(pos2(x + 10., 68.), 3., appearance::color(ctx, RED, BLUE));
+                    if active && !is_glass {
+                        let dot = if remaining >= 19. {
+                            pos2(r.left() + 5., r.center().y)
+                        } else {
+                            pos2(r.center().x, r.bottom() - 3.)
+                        };
+                        p.circle_filled(dot, 2.5, appearance::color(ctx, RED, BLUE));
                     }
                     label(
                         &p,
-                        r.center() + vec2(gap * 0.5, 0.),
+                        r.center(),
                         title,
                         font.size,
                         if is_glass && active {
@@ -648,7 +746,6 @@ impl Studio {
                     if hit.clicked() {
                         *act = Some(Tab(n));
                     }
-                    x = r.right();
                 }
                 if !home {
                     if tools > 44. {
@@ -832,21 +929,17 @@ impl Studio {
         let last = entries.last().unwrap();
         let end = last.center + last.label.chars().count() as f32 * 3.4 + 30.;
         let content_end = ribbon_content(&p, last, 0.).right() + 10.;
-        let buttons = content_end > band.width();
+        let start = (10. - first.left()).max(0.);
+        let buttons = content_end + start > band.width();
         let display = if buttons {
             band.shrink2(vec2(25., 0.))
         } else {
             band
         };
-        let start = if buttons {
-            (9. - first.left()).max(0.)
-        } else {
-            0.
-        };
         let overflow = (content_end + start - display.width()).max(0.);
         let mut painter = p.with_clip_rect(display);
         let reveal = appearance::transition(ui.ctx(), "ribbon", n);
-        painter.multiply_opacity(0.58 + 0.42 * reveal);
+        painter.multiply_opacity(0.55 + 0.45 * reveal);
         let mut scroll = self.ui.ribbon_scroll[n].min(overflow);
         if buttons {
             if control(
@@ -892,11 +985,16 @@ impl Studio {
             );
         }
         let ro = self.view.as_ref().is_none_or(|v| v.read_only);
-        let ribbon_slide = appearance::slide(ui, reveal, vec2(0., -2.));
+        let ribbon_slide = appearance::slide(ui, reveal, vec2(0., -3.));
+        if is_glass {
+            for island in islands(n, &rects, display) {
+                glass_command(&painter, island, 16., true, false, 0., false);
+            }
+        }
         for (i, e) in entries.iter().enumerate() {
             let x = e.center + dx;
             let (r, lens) = rects[i];
-            if !r.intersects(display) {
+            if !display.contains_rect(lens) {
                 continue;
             }
             let cmd = e.command;
@@ -965,14 +1063,12 @@ impl Studio {
             );
             let hover = appearance::hover(ui.ctx(), hit.id, ok && hit.hovered());
             if is_glass {
-                glass_command(
+                island_highlight(
                     &painter,
-                    lens,
-                    ribbon_radius(lens),
-                    ok,
+                    lens.shrink(2.),
                     on,
                     hover,
-                    hit.is_pointer_button_down_on(),
+                    ok && hit.is_pointer_button_down_on(),
                 );
             } else if on || hover > 0. {
                 let fill = if on {
@@ -1000,7 +1096,7 @@ impl Studio {
             let col = if !ok {
                 appearance::ui_color(ui.ctx(), FADE)
             } else if on {
-                appearance::color(ui.ctx(), BLUE, colors.text)
+                appearance::color(ui.ctx(), BLUE, BLUE)
             } else {
                 appearance::color(ui.ctx(), SLATE, colors.secondary_text)
             };
@@ -1104,6 +1200,17 @@ impl Studio {
         } else {
             self.zoom
         };
+        if is_glass {
+            glass_command(
+                &p,
+                box_at(w - 154., 96., 147., 33.),
+                16.5,
+                true,
+                false,
+                0.,
+                false,
+            );
+        }
         if control(
             ui,
             box_at(w - 153., 92., 36., 41.),
@@ -1115,7 +1222,28 @@ impl Studio {
             *act = Some(Action::Zoom((zoom - 0.125).max(0.125)));
         }
         let r = box_at(w - 116., 96., 72., 32.);
-        header_pill(&p, r, 3);
+        if !is_glass {
+            header_pill(&p, r, 3);
+        }
+        let zoom_hit = ui.interact(r, ui.id().with("zoom"), Sense::click());
+        if is_glass {
+            let hover = appearance::hover(ui.ctx(), zoom_hit.id, zoom_hit.hovered());
+            island_highlight(
+                &p,
+                r.shrink(2.),
+                false,
+                hover,
+                zoom_hit.is_pointer_button_down_on(),
+            );
+            if zoom_hit.has_focus() {
+                p.rect_stroke(
+                    r.shrink(2.),
+                    12,
+                    Stroke::new(1.5_f32, appearance::accent(ui.ctx())),
+                    StrokeKind::Inside,
+                );
+            }
+        }
         label(
             &p,
             r.center() - vec2(10., 0.),
@@ -1124,10 +1252,7 @@ impl Studio {
             INK,
         );
         icon(&p, "down", r.center() + vec2(21., 0.), 17., INK);
-        if ui
-            .interact(r, ui.id().with("zoom"), Sense::click())
-            .clicked()
-        {
+        if zoom_hit.clicked() {
             self.ui.zoom_menu = !self.ui.zoom_menu;
         }
         if control(
@@ -1965,7 +2090,7 @@ impl Studio {
                     }
                     if control(
                         ui,
-                        box_at(r.left() + 12., r.top() + 2., 33., 32.),
+                        box_at(r.left() + 2., r.top() + 2., 32., 32.),
                         "prev",
                         "Pagina precedente",
                         page > 0,
@@ -1997,7 +2122,7 @@ impl Studio {
                     );
                     if control(
                         ui,
-                        box_at(r.right() - 52., r.top() + 2., 33., 32.),
+                        box_at(r.right() - 34., r.top() + 2., 32., 32.),
                         "next",
                         "Pagina successiva",
                         page + 1 < pages,
@@ -2621,6 +2746,63 @@ mod separate_capsule_tests {
     }
 
     #[test]
+    fn isole_preserve_every_caption_and_action_across_scroll_limits() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let p = ui.painter();
+                for (n, entries) in BARS.iter().enumerate() {
+                    let ends = ISLAND_ENDS[n];
+                    assert_eq!(ends.last(), Some(&entries.len()));
+                    assert!(ends.windows(2).all(|pair| pair[0] < pair[1]));
+                    let first = ribbon_content(p, &entries[0], 0.);
+                    let last = entries.last().unwrap();
+                    let start = (10. - first.left()).max(0.);
+                    let end = last.center + last.label.chars().count() as f32 * 3.4 + 30.;
+                    let extent = ribbon_content(p, last, 0.).right() + 10. + start;
+                    for width in [850., 1024., 1280., 1440., 1920., 2560.] {
+                        let band = box_at(0., 88., width - 158., 49.);
+                        let display = if extent > band.width() {
+                            band.shrink2(vec2(25., 0.))
+                        } else {
+                            band
+                        };
+                        let max = (extent - display.width()).max(0.);
+                        let mut seen = vec![false; entries.len()];
+                        for k in 0..=(max / 420.).ceil() as i32 {
+                            let dx = display.left() + start - max.min(k as f32 * 420.);
+                            let rects = ribbon_rects(p, entries, dx, end);
+                            let groups = islands(n, &rects, display);
+                            if max == 0. {
+                                assert_eq!(groups.len(), ends.len());
+                            }
+                            assert!(groups
+                                .windows(2)
+                                .all(|pair| pair[0].right() + 5. <= pair[1].left()));
+                            for (i, (hit, rim)) in rects.iter().enumerate() {
+                                if display.contains_rect(*rim) {
+                                    let content = ribbon_content(p, &entries[i], dx);
+                                    assert!(hit.contains_rect(content));
+                                    assert_eq!(
+                                        groups.iter().filter(|g| g.contains_rect(content)).count(),
+                                        1
+                                    );
+                                    seen[i] = true;
+                                }
+                            }
+                        }
+                        assert!(
+                            seen.iter().all(|v| *v),
+                            "Comando irraggiungibile nella scheda {n} a {width}"
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
     fn ribbon_capsules_contain_the_full_caption_and_stay_separate() {
         let ctx = Context::default();
         setup_fonts(&ctx);
@@ -2750,11 +2932,9 @@ mod separate_capsule_tests {
     }
 
     #[test]
-    fn resting_quick_commands_are_separate_without_changing_their_hits() {
+    fn quick_commands_and_page_arrows_have_distinct_circular_lenses_even_when_disabled() {
         let ctx = Context::default();
         let classic_visuals = ctx.style().visuals.clone();
-        // Nuovo and Menu File retain the original overlapping 40 pt hit boxes
-        // at a 32 pt step. Only their painted islands become non-overlapping.
         let hits = [
             ("Annulla", "undo", false, box_at(134., 4., 40., 40.)),
             ("Ripeti", "redo", false, box_at(182., 4., 40., 40.)),
@@ -2762,8 +2942,20 @@ mod separate_capsule_tests {
             ("Salva", "save", true, box_at(278., 4., 40., 40.)),
             ("Stampa", "print", true, box_at(326., 4., 40., 40.)),
             ("Invia per email", "mail", false, box_at(374., 4., 40., 40.)),
-            ("Nuovo", "add", true, box_at(422., 4., 40., 40.)),
-            ("Menu File", "down", true, box_at(454., 4., 40., 40.)),
+            ("Nuovo", "add", true, box_at(422., 4., 36., 40.)),
+            ("Menu File", "down", true, box_at(458., 4., 36., 40.)),
+            (
+                "Pagina precedente",
+                "prev",
+                false,
+                box_at(602., 712., 32., 32.),
+            ),
+            (
+                "Pagina successiva",
+                "next",
+                true,
+                box_at(752., 712., 32., 32.),
+            ),
         ];
         let mut original = Vec::new();
         for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
@@ -2789,15 +2981,14 @@ mod separate_capsule_tests {
                 assert!(regions.is_empty());
             } else {
                 assert_eq!(layout, original);
-                // Disabled commands still have their own visible island at rest.
                 assert_eq!(regions.len(), hits.len());
                 for (region, (_, _, _, hit)) in regions.iter().zip(hits) {
                     assert!(hit.contains_rect(region.rect));
                     assert_eq!(region.rect.center(), hit.center());
-                    assert!(region.rect.width() <= 30.);
+                    assert_eq!(region.rect.size(), Vec2::splat(28.));
                 }
-                for pair in regions.windows(2) {
-                    assert!(pair[0].rect.right() < pair[1].rect.left());
+                for pair in hits.windows(2) {
+                    assert!(pair[0].3.right() <= pair[1].3.left());
                 }
             }
         }

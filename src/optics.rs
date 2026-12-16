@@ -23,6 +23,17 @@ pub(super) enum Accent {
     Teal,
 }
 impl Accent {
+    pub(super) fn reflection(self, dark: bool) -> Color32 {
+        match (self, dark) {
+            (Self::Amber, false) => Color32::from_rgb(255, 203, 159),
+            (Self::Amber, true) => Color32::from_rgb(122, 78, 54),
+            (Self::Blue, false) => Color32::from_rgb(165, 211, 255),
+            (Self::Blue, true) => Color32::from_rgb(43, 83, 133),
+            (Self::Teal, false) => Color32::from_rgb(148, 229, 212),
+            (Self::Teal, true) => Color32::from_rgb(32, 94, 86),
+        }
+    }
+
     pub(super) fn ink(self, dark: bool) -> Color32 {
         match (self, dark) {
             (Self::Amber, false) => Color32::from_rgb(158, 53, 8),
@@ -166,6 +177,17 @@ pub(super) fn current(ctx: &Context) -> Optics {
     let values = path().as_deref().and_then(read).unwrap_or_default();
     ctx.data_mut(|d| d.insert_temp(id, values));
     values
+}
+
+pub(super) fn capture_accent(ctx: &Context, tab: usize) {
+    // The isolated screenshot tour exercises all materials without writing
+    // any user preferences. The PDF itself is always left uncoloured.
+    let accent = [Accent::Amber, Accent::Blue, Accent::Teal][tab % 3];
+    let value = Optics {
+        accent,
+        ..current(ctx)
+    };
+    ctx.data_mut(|d| d.insert_temp(key(), value));
 }
 
 pub(super) fn proof(ctx: &Context, step: usize) -> bool {
@@ -408,6 +430,26 @@ pub(super) fn controls(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolbar_reflections_track_the_active_accent_in_day_and_night_modes() {
+        let ctx = Context::default();
+        for dark in [false, true] {
+            for (step, accent) in [Accent::Amber, Accent::Blue, Accent::Teal]
+                .into_iter()
+                .enumerate()
+            {
+                capture_accent(&ctx, step);
+                let c = current(&ctx).accent.reflection(dark);
+                assert_eq!(c, accent.reflection(dark));
+                assert!(match accent {
+                    Accent::Amber => c.r() > c.g() && c.g() > c.b(),
+                    Accent::Blue => c.b() > c.g() && c.g() > c.r(),
+                    Accent::Teal => c.g() > c.b() && c.b() > c.r(),
+                });
+            }
+        }
+    }
+
     #[test]
     fn migrate_optics_preserving_controls() {
         let mut data = serde_json::to_value(Optics::default()).unwrap();

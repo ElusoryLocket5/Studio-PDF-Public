@@ -421,7 +421,7 @@ impl Engine {
                         && o.get_clip_path().is_some_and(|p| !p.is_empty()),
                     font: o
                         .as_text_object()
-                        .map(|t| (t.font().name(), t.scaled_font_size().value)),
+                        .map(|t| (t.font().name(), operations::effective_font_size(t))),
                     bounds,
                 });
             }

@@ -44,6 +44,26 @@ pub(super) fn encoded_text(bytes: &[u8], page: i32, kinds: &[u8], index: usize) 
     .encode()?)
 }
 
+pub(super) fn following(p: &PdfPage<'_>, index: usize) -> Result<Option<([f32; 6], f32)>> {
+    // Un altro frammento di testo può iniziare esattamente dove termina
+    // quello selezionato. Il motore conosce l'avanzamento reale dei glifi
+    // anche per i sottoinsiemi di font con spaziature personalizzate.
+    Ok(if index + 1 < p.objects().len() {
+        let object = p.objects().get(index + 1)?;
+        if let Some(text) = object.as_text_object() {
+            let m = text.matrix()?;
+            Some((
+                [m.a(), m.b(), m.c(), m.d(), m.e(), m.f()],
+                text.unscaled_font_size().value,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    })
+}
+
 impl Engine {
     // Anche se due pagine condividono Contents non si scrive mai sul vecchio stream.
     pub(super) fn patch_text(
@@ -106,8 +126,9 @@ impl Engine {
         let p = source.pages().get(page)?;
         let mut pdf = Document::load_mem(bytes)?;
         let id = structure::page_id(&pdf, page)?;
+        let next = following(&p, index)?;
         graphics::edit_streams(&mut pdf, id, |data| {
-            graphic_stream::restyle(data, &kinds(&p), index, matrix, rgb, encoded)
+            graphic_stream::restyle(data, &kinds(&p), index, matrix, rgb, encoded, next)
         })?;
         self.write_structured(pdf, source.pages().len())
     }

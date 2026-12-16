@@ -46,6 +46,7 @@ mod nudge;
 mod open_events;
 mod optics;
 mod photo_background;
+mod photo_detail;
 mod photo_editor;
 mod preferences;
 mod review_ui;
@@ -190,8 +191,15 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
     let start_full = capture
         .as_ref()
         .is_some_and(|_| env::var_os("STUDIO_TEST_FULL").is_some());
+    // On macOS let the Dock render the bundle icon with the user's tint.
+    // eframe treats an explicit empty icon as "leave AppKit alone". Omitting
+    // the icon would install eframe's own bitmap over the bundle icon.
     let mut viewport = ViewportBuilder::default()
-        .with_icon(app_icon())
+        .with_icon(if cfg!(target_os = "macos") {
+            IconData::default()
+        } else {
+            app_icon()
+        })
         .with_inner_size(if start_full {
             [2560., 1392.]
         } else {
@@ -1579,6 +1587,7 @@ impl Studio {
                     48 => "glass-commento".to_owned(),
                     49 => "glass-misure".to_owned(),
                     50 => "glass-editor-foto".to_owned(),
+                    51 => "glass-editor-foto-zoom".to_owned(),
                     _ => "fine".to_owned(),
                 }
             };
@@ -1732,12 +1741,16 @@ impl Studio {
                     self.ui.image_edit.as_mut().unwrap().locked = true;
                 }
                 k @ 34..=43 => {
+                    optics::capture_accent(ctx, k - 34);
                     if k == 34 {
                         self.action(ctx, Action::Clear).unwrap();
                         self.ui.image_edit = None;
                         self.ui
                             .appearance
-                            .set_mode(appearance::ThemeMode::Glass)
+                            .set_appearance(
+                                appearance::ThemeMode::Glass,
+                                env::var_os("STUDIO_TEST_DARK").is_some(),
+                            )
                             .unwrap();
                     }
                     self.action(ctx, Action::Tab(k - 34)).unwrap();
@@ -1790,6 +1803,13 @@ impl Studio {
                         editor.locked = false;
                     }
                     self.open_photo_editor(ctx).unwrap();
+                }
+                51 if env::var_os("STUDIO_TEST_PHOTO_ZOOM").is_some() => {
+                    self.ui
+                        .photo_editor
+                        .as_mut()
+                        .unwrap()
+                        .capture_zoomed_stroke();
                 }
                 _ => {
                     self.ui.photo_editor = None;

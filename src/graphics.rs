@@ -605,7 +605,15 @@ impl Engine {
                                 m.e() + delta[0],
                                 m.f() + delta[1],
                             ];
-                            data = graphic_stream::restyle(&data, &kinds, i, tm, None, None)?;
+                            data = graphic_stream::restyle(
+                                &data,
+                                &kinds,
+                                i,
+                                tm,
+                                None,
+                                None,
+                                text_stream::following(&p, i)?,
+                            )?;
                         }
                         data
                     }

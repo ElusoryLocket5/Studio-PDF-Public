@@ -132,6 +132,10 @@ impl Editor {
         [self.original.width(), self.original.height()]
     }
 
+    pub fn original_image(&self) -> &RgbaImage {
+        &self.original
+    }
+
     pub fn changed(&self) -> bool {
         self.state.hash != self.original_hash || self.geometry_changed()
     }
@@ -503,6 +507,97 @@ impl PaintRegion {
     }
 }
 
+/// Aggiunge un segmento all'anteprima, in coordinate pixel della maschera.
+/// Riutilizzare la stessa maschera per tutta la pennellata, inizialmente a zero.
+/// Il primo punto (o il singolo clic) si disegna con `from == to`.
+pub fn paint_brush_segment(
+    mask: &mut GrayImage,
+    from: [f32; 2],
+    to: [f32; 2],
+    radius: f32,
+    opacity: f32,
+) -> Result<()> {
+    validate_pixels([mask.width(), mask.height()])?;
+    if !radius.is_finite()
+        || radius <= 0.
+        || radius > 1_000_000.
+        || !(0.0..=1.0).contains(&opacity)
+        || [from, to]
+            .iter()
+            .flatten()
+            .any(|n| !n.is_finite() || n.abs() > 1_000_000.)
+    {
+        return Err("Tratto o dimensioni del pennello non validi.".into());
+    }
+    raster_segment(
+        mask,
+        from.map(f64::from),
+        to.map(f64::from),
+        radius.into(),
+        opacity.into(),
+        &mut 0,
+    )
+}
+
+// Distanza dal segmento continuo, con estremità tonde. Ogni pixel riceve
+// la massima copertura di un unico gesto, anche se il puntatore torna su
+// se stesso. Il calcolo è condiviso dall'anteprima e dal ritocco applicato.
+fn raster_segment(
+    mask: &mut GrayImage,
+    [ax, ay]: [f64; 2],
+    [bx, by]: [f64; 2],
+    radius: f64,
+    opacity: f64,
+    work: &mut u64,
+) -> Result<()> {
+    let (width, height) = mask.dimensions();
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let top = ((ay.min(by) - radius).floor() as u32).min(height);
+    let bottom = ((ay.max(by) + radius).ceil() as u32).min(height);
+    let peak = (255. * opacity).round() as u8;
+    let r2 = radius * radius;
+    for y in top..bottom {
+        let vy = f64::from(y) + 0.5 - ay;
+        // Per una diagonale lunga visitiamo solo una striscia per riga:
+        // i punti del segmento a distanza verticale <= r, più r ai lati.
+        let (x0, x1) = if dy == 0. {
+            (ax, bx)
+        } else {
+            let x = |v: f64| ax + dx * (v / dy).clamp(0., 1.);
+            (x(vy - radius), x(vy + radius))
+        };
+        let left = ((x0.min(x1) - radius).floor() as u32).min(width);
+        let right = ((x0.max(x1) + radius).ceil() as u32).min(width);
+        *work += u64::from(right - left);
+        if *work > 300_000_000 {
+            return Err("Tratto troppo esteso. Dividilo in passaggi più brevi.".into());
+        }
+        for x in left..right {
+            let value = &mut mask.get_pixel_mut(x, y)[0];
+            if *value >= peak {
+                continue;
+            }
+            let vx = f64::from(x) + 0.5 - ax;
+            let dot = vx * dx + vy * dy;
+            let distance2 = if dot <= 0. {
+                vx * vx + vy * vy
+            } else if dot >= len2 {
+                (vx - dx).powi(2) + (vy - dy).powi(2)
+            } else {
+                (vx * dy - vy * dx).powi(2) / len2
+            };
+            if distance2 <= 0.36 * r2 {
+                *value = peak;
+            } else if distance2 < r2 {
+                let feather = (1. - distance2.sqrt() / radius) / 0.4;
+                *value = (*value).max((feather * opacity * 255.).round() as u8);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn brush(
     [width, height]: [u32; 2],
     points: &[[f32; 2]],
@@ -542,44 +637,25 @@ fn brush(
     }
     let mut mask = GrayImage::new(xmax - xmin, ymax - ymin);
     let mut work = 0u64;
-    let mut stamps = 0u32;
-    let mut stamp = |point: [f32; 2]| -> Result<()> {
-        let left = (point[0] - radius).floor().clamp(xmin as f32, xmax as f32) as u32;
-        let right = (point[0] + radius).ceil().clamp(xmin as f32, xmax as f32) as u32;
-        let top = (point[1] - radius).floor().clamp(ymin as f32, ymax as f32) as u32;
-        let bottom = (point[1] + radius).ceil().clamp(ymin as f32, ymax as f32) as u32;
-        work += u64::from(right - left) * u64::from(bottom - top);
-        stamps += 1;
-        if work > 300_000_000 || stamps > 1_000_000 {
-            return Err("Tratto troppo esteso: dividilo in passaggi più brevi.".into());
-        }
-        for y in top..bottom {
-            for x in left..right {
-                let distance =
-                    (x as f32 + 0.5 - point[0]).hypot(y as f32 + 0.5 - point[1]) / radius;
-                let coverage = ((1. - distance) / 0.4).clamp(0., 1.) * opacity;
-                let value = (coverage * 255.).round() as u8;
-                let pixel = &mut mask.get_pixel_mut(x - xmin, y - ymin)[0];
-                *pixel = (*pixel).max(value);
-            }
-        }
-        Ok(())
+    let local = |point: [f32; 2]| {
+        [
+            f64::from(point[0]) - f64::from(xmin),
+            f64::from(point[1]) - f64::from(ymin),
+        ]
     };
-    stamp(points[0])?;
-    let spacing = (radius * 0.3).max(0.5);
-    for pair in points.windows(2) {
-        let count = ((pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]) / spacing)
-            .ceil()
-            .max(1.) as u32;
-        if count > 100_000 {
-            return Err("Tratto troppo lungo.".into());
-        }
-        for n in 1..=count {
-            let t = n as f32 / count as f32;
-            stamp([
-                pair[0][0] + (pair[1][0] - pair[0][0]) * t,
-                pair[0][1] + (pair[1][1] - pair[0][1]) * t,
-            ])?;
+    let mut from = local(points[0]);
+    for (i, &point) in points.iter().enumerate() {
+        let to = local(point);
+        if i == 0 || from != to {
+            raster_segment(
+                &mut mask,
+                from,
+                to,
+                radius.into(),
+                opacity.into(),
+                &mut work,
+            )?;
+            from = to;
         }
     }
     Ok(mask
@@ -856,7 +932,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Interpolazione bidirezionale da bordi visibili, senza leggere dal risultato.
+    /// Interpolazione dai primi bordi non coperti, senza leggere dal risultato.
     /// Il tratto richiede soltanto la maschera alpha e due indici per colonna.
     pub fn heal_stroke(&mut self, points: &[[f32; 2]], radius: f32, opacity: f32) -> Result<()> {
         let [w, h] = self.pixels();
@@ -865,7 +941,9 @@ impl Editor {
         };
         let src = self.image();
         let mut output = src.clone();
-        let free = |x: u32, y: u32| coverage.weight(x, y) == 0 && src.get_pixel(x, y)[3] > 0;
+        // Transparent pixels are real boundaries. Looking past them can
+        // pull an unrelated letter or object into an isolated cutout.
+        let free = |x: u32, y: u32| coverage.weight(x, y) == 0;
         let xs = coverage.x..coverage.x + coverage.mask.width();
         let mut above: Vec<_> = xs
             .clone()
@@ -873,6 +951,7 @@ impl Editor {
             .collect();
         let mut below = vec![0; xs.len()];
         let mut filled = false;
+        let mut touched = false;
         for y in coverage.y..coverage.y + coverage.mask.height() {
             let mut left = (0..coverage.x).rev().find(|&x| free(x, y));
             let mut right = 0;
@@ -886,6 +965,7 @@ impl Editor {
                 if intensity == 0 || src.get_pixel(x, y)[3] == 0 {
                     continue;
                 }
+                touched = true;
                 right = right.max(x + 1);
                 while right < w && !free(right, y) {
                     right += 1;
@@ -896,6 +976,8 @@ impl Editor {
                 }
                 let mut color = [0.; 3];
                 let mut sum = 0.;
+                let mut transparent = 0;
+                let mut visible = 0;
                 for (xx, yy) in [
                     (left.unwrap_or(w), y),
                     (right, y),
@@ -906,13 +988,24 @@ impl Editor {
                         continue;
                     }
                     let sample = src.get_pixel(xx, yy);
+                    if sample[3] == 0 {
+                        transparent += 1;
+                        continue;
+                    }
+                    visible += 1;
                     let weight = sample[3] as f32 / (xx.abs_diff(x) + yy.abs_diff(y)) as f32;
                     sum += weight;
                     for k in 0..3 {
                         color[k] += sample[k] as f32 * weight;
                     }
                 }
-                if sum > 0. {
+                if transparent > 0 && transparent >= visible {
+                    // Preserve RGB for "Ripristina bordi". Only the stroke
+                    // can reduce alpha, never fill previously clear pixels.
+                    let pixel = output.get_pixel_mut(x, y);
+                    pixel[3] = mix(pixel[3], 0, intensity);
+                    filled = true;
+                } else if sum > 0. {
                     filled = true;
                     let pixel = output.get_pixel_mut(x, y);
                     for k in 0..3 {
@@ -921,8 +1014,19 @@ impl Editor {
                 }
             }
         }
+        if !touched {
+            return Ok(());
+        }
         if !filled {
-            return Err("Lascia una zona visibile attorno al difetto per ricostruirlo.".into());
+            // A brush wider than the whole cutout leaves no external samples.
+            if src.pixels().any(|p| p[3] == 0) {
+                for (x, y, weight) in coverage.active() {
+                    let pixel = output.get_pixel_mut(x, y);
+                    pixel[3] = mix(pixel[3], 0, weight);
+                }
+            } else {
+                return Err("Lascia una zona visibile attorno al difetto per ricostruirlo.".into());
+            }
         }
         self.commit(
             output,
@@ -1153,6 +1257,56 @@ mod tests {
     }
 
     #[test]
+    fn remove_isolated_mark_on_alpha_keeps_neighbour_and_empty_pixels() -> Result<()> {
+        let logo = RgbaImage::from_fn(64, 34, |x, y| {
+            if (9..=15).contains(&x) && (12..=18).contains(&y) {
+                Rgba([255, 142, 5, if x == 9 { 128 } else { 255 }])
+            } else if (24..=40).contains(&x) && (4..=26).contains(&y) {
+                Rgba([82, 109, 124, 255])
+            } else {
+                Rgba([47, 150, 73, 0])
+            }
+        });
+        let mut editor = Editor::new(logo.clone())?;
+        editor.heal_stroke(&[[12.5, 15.5]], 9., 1.)?;
+        for (x, y, before) in logo.enumerate_pixels() {
+            let after = editor.image().get_pixel(x, y);
+            if (9..=15).contains(&x) && (12..=18).contains(&y) {
+                assert_eq!(after[3], 0);
+            } else {
+                assert_eq!(after, before);
+            }
+        }
+        editor.heal_stroke(&[[12.5, 15.5]], 9., 1.)?;
+        assert!(editor.undo());
+        assert_eq!(editor.image(), &logo);
+        editor.heal_stroke(&[[12.5, 15.5]], 9., 0.5)?;
+        assert!((126..=128).contains(&editor.image().get_pixel(12, 15)[3]));
+        editor.restore_stroke(&[[12.5, 15.5]], 9., 1.)?;
+        assert_eq!(editor.image(), &logo);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_handles_a_cutout_smaller_than_the_brush_and_a_defect_inside_opaque_art() -> Result<()>
+    {
+        let mut editor = Editor::new(RgbaImage::from_fn(32, 32, |x, y| {
+            if x == 0 || y == 0 {
+                Rgba([0, 0, 0, 0])
+            } else if x == 16 && y == 16 {
+                Rgba([200, 1, 0, 255])
+            } else {
+                Rgba([0, 82, 122, 255])
+            }
+        }))?;
+        editor.heal_stroke(&[[16.5, 16.5]], 4., 1.)?;
+        assert_eq!(*editor.image().get_pixel(16, 16), Rgba([0, 82, 122, 255]));
+        editor.heal_stroke(&[[16.5, 16.5]], 60., 1.)?;
+        assert!(editor.image().pixels().all(|p| p[3] == 0));
+        Ok(())
+    }
+
+    #[test]
     fn removal_reconstructs_gradient_locally_and_never_uses_covered_pixels() -> Result<()> {
         let gradient = RgbaImage::from_fn(81, 51, |x, y| {
             Rgba([(2 * x + y) as u8, x as u8, (y * 3) as u8, 173])
@@ -1315,6 +1469,66 @@ mod tests {
         assert_eq!(level_frame(editor.pixels(), 0.)?, FRAME);
         assert!(level_frame(editor.pixels(), 16.).is_err());
         assert_eq!(suggested_level(&RgbaImage::new(220, 380)), None);
+        Ok(())
+    }
+
+    #[test]
+    fn stroke_is_uniform_at_any_pointer_speed_and_never_darkens_on_retrace() -> Result<()> {
+        let a = [10.5, 12.5];
+        let b = [110.5, 12.5];
+        let sparse = brush([121, 25], &[a, b], 10., 0.5)?.unwrap();
+        let mut points: Vec<_> = (10..=110).map(|x| [x as f32 + 0.5, 12.5]).collect();
+        points.extend([b, a, b]);
+        let dense = brush([121, 25], &points, 10., 0.5)?.unwrap();
+        assert_eq!(sparse.mask, dense.mask);
+        for x in 10..=110 {
+            assert_eq!(sparse.weight(x, 12), 128);
+            assert_eq!(sparse.weight(x, 19), 96);
+            assert_eq!(sparse.weight(x, 21), 32);
+            assert_eq!(sparse.weight(x, 22), 0);
+        }
+        assert_eq!(sparse.weight(3, 12), sparse.weight(10, 19));
+        Ok(())
+    }
+
+    #[test]
+    fn preview_matches_applied_mask_on_clipped_diagonals_and_single_clicks() -> Result<()> {
+        let mut preview = GrayImage::new(73, 73);
+        let path = [[-50.5, 123.5], [123.5, -50.5], [123.5, -50.5]];
+        for pair in path.windows(2) {
+            paint_brush_segment(&mut preview, pair[0], pair[1], 3., 1.)?;
+        }
+        let mut editor = Editor::new(RgbaImage::from_pixel(73, 73, Rgba([2, 45, 99, 255])))?;
+        editor.erase_stroke(&path, 3., 1.)?;
+        for (x, y, weight) in preview.enumerate_pixels() {
+            assert_eq!(
+                editor.image().get_pixel(x, y).0,
+                [2, 45, 99, 255 - weight[0]]
+            );
+            if x + y == 72 {
+                assert_eq!(weight[0], 255);
+            }
+            if (x + y).abs_diff(72) >= 5 {
+                assert_eq!(weight[0], 0);
+            }
+        }
+        assert!(editor.undo());
+        assert!(!editor.can_undo());
+        let mut click = GrayImage::new(5, 5);
+        paint_brush_segment(&mut click, [0.5; 2], [0.5; 2], 2., 1.)?;
+        assert_eq!(click.get_pixel(0, 0)[0], 255);
+        assert_eq!(click.get_pixel(2, 0)[0], 0);
+        assert!(paint_brush_segment(&mut click, [0.; 2], [f32::NAN; 2], 1., 1.).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn diagonal_brush_work_scales_with_the_visible_strip() -> Result<()> {
+        let mut mask = GrayImage::new(1024, 1024);
+        let mut work = 0;
+        raster_segment(&mut mask, [0.; 2], [1024.; 2], 2., 1., &mut work)?;
+        assert!(work <= 1024 * 10);
+        assert!((0..1024).all(|i| mask.get_pixel(i, i)[0] == 255));
         Ok(())
     }
 

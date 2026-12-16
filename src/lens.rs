@@ -110,8 +110,7 @@ vec3 field(vec2 p,vec2 size){
     vec3 pearl=mix(vec3(.837,.844,.865),vec3(.931,.921,.912),v);
     vec3 ink=mix(vec3(.127,.131,.15),vec3(.206,.207,.22),v);
     vec3 base=mix(pearl,ink,style.y);
-    vec3 warm=mix(vec3(1.,.794,.625),vec3(.477,.305,.212),style.y);
-    return mix(base,warm,light)+lens.x*(.044*bell(4.*line)+.026*bell(18.*line));
+    return mix(base,dye.rgb,light)+lens.x*(.044*bell(4.*line)+.026*bell(18.*line));
 }
 vec3 readAt(vec2 xy){
     vec2 s=clamp(xy-sourcePx.xy,vec2(.5),sourcePx.zw-.5);
@@ -138,7 +137,15 @@ void main(){
     vec2 corner=max(q,vec2(0.));
     float l=length(corner);
     float inside=r-l-min(max(q.x,q.y),0.);
-    if(inside<0.) discard;
+    // Integrate the silhouette and its specular rim in device pixels. Inset
+    // the transition so the viewport never cuts off the outer half. Use the
+    // projected pixel width on diagonals, not a hard step at the corner.
+    float pixel=1./pp;
+    float footprint=clamp(fwidth(inside),pixel,1.415*pixel);
+    float aa=.84*footprint;
+    float coverage=smoothstep(.5*pixel-aa,.5*pixel+aa,inside);
+    if(coverage<=0.) discard;
+    inside=max(0.,inside);
     vec2 n=sign(p)*(l>.001?corner/l:(q.x>q.y?vec2(1.,0.):vec2(0.,1.)));
     float shortAxis=min(halfSize.x,halfSize.y);
     float span=mix(.16,.95,finish.y)*min(shortAxis,42.);
@@ -170,7 +177,10 @@ void main(){
     if(sheet) opacity=1.-.23*rim*rim;
     vec3 col=mix(src,base,opacity);
     float facing=dot(n,vec2(-.55,.835));
-    float lip=bell((inside-.92)*1.58);
+    // A subpixel highlight must fade and widen together. This avoids
+    // alternating dark and bright steps on near-horizontal arcs at 1x.
+    float lipWidth=sqrt(.40+.23*footprint*footprint);
+    float lip=bell((inside-.99)/lipWidth)*(.632/lipWidth);
     float inner=bell((inside-2.65)*.78);
     float glow=pow(max(0.,facing),3.)+.66*pow(max(0.,-facing),5.);
     float spec=lens.x*(lip*(.28+.58*glow)+.10*rim*glow+.05*rim*bell((p.y/halfSize.y-.7)*3.));
@@ -178,7 +188,8 @@ void main(){
         // A single, fine bevel. Keep the actual refracted RGB samples, but
         // avoid stacking a synthetic rainbow, black stroke and bright lip
         // on small controls. Maintain separation even at zero light.
-        float bevel=1.-smoothstep(.42,1.52,inside);
+        float bevelWidth=sqrt(.30+.42*footprint*footprint);
+        float bevel=1.-smoothstep(1.10-bevelWidth,1.10+bevelWidth,inside);
         float highlight=.5+.5*facing;
         float outline=mix(.14,.55,highlight);
         vec3 lineColor=mix(vec3(.48,.43,.39),vec3(1.,.992,.98),.32+.68*highlight);
@@ -194,7 +205,6 @@ void main(){
     vec3 spectrum=cos(vec3(0.,2.094,4.189)+3.6*inside+4.*facing);
     col+=lens.w*spectrum*(.043*inner+.022*lip)*rim;
     }
-    float coverage=smoothstep(0.,1.,inside*pp);
     outColor=vec4(clamp(col,0.,1.)*coverage,coverage);
 }"#;
 
@@ -530,7 +540,12 @@ fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, kind: Surface) -> 
 }
 pub(super) fn toolbar(p: &Painter, r: Rect) {
     if available(p.ctx()) {
-        p.add(shape(p, r, 0., Color32::WHITE, Surface::Toolbar));
+        // Use the active accent on every frame, including the snapshot from
+        // which the glass controls refract their edge colours.
+        let tint = optics::current(p.ctx())
+            .accent
+            .reflection(appearance::dark(p.ctx()));
+        p.add(shape(p, r, 0., tint, Surface::Toolbar));
     }
 }
 pub(super) fn button(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {

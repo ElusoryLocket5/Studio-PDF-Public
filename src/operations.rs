@@ -702,6 +702,25 @@ impl Engine {
     }
 }
 
+// Il coefficiente d da solo è la proiezione dell'asse verticale del testo
+// sull'asse Y della pagina. A 90° si azzera, ma il corpo resta invariato.
+pub(super) fn effective_font_size(text: &PdfPageTextObject<'_>) -> f32 {
+    let nominal = text.unscaled_font_size().value.abs();
+    text.matrix()
+        .map(|m| nominal * m.c().hypot(m.d()))
+        .unwrap_or(nominal)
+}
+
+// PDFium può dedurre uno spazio dalla distanza fra due frammenti. Solo
+// quando si riutilizzano font e glifi originali questa distanza può variare
+// senza che sia stato riscritto alcun carattere, nemmeno uno spazio reale.
+fn same_saved_line(expected: &str, observed: &str, reused_glyphs: bool) -> bool {
+    expected == observed
+        || (reused_glyphs
+            && (observed.strip_suffix(' ') == Some(expected)
+                || expected.strip_suffix(' ') == Some(observed)))
+}
+
 impl Engine {
     pub fn style_at(&self, bytes: &[u8], page: i32, index: usize) -> Result<Style> {
         if page < 0 {
@@ -715,7 +734,7 @@ impl Engine {
         let face = Typeface::from_name(&t.font().name());
         Ok(Style {
             face,
-            size: t.scaled_font_size().value,
+            size: effective_font_size(t),
             rgb: [color.red(), color.green(), color.blue()],
         })
     }
@@ -774,7 +793,7 @@ impl Engine {
         if !same_text && fonts::has_private_symbols(&t.text()) && old.face != style.face {
             return Err(fonts::PRIVATE_SYMBOL_MESSAGE.into());
         }
-        let (result, result_index) = if let Some(token) = new_font {
+        let (result, result_index, reused_glyphs) = if let Some(token) = new_font {
             let matrix = t.matrix()?;
             let actual = t.unscaled_font_size().value * style.size / old.size.max(0.01);
             drop(o);
@@ -793,6 +812,7 @@ impl Engine {
             (
                 self.patch_text(bytes, page, &kinds, &[index], Some(&added))?,
                 count - 1,
+                false,
             )
         } else {
             let m = t.matrix()?;
@@ -828,6 +848,7 @@ impl Engine {
                     encoded.as_deref(),
                 )?,
                 index,
+                encoded.is_none(),
             )
         };
         self.verify_text_edit(
@@ -844,7 +865,7 @@ impl Engine {
                 .objects()
                 .get(result_index)?
                 .as_text_object()
-                .is_some_and(|t| t.text() == text)
+                .is_some_and(|t| same_saved_line(text, &t.text(), reused_glyphs))
         {
             return Err("La riga salvata è diversa. Il testo originale è intatto. Prova un altro carattere o riduci la dimensione.".into());
         }
@@ -942,6 +963,17 @@ impl Engine {
 mod transform_tests {
     use super::*;
     use lopdf::{dictionary, Document, Object, Stream};
+
+    #[test]
+    fn only_a_single_inferred_trailing_space_can_differ_when_reusing_glyphs() {
+        assert!(same_saved_line("One", "One ", true));
+        assert!(same_saved_line("One ", "One", true));
+        assert!(!same_saved_line("One", "One ", false));
+        assert!(!same_saved_line("One ", "One", false));
+        for changed in [" One", "One  ", "On e", "Two", "One\u{a0}"] {
+            assert!(!same_saved_line("One", changed, true));
+        }
+    }
 
     const FROM: [f32; 4] = [10., 15., 40., 40.];
     const TO: [f32; 4] = [30., 25., 60., 50.];

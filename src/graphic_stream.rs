@@ -114,11 +114,16 @@ enum Edit<'a> {
     Fill([u8; 3]),
     Stroke([u8; 3]),
     Move(Matrix),
-    Text(Matrix, Option<[u8; 3]>, Option<&'a [u8]>),
+    Text {
+        matrix: Matrix,
+        color: Option<[u8; 3]>,
+        encoded: Option<&'a [u8]>,
+        next: Option<(Matrix, f64)>,
+    },
 }
 
-// Matrice finale in punti pagina. Gli operandi di Tj/TJ restano identici:
-// conserva la codifica del sottoinsieme incorporato e le spaziature originali.
+// Matrice finale in punti pagina. Le stringhe di Tj/TJ restano identiche:
+// conserva la codifica del sottoinsieme incorporato e le spaziature interne.
 pub(super) fn restyle(
     data: &[u8],
     kinds: &[u8],
@@ -126,12 +131,18 @@ pub(super) fn restyle(
     matrix: [f32; 6],
     color: Option<[u8; 3]>,
     encoded: Option<&[u8]>,
+    next: Option<([f32; 6], f32)>,
 ) -> Result<Vec<u8>> {
     edit(
         data,
         kinds,
         &[index],
-        Edit::Text(matrix.map(f64::from), color, encoded),
+        Edit::Text {
+            matrix: matrix.map(f64::from),
+            color,
+            encoded,
+            next: next.map(|(m, size)| (m.map(f64::from), f64::from(size))),
+        },
     )
 }
 
@@ -207,6 +218,7 @@ struct State {
     clipped: bool,
     render_mode: u8,
     leading: f64,
+    rise: f64,
 }
 
 #[derive(Default)]
@@ -217,6 +229,10 @@ struct Text {
     shown: bool,
     changed: bool,
     clips: bool,
+    // Riprodurre Tm e i successivi spostamenti, senza sommarli in una
+    // matrice assoluta: l'arrotondamento cambierebbe i pixel delle altre righe.
+    position: Vec<u8>,
+    reset_line: bool,
 }
 
 impl Text {
@@ -226,6 +242,24 @@ impl Text {
         self.line = product(self.line, [1., 0., 0., 1., x, y]);
         self.anchor = None;
         self.shown = false;
+    }
+
+    fn remember_position(&mut self, args: &[&[u8]], operator: &[u8]) {
+        if operator == b"Tm" {
+            self.position.clear();
+        }
+        for arg in args {
+            self.position.extend_from_slice(arg);
+            self.position.push(b' ');
+        }
+        self.position.extend_from_slice(operator);
+        self.position.push(b' ');
+    }
+
+    fn restore_position(&self) -> Vec<u8> {
+        let mut bytes = b" 1 0 0 1 0 0 Tm ".to_vec();
+        bytes.extend_from_slice(&self.position);
+        bytes
     }
 }
 
@@ -255,6 +289,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         clipped: false,
         render_mode: 0,
         leading: 0.,
+        rise: 0.,
     };
     let mut moving_scope = None;
     let mut text: Option<Text> = None;
@@ -304,6 +339,22 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             }
             Ok(m)
         };
+        let restyling = matches!(mode, Edit::Text { .. });
+        if restyling && matches!(op, b"Td" | b"TD" | b"T*" | b"'" | b"\"") {
+            let t = text.as_mut().ok_or(UNSAFE)?;
+            if std::mem::take(&mut t.reset_line) {
+                replace(start..start, &t.restore_position())?;
+            }
+            if count <= first {
+                // TD imposta anche l'interlinea: non cambiarla durante il ripristino.
+                if matches!(op, b"Td" | b"TD") {
+                    t.remember_position(&args[..2], b"Td");
+                } else {
+                    let y = format!("{:.12}", -state.leading);
+                    t.remember_position(&[b"0", y.as_bytes()], b"Td");
+                }
+            }
+        }
         let kind = match op {
             b"m" | b"re" => {
                 path.get_or_insert(start);
@@ -364,9 +415,17 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 state.leading = number(args[0])?;
                 continue;
             }
+            b"Ts" if n == 1 => {
+                state.rise = number(args[0])?;
+                continue;
+            }
             b"Tm" => {
                 let t = text.as_mut().ok_or(UNSAFE)?;
                 t.line = matrix()?;
+                if restyling && count <= first {
+                    t.remember_position(&args, b"Tm");
+                }
+                t.reset_line = false;
                 t.anchor = Some(start..i);
                 t.changed = false;
                 t.shown = false;
@@ -385,7 +444,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 continue;
             }
             b"Tj" | b"TJ" if n == 1 => b't',
-            b"'" | b"\"" => {
+            b"'" | b"\"" if (op == b"'" && n == 1) || (op == b"\"" && n == 3) => {
                 text.as_mut().ok_or(UNSAFE)?.advance(0., -state.leading);
                 b't'
             }
@@ -397,6 +456,34 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             | b"EX" => continue,
             _ => return Err(UNSAFE.into()),
         };
+        // Le correzioni prima della prima stringa di TJ fanno già parte
+        // dell'origine restituita da PDFium. Un array puramente numerico
+        // muove solo il cursore e non corrisponde a un oggetto dipinto.
+        let mut leading_adjustment = 0.;
+        let mut first_string = start;
+        if restyling && op == b"TJ" {
+            if !args[0].starts_with(b"[") {
+                return Err(UNSAFE.into());
+            }
+            first_string += 1;
+            loop {
+                skip(data, &mut first_string);
+                if matches!(data.get(first_string), Some(b'(' | b'<' | b']')) {
+                    break;
+                }
+                let prev = first_string;
+                token(data, &mut first_string, 0)?;
+                leading_adjustment += number(&data[prev..first_string])?;
+            }
+            if data[first_string] == b']' {
+                continue;
+            }
+        } else if restyling && kind == b't' {
+            let string = args[n - 1];
+            if !matches!(string.first(), Some(b'(' | b'<')) || string.starts_with(b"<<") {
+                return Err(UNSAFE.into());
+            }
+        }
         let index = count;
         count += 1;
         if kinds.get(index) != Some(&kind) {
@@ -409,9 +496,27 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         if kind == b't' {
             let t = text.as_mut().ok_or(UNSAFE)?;
             t.clips |= state.render_mode >= 4;
-            if matches!(mode, Edit::Move(_) | Edit::Remove(_) | Edit::Text(..))
-                && moving_scope.is_none()
-            {
+            if let Edit::Text { next, .. } = mode {
+                if chosen && (state.render_mode >= 3 || t.clips) {
+                    return Err(UNSAFE.into());
+                }
+                if t.changed && t.shown {
+                    // Senza Td/Tm tra due frammenti, ancora il successivo
+                    // alla sua posizione originale, non alla nuova larghezza.
+                    // Un eventuale Td seguente ripartirà dalla vera origine.
+                    let (peer, size) = next.ok_or(UNSAFE)?;
+                    let local = product(inverse(product(state.ctm, t.line))?, peer);
+                    let x = local[4] + leading_adjustment * size * local[0] / 1000.;
+                    let y = local[5] - state.rise;
+                    if ![x, y].iter().all(|v| v.is_finite() && v.abs() < 1e10) {
+                        return Err(UNSAFE.into());
+                    }
+                    replace(start..start, format!(" {x:.12} {y:.12} Td ").as_bytes())?;
+                    t.reset_line = true;
+                }
+                t.changed = chosen;
+                t.shown = true;
+            } else if matches!(mode, Edit::Move(_) | Edit::Remove(_)) && moving_scope.is_none() {
                 if (chosen || t.changed) && (state.render_mode >= 3 || !matches!(op, b"Tj" | b"TJ"))
                 {
                     return Err(UNSAFE.into());
@@ -490,17 +595,44 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             Edit::Fill(_) => {}
             Edit::Remove(_) if kind == b'p' => replace(at..i, b" n ")?,
             Edit::Remove(_) if matches!(kind, b'd' | b't') => replace(start..i, b" ")?,
-            Edit::Text(matrix, color, encoded) if kind == b't' => {
+            Edit::Text {
+                matrix,
+                color,
+                encoded,
+                ..
+            } if kind == b't' => {
                 let t = text.as_ref().ok_or(UNSAFE)?;
                 let tm = values(product(inverse(state.ctm)?, matrix))?;
-                let mut changed = format!(" ET q BT {tm} Tm ");
+                // La matrice dei glifi include già scala orizzontale e apice.
+                // Azzerali solo per questa operazione, ripristinandoli con Q.
+                let mut changed = String::new();
+                if op == b"\"" {
+                    // L'operatore " modifica anche le spaziature delle
+                    // righe successive: conservarle al di fuori del q/Q.
+                    changed = format!(" {:.12} Tw {:.12} Tc ", number(args[0])?, number(args[1])?);
+                }
+                changed.push_str(&format!(" ET q BT 100 Tz 0 Ts {tm} Tm "));
                 if let Some(rgb) = color {
                     changed.push_str(&rgb.map(|c| format!("{:.8}", f64::from(c) / 255.)).join(" "));
                     changed.push_str(" rg ");
                 }
                 let mut bytes = changed.into_bytes();
-                bytes.extend_from_slice(encoded.unwrap_or(&data[start..i]));
-                bytes.extend_from_slice(format!(" ET Q BT {} Tm ", values(t.line)?).as_bytes());
+                if let Some(new_text) = encoded {
+                    bytes.extend_from_slice(new_text);
+                } else if op == b"TJ" && first_string > start {
+                    bytes.push(b'[');
+                    bytes.extend_from_slice(&data[first_string..i]);
+                } else if op == b"Tj" {
+                    bytes.extend_from_slice(&data[start..i]);
+                } else if matches!(op, b"'" | b"\"") {
+                    // Il T* implicito è già nella posizione da ripristinare.
+                    bytes.extend_from_slice(args[n - 1]);
+                    bytes.extend_from_slice(b" Tj");
+                } else {
+                    return Err(UNSAFE.into());
+                }
+                bytes.extend_from_slice(b" ET Q BT ");
+                bytes.extend_from_slice(&t.restore_position());
                 replace(start..i, &bytes)?;
             }
             Edit::Move(_) if kind == b't' => {}
@@ -678,6 +810,20 @@ mod tests {
         let inline = b"BT 1 0 0 1 20 40 Tm (A) Tj (B) Tj ET";
         assert!(translate(inline, b"tt", &[1], [1., 2.]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn malformed_text_does_not_consume_a_neighbour() {
+        for stream in [
+            &b"BT [25 (A) TJ ET"[..],
+            b"BT 12 TJ ET",
+            b"BT /Invalid Tj ET",
+            b"BT (A) \" ET",
+            b"BT 1 2 << /Fake (A) >> \" ET",
+            b"BT [100 -75] TJ ET",
+        ] {
+            assert!(restyle(stream, b"t", 0, ID.map(|v| v as f32), None, None, None).is_err());
+        }
     }
 
     #[test]

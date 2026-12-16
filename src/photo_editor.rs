@@ -85,7 +85,173 @@ struct Completion {
 }
 enum Gesture {
     Crop([f32; 2], [f32; 2]),
-    Stroke(Vec<[f32; 2]>),
+    Stroke(Vec<[f32; 2]>, Option<Box<BrushPreview>>),
+}
+
+// Relative to the fitted preview. Navigation never changes the source bitmap
+// or the dimensions/position of the selected object in the PDF.
+struct PhotoView {
+    zoom: f32,
+    pan: Vec2,
+    dragging: Option<Pos2>,
+}
+
+impl Default for PhotoView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            dragging: None,
+        }
+    }
+}
+
+impl PhotoView {
+    const MAX: f32 = 16.;
+
+    fn zoom_at(&mut self, ratio: f32, anchor: Vec2) {
+        if ratio.is_finite() && ratio > 0. {
+            let zoom = (self.zoom * ratio).clamp(1., Self::MAX);
+            self.pan = anchor + (self.pan - anchor) * (zoom / self.zoom);
+            self.zoom = zoom;
+        }
+    }
+
+    fn image_rect(&mut self, viewport: Rect, fitted: Vec2) -> Rect {
+        let size = fitted * self.zoom;
+        let limit = (size - viewport.size()).max(Vec2::ZERO) / 2.;
+        self.pan = self.pan.clamp(-limit, limit);
+        Rect::from_center_size(viewport.center() + self.pan, size)
+    }
+
+    // Capture the entire drag, even when Space is released before the button.
+    // Returning true keeps the same events out of crop, brush and corner tools.
+    fn navigate(&mut self, ctx: &Context, viewport: Rect) -> bool {
+        let mut captured = self.dragging.is_some();
+        let space = ctx.input(|i| i.key_down(Key::Space));
+        if space || captured {
+            ctx.input(|i| {
+                for event in &i.raw.events {
+                    match *event {
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            ..
+                        } if space && viewport.contains(pos) => {
+                            self.dragging = Some(pos);
+                            captured = true;
+                        }
+                        Event::PointerMoved(pos)
+                        | Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => {
+                            if let Some(last) = self.dragging {
+                                self.pan += pos - last;
+                                self.dragging =
+                                    matches!(event, Event::PointerMoved(_)).then_some(pos);
+                            }
+                        }
+                        Event::PointerGone | Event::WindowFocused(false) => self.dragging = None,
+                        _ => {}
+                    }
+                }
+            });
+        }
+        let pointer = ctx.pointer_hover_pos().filter(|p| viewport.contains(*p));
+        if captured || (space && pointer.is_some()) {
+            ctx.set_cursor_icon(if self.dragging.is_some() {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            });
+            return true;
+        }
+        if let Some(at) = pointer {
+            let (ratio, delta) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            if (ratio - 1.).abs() > 0.00001 {
+                self.zoom_at(ratio, at - viewport.center());
+            } else if self.zoom > 1. && delta != Vec2::ZERO {
+                self.pan += delta;
+            } else {
+                return false;
+            }
+            ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+}
+
+// One alpha plane for the entire drag. Only new segments are rasterised,
+// using the same falloff and max coverage as the full-resolution edit.
+struct BrushPreview {
+    mask: ::image::GrayImage,
+    texture: TextureHandle,
+    count: usize,
+    radius: f32,
+    origin: Vec2,
+}
+
+impl BrushPreview {
+    fn new(ctx: &Context, size: [usize; 2], radius: f32, origin: Vec2) -> Self {
+        Self {
+            mask: ::image::GrayImage::new(size[0] as u32, size[1] as u32),
+            texture: ctx.load_texture(
+                "Tratto foto",
+                ColorImage::filled(size, Color32::TRANSPARENT),
+                TextureOptions::LINEAR,
+            ),
+            count: 0,
+            radius,
+            origin,
+        }
+    }
+
+    fn extend(&mut self, points: &[[f32; 2]], scale: f32) -> Result<()> {
+        let mut dirty = Rect::NOTHING;
+        let at = |i: usize| pos2(points[i][0] * scale, points[i][1] * scale) - self.origin;
+        for i in self.count..points.len() {
+            let a = at(i.saturating_sub(1));
+            let b = at(i);
+            studio_pdf::photo::paint_brush_segment(
+                &mut self.mask,
+                [a.x, a.y],
+                [b.x, b.y],
+                self.radius,
+                1.,
+            )?;
+            dirty = dirty.union(Rect::from_two_pos(a, b).expand(self.radius + 1.));
+        }
+        self.count = points.len();
+        let (w, h) = self.mask.dimensions();
+        dirty = dirty.intersect(Rect::from_min_max(Pos2::ZERO, pos2(w as f32, h as f32)));
+        if dirty.is_positive() {
+            let [x, y] = [dirty.left(), dirty.top()].map(|n| n.floor() as usize);
+            let [right, bottom] = [dirty.right(), dirty.bottom()].map(|n| n.ceil() as usize);
+            let size = [right - x, bottom - y];
+            let mut pixels = Vec::with_capacity(size[0] * size[1]);
+            for row in y..bottom {
+                let offset = row * w as usize;
+                pixels.extend(
+                    self.mask.as_raw()[offset + x..offset + right]
+                        .iter()
+                        .copied()
+                        .map(Color32::from_white_alpha),
+                );
+            }
+            self.texture.set_partial(
+                [x, y],
+                ColorImage::new(size, pixels),
+                TextureOptions::LINEAR,
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +385,8 @@ pub(super) struct PhotoEditor {
     generation: u64,
     texture: Option<TextureHandle>,
     original: Option<TextureHandle>,
+    detail: photo_detail::Detail,
+    view: PhotoView,
     comparing: bool,
     panel: Panel,
     preview: Preview,
@@ -345,6 +513,8 @@ impl PhotoEditor {
             generation: 0,
             texture: None,
             original: None,
+            detail: photo_detail::Detail::default(),
+            view: PhotoView::default(),
             comparing: false,
             panel: Panel::Retouch,
             preview: Preview::default(),
@@ -476,6 +646,7 @@ impl PhotoEditor {
             if self.pixels != editor.pixels() {
                 self.clone_source = None;
                 self.offset = None;
+                self.view = PhotoView::default();
             }
             self.pixels = editor.pixels();
         }
@@ -508,6 +679,17 @@ impl PhotoEditor {
         ]
     }
 
+    // Keep the true off-image path during a drag. Clamping to the nearest
+    // edge would erase a strip while the pointer is over the side panel.
+    fn drag_pixel(&self, rect: Rect, pos: Pos2) -> [f32; 2] {
+        if matches!(self.gesture, Some(Gesture::Stroke(..))) {
+            let p = (pos - rect.min) / rect.size();
+            [p.x * self.pixels[0] as f32, p.y * self.pixels[1] as f32]
+        } else {
+            self.pixel(rect, pos)
+        }
+    }
+
     fn crop_pixels(&self) -> Option<[u32; 4]> {
         let [x1, y1, x2, y2] = self.crop?;
         let left = x1.min(x2).floor().clamp(0., self.pixels[0] as f32) as u32;
@@ -517,7 +699,7 @@ impl PhotoEditor {
         (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
     }
 
-    fn input(&mut self, ctx: &Context, rect: Rect) {
+    fn input(&mut self, ctx: &Context, rect: Rect, viewport: Rect) {
         if self.busy() || self.working.is_none() {
             return;
         }
@@ -528,7 +710,7 @@ impl PhotoEditor {
                     button: PointerButton::Primary,
                     pressed: true,
                     modifiers,
-                } if rect.contains(pos) => {
+                } if rect.contains(pos) && viewport.contains(pos) => {
                     let point = self.pixel(rect, pos);
                     if self.tool == Tool::ColorErase {
                         let point = [
@@ -569,15 +751,15 @@ impl PhotoEditor {
                                     .clone_source
                                     .map(|s| [s[0] - point[0], s[1] - point[1]]);
                             }
-                            self.gesture = Some(Gesture::Stroke(vec![point]));
+                            self.gesture = Some(Gesture::Stroke(vec![point], None));
                         }
                     }
                 }
-                Event::PointerMoved(pos) => {
-                    let point = self.pixel(rect, pos);
+                Event::PointerMoved(pos) if self.view.zoom == 1. || viewport.contains(pos) => {
+                    let point = self.drag_pixel(rect, pos);
                     match &mut self.gesture {
                         Some(Gesture::Crop(_, end)) => *end = point,
-                        Some(Gesture::Stroke(points))
+                        Some(Gesture::Stroke(points, _))
                             if points.last().is_none_or(|last| {
                                 (last[0] - point[0]).hypot(last[1] - point[1]) >= 0.5
                             }) =>
@@ -587,18 +769,26 @@ impl PhotoEditor {
                         _ => {}
                     }
                 }
-                Event::PointerButton {
+                Event::PointerMoved(pos)
+                | Event::PointerButton {
                     pos,
                     button: PointerButton::Primary,
                     pressed: false,
                     ..
                 } => {
-                    let point = self.pixel(rect, pos);
+                    // Finish on exit while magnified. A drag over the sidebar
+                    // must not paint an unseen part of the photograph.
+                    let pos = if self.view.zoom > 1. {
+                        viewport.clamp(pos)
+                    } else {
+                        pos
+                    };
+                    let point = self.drag_pixel(rect, pos);
                     match self.gesture.take() {
                         Some(Gesture::Crop(start, _)) => {
                             self.crop = Some([start[0], start[1], point[0], point[1]])
                         }
-                        Some(Gesture::Stroke(mut points)) => {
+                        Some(Gesture::Stroke(mut points, _)) => {
                             points.push(point);
                             self.queue(
                                 ctx,
@@ -658,7 +848,7 @@ impl PhotoEditor {
                     pressed: true,
                     pos,
                     ..
-                } => {
+                } if ui.clip_rect().contains(pos) => {
                     self.corner_drag = self
                         .corners
                         .iter()
@@ -676,7 +866,7 @@ impl PhotoEditor {
                     ..
                 } => {
                     if let Some(i) = self.corner_drag {
-                        let p = (pos - rect.min) / rect.size();
+                        let p = (ui.clip_rect().clamp(pos) - rect.min) / rect.size();
                         self.corners[i] = [p.x.clamp(0., 1.), p.y.clamp(0., 1.)];
                         self.error = None;
                     }
@@ -691,9 +881,11 @@ impl PhotoEditor {
         if self.corner_drag.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else if ui.input(|i| i.pointer.hover_pos()).is_some_and(|position| {
-            self.corners
-                .iter()
-                .any(|&p| screen(p).distance(position) <= 14.)
+            ui.clip_rect().contains(position)
+                && self
+                    .corners
+                    .iter()
+                    .any(|&p| screen(p).distance(position) <= 14.)
         }) {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
@@ -930,7 +1122,7 @@ impl PhotoEditor {
             (
                 Tool::Heal,
                 "Rimuovi oggetto",
-                "Dipingi su un piccolo difetto per ricostruire il colore dai pixel circostanti.",
+                "Ricostruisce lo sfondo attorno al tratto, anche se trasparente.",
             ),
             (
                 Tool::ColorErase,
@@ -996,7 +1188,7 @@ impl PhotoEditor {
                     RichText::new("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic.")
                 });
             } else if self.tool == Tool::Heal {
-                ui.label("Copri il difetto con un tratto un po’ più ampio. Funziona meglio su sfondi uniformi.");
+                ui.label("Copri tutto l’oggetto e un po’ di sfondo. Se lo sfondo è trasparente, resterà trasparente.");
             }
             ui.label("Dimensione pennello (pixel)");
             let mut diameter = self.radius * 2.;
@@ -1179,6 +1371,71 @@ impl PhotoEditor {
             .circle_stroke(center, 4., Stroke::new(1_f32, BLUE));
     }
 
+    pub(super) fn zoom_preview(&mut self, ratio: f32) {
+        self.view.zoom_at(ratio, Vec2::ZERO);
+    }
+
+    // Isolated UI capture on the synthetic photo. Large gaps and a second
+    // pass over the same segment make any discontinuity easy to spot.
+    pub(super) fn capture_zoomed_stroke(&mut self) {
+        self.zoom_preview(2.);
+        self.tool = Tool::Heal;
+        let [w, h] = self.pixels.map(|v| v as f32);
+        self.radius = 0.022 * w.min(h);
+        self.gesture = Some(Gesture::Stroke(
+            [
+                (0.32, 0.35),
+                (0.32, 0.64),
+                (0.47, 0.36),
+                (0.47, 0.36),
+                (0.53, 0.64),
+                (0.67, 0.38),
+                (0.53, 0.64),
+            ]
+            .map(|(x, y)| [w * x, h * y])
+            .to_vec(),
+            None,
+        ));
+    }
+
+    fn zoom_controls(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let zoom = self.view.zoom;
+            let step = 1.25;
+            let minus = ui.add_enabled(zoom > 1., Button::new("−").min_size(Vec2::splat(24.)));
+            let label = ui.add_sized([48., 22.], Label::new(format!("{:.0}%", zoom * 100.)));
+            let plus = ui.add_enabled(
+                zoom < PhotoView::MAX,
+                Button::new("+").min_size(Vec2::splat(24.)),
+            );
+            let fit = ui.add_enabled(zoom > 1., Button::new("Adatta"));
+            #[cfg(test)]
+            for (name, r) in [
+                ("Riduci foto", &minus),
+                ("Ingrandisci foto", &plus),
+                ("Adatta foto", &fit),
+            ] {
+                interaction::record(ui, name, r.rect);
+            }
+            if minus.on_hover_text("Riduci anteprima").clicked() {
+                self.zoom_preview(1. / step);
+            }
+            label.on_hover_text(
+                "Zoom rispetto alla foto intera. Pizzica o usa ⌘/Ctrl e la rotellina.",
+            );
+            if plus.on_hover_text("Ingrandisci anteprima").clicked() {
+                self.zoom_preview(step);
+            }
+            if fit.on_hover_text("Mostra la foto intera").clicked() {
+                self.view = PhotoView::default();
+            }
+            if zoom != self.view.zoom {
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
         let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter()
@@ -1193,21 +1450,39 @@ impl PhotoEditor {
             self.pixels
         };
         let pixels = vec2(displayed[0] as f32, displayed[1] as f32).max(Vec2::splat(1.));
-        let scale = (available.width() / pixels.x).min(available.height() / pixels.y);
-        let rect = Rect::from_center_size(available.center(), pixels * scale);
-        let response = ui.interact(rect, Id::new("foto-canvas"), Sense::click_and_drag());
+        let fit = (available.width() / pixels.x).min(available.height() / pixels.y);
+        let navigating = !self.comparing && self.view.navigate(ui.ctx(), available);
+        if navigating {
+            self.gesture = None;
+            self.corner_drag = None;
+        }
+        let rect = if self.comparing && displayed != self.pixels {
+            Rect::from_center_size(available.center(), pixels * fit)
+        } else {
+            self.view.image_rect(available, pixels * fit)
+        };
+        let scale = fit * self.view.zoom;
+        let visible = rect.intersect(available);
+        let mut clipped = ui.new_child(UiBuilder::new().max_rect(outer));
+        let ui = &mut clipped;
+        ui.shrink_clip_rect(if self.view.zoom > 1. {
+            available
+        } else {
+            outer
+        });
+        let response = ui.interact(visible, Id::new("foto-canvas"), Sense::click_and_drag());
         #[cfg(test)]
-        interaction::record(ui, "Anteprima foto", rect);
+        interaction::record(ui, "Anteprima foto", visible);
         let tile = 14.;
-        let columns = (rect.width() / tile).ceil() as i32;
-        let rows = (rect.height() / tile).ceil() as i32;
+        let columns = (visible.width() / tile).ceil() as i32;
+        let rows = (visible.height() / tile).ceil() as i32;
         for y in 0..rows {
             for x in 0..columns {
                 let cell = Rect::from_min_size(
-                    rect.min + vec2(x as f32, y as f32) * tile,
+                    visible.min + vec2(x as f32, y as f32) * tile,
                     vec2(tile, tile),
                 )
-                .intersect(rect);
+                .intersect(visible);
                 ui.painter().rect_filled(
                     cell,
                     0.,
@@ -1239,7 +1514,18 @@ impl PhotoEditor {
         } else {
             self.texture.as_ref()
         };
-        if let Some(texture) = texture {
+        let detailed = self.view.zoom > 1.
+            && (self.comparing || requested.is_none())
+            && self.working.as_ref().is_some_and(|editor| {
+                let source = if self.comparing {
+                    editor.original_image()
+                } else {
+                    editor.image()
+                };
+                self.detail
+                    .paint(ui, (self.generation, self.comparing), source, rect, visible)
+            });
+        if let Some(texture) = texture.filter(|_| !detailed) {
             ui.painter().image(
                 texture.id(),
                 rect,
@@ -1251,7 +1537,9 @@ impl PhotoEditor {
             return;
         }
         if !self.busy() && self.panel != Panel::Retouch {
-            if points {
+            if points && navigating {
+                self.paint_corners(ui, rect);
+            } else if points {
                 self.corners_overlay(ui, rect);
             } else if self.panel == Panel::Level && !self.perspective {
                 for step in 1..4 {
@@ -1273,7 +1561,9 @@ impl PhotoEditor {
             }
             return;
         }
-        self.input(ui.ctx(), rect);
+        if !navigating {
+            self.input(ui.ctx(), rect, available);
+        }
         let to_screen = |point: [f32; 2]| rect.min + vec2(point[0], point[1]) * scale;
         let crop = match self.gesture.as_ref() {
             Some(Gesture::Crop(start, end)) => Some([start[0], start[1], end[0], end[1]]),
@@ -1305,9 +1595,10 @@ impl PhotoEditor {
                 StrokeKind::Inside,
             );
         }
+        let brush_painter = ui.painter().with_clip_rect(visible);
         if let Some(source) = self.clone_source.filter(|_| self.tool == Tool::Clone) {
             let origin = match (&self.gesture, self.offset, response.hover_pos()) {
-                (Some(Gesture::Stroke(points)), _, _) if !points.is_empty() => {
+                (Some(Gesture::Stroke(points, _)), _, _) if !points.is_empty() => {
                     let first = points[0];
                     let last = points[points.len() - 1];
                     let offset = self
@@ -1323,31 +1614,52 @@ impl PhotoEditor {
             };
             let anchor = to_screen(origin);
             if rect.contains(anchor) {
-                ui.painter()
-                    .circle_stroke(anchor, 7., Stroke::new(2.0_f32, BLUE));
-                ui.painter().line_segment(
+                brush_painter.circle_stroke(anchor, 7., Stroke::new(2.0_f32, BLUE));
+                brush_painter.line_segment(
                     [anchor - vec2(4., 0.), anchor + vec2(4., 0.)],
                     Stroke::new(1.0_f32, BLUE),
                 );
-                ui.painter().line_segment(
+                brush_painter.line_segment(
                     [anchor - vec2(0., 4.), anchor + vec2(0., 4.)],
                     Stroke::new(1.0_f32, BLUE),
                 );
             }
         }
-        if let Some(Gesture::Stroke(points)) = &self.gesture {
-            for point in points {
-                ui.painter().circle_filled(
-                    to_screen(*point),
-                    (self.radius * scale).max(1.),
-                    Color32::from_rgba_unmultiplied(35, 122, 224, 55),
+        if let Some(Gesture::Stroke(points, preview)) = &mut self.gesture {
+            // Bound the temporary texture by screen resolution, even on an
+            // 80 MP original. Drop it with the gesture on release or cancel.
+            let density = ui
+                .ctx()
+                .pixels_per_point()
+                .min(2048. / visible.size().max_elem());
+            let size =
+                [visible.width(), visible.height()].map(|x| ((x * density).ceil() as usize).max(1));
+            let origin = (visible.min - rect.min) * density;
+            let factor = scale * density;
+            let radius = (self.radius * factor).max(0.75);
+            if preview.as_ref().is_none_or(|v| {
+                v.texture.size() != size || v.radius != radius || v.origin != origin
+            }) {
+                *preview = Some(Box::new(BrushPreview::new(ui.ctx(), size, radius, origin)));
+            }
+            let overlay = preview.as_mut().unwrap();
+            if let Err(error) = overlay.extend(points, factor) {
+                self.error = Some(error.to_string());
+                self.gesture = None;
+            } else {
+                let alpha = (self.opacity * 85.).round() as u8;
+                brush_painter.image(
+                    overlay.texture.id(),
+                    visible,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::from_rgba_unmultiplied(35, 122, 224, alpha),
                 );
             }
         }
-        if response.hovered() && self.tool != Tool::Crop {
+        if !navigating && response.hovered() && self.tool != Tool::Crop {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             if let Some(position) = response.hover_pos() {
-                ui.painter().circle_stroke(
+                brush_painter.circle_stroke(
                     position,
                     if self.tool == Tool::ColorErase {
                         5.
@@ -1585,6 +1897,7 @@ impl Studio {
                 ui.horizontal(|ui| {
                     ui.heading("Editor foto");
                     ui.label(format!("{} × {} pixel", state.pixels[0], state.pixels[1]));
+                    state.zoom_controls(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if button(ui, "Chiudi editor foto", true) { outcome = Outcome::Cancel; }
                         let r=ui.add_enabled(state.original.is_some() && !state.busy(),Button::new("Prima / dopo"));
@@ -1599,6 +1912,8 @@ impl Studio {
                     ui.label(RichText::new("Foto originale. Rilascia per tornare alla modifica.").color(appearance::ui_color(ui.ctx(),BLUE)));
                 } else if state.filter().is_some() {
                     ui.label("Anteprima. Conferma per continuare il ritocco o scegli Applica foto per aggiornare il PDF.");
+                } else if state.view.zoom > 1. {
+                    ui.label("Per spostarti nella foto, scorri con due dita o trascina tenendo premuta la barra spaziatrice.");
                 } else {
                     ui.label("Le modifiche restano in questa copia fino ad Applica foto.");
                 }
@@ -1777,6 +2092,216 @@ mod tests {
             ]);
             self.frame(vec![]);
         }
+    }
+
+    #[test]
+    fn preview_zoom_is_bounded_and_stays_over_the_viewport() {
+        let frame = Rect::from_min_size(pos2(40., 20.), vec2(600., 500.));
+        let mut view = PhotoView::default();
+        let fitted = vec2(600., 300.);
+        let initial = view.image_rect(frame, fitted);
+        let anchor = frame.center() + vec2(90., 12.);
+        let normalized = (anchor - initial.min) / initial.size();
+        view.zoom_at(2., anchor - frame.center());
+        let zoomed = view.image_rect(frame, fitted);
+        assert!(anchor.distance(zoomed.min + normalized * zoomed.size()) < 0.001);
+        view.zoom_at(100., Vec2::ZERO);
+        view.pan = vec2(100_000., -100_000.);
+        assert!(view.image_rect(frame, fitted).contains_rect(frame));
+        assert_eq!(view.zoom, PhotoView::MAX);
+        view.zoom_at(f32::NAN, Vec2::ZERO);
+        assert_eq!(view.zoom, PhotoView::MAX);
+        view.zoom_at(0.001, Vec2::ZERO);
+        assert_eq!(view.image_rect(frame, fitted), initial);
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_pinch_pan_and_brush_stay_local_and_target_source_pixels() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        pilot.ctx.options_mut(|options| {
+            options.zoom_with_keyboard = false;
+            options.input_options.zoom_modifier = Modifiers::COMMAND | Modifiers::CTRL;
+        });
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        let pdf = pilot.studio.current().history.current().clone();
+        let pdf_zoom = pilot.studio.document_zoom();
+        let area = pilot.canvas();
+        let at = area.min + area.size() * vec2(0.6, 0.5);
+        let photo = pilot.studio.ui.photo_editor.as_mut().unwrap();
+        photo.tool = Tool::Erase;
+        photo.radius = 2.;
+        pilot.frame(vec![Event::PointerMoved(at), Event::Zoom(2.)]);
+        let wheel = |modifiers, delta| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            modifiers,
+            delta,
+        };
+        for modifier in [Modifiers::MAC_CMD, Modifiers::CTRL] {
+            let before = pilot.studio.ui.photo_editor.as_ref().unwrap().view.zoom;
+            pilot.frame(vec![wheel(modifier, vec2(0., 4.))]);
+            assert!(pilot.studio.ui.photo_editor.as_ref().unwrap().view.zoom > before);
+        }
+        let shift = vec2(2., -4.);
+        pilot.frame(vec![wheel(Modifiers::NONE, shift)]);
+        let space = |pressed| Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        pilot.frame(vec![space(true)]);
+        let pan = vec2(68., -10.);
+        pilot.drag(at, at + pan);
+        pilot.frame(vec![space(false)]);
+        let photo = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(!photo.working.as_ref().unwrap().changed() && !photo.busy());
+        let target = at + pan + shift;
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        pilot.frame(vec![Event::PointerMoved(target), press(target, true)]);
+        let photo = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        let Some(Gesture::Stroke(path, Some(mask))) = &photo.gesture else {
+            panic!("Anteprima assente")
+        };
+        assert!((path[0][0] - 96.).abs() < 0.01 && (path[0][1] - 40.).abs() < 0.01);
+        let in_mask = target - pilot.canvas().min;
+        assert_eq!(
+            mask.mask.get_pixel(in_mask.x as u32, in_mask.y as u32)[0],
+            255
+        );
+        pilot.frame(vec![press(target, false)]);
+        pilot.ready();
+        let image = pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .image();
+        assert_eq!(image.get_pixel(96, 40)[3], 0);
+        assert_eq!(image.get_pixel(80, 40)[3], 255);
+        pilot.click("Riduci foto");
+        pilot.click("Adatta foto");
+        assert_eq!(area, pilot.canvas());
+        pilot.click("Ingrandisci foto");
+        assert_eq!(
+            pilot.studio.ui.photo_editor.as_ref().unwrap().view.zoom,
+            1.25
+        );
+        assert_eq!(pilot.studio.document_zoom(), pdf_zoom);
+        assert!(Arc::ptr_eq(&pdf, pilot.studio.current().history.current()));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn magnified_tools_ignore_sidebar_and_stop_on_leaving_the_viewport() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        let photo = pilot.studio.ui.photo_editor.as_mut().unwrap();
+        photo.zoom_preview(4.);
+        photo.radius = 1.;
+        photo.tool = Tool::Erase;
+        pilot.frame(vec![]);
+        let area = pilot.canvas();
+        let beyond = area.right_center() + vec2(120., 0.);
+        pilot.drag(area.right_center() - vec2(8., 0.), beyond);
+        pilot.ready();
+        let photo = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        let image = photo.working.as_ref().unwrap().image();
+        assert!(image.get_pixel(99, 40)[3] < 255);
+        assert_eq!(image.get_pixel(104, 40)[3], 255);
+        pilot.click("Ritaglia");
+        let photo = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(photo.tool == Tool::Crop && !photo.busy());
+        pilot.drag(area.center(), area.center() + vec2(100., 100.));
+        let photo = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        let region = photo.crop_pixels().unwrap();
+        assert_eq!(&region[0..2], &[80, 40]);
+        assert_eq!(&region[2..], &[5, 5]);
+        pilot.click("Adatta foto");
+        assert_eq!(
+            pilot.studio.ui.photo_editor.as_ref().unwrap().crop_pixels(),
+            Some(region)
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn brush_preview_matches_one_stroke_without_erasing_the_edge_outside_the_photo() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        let area = pilot.canvas();
+        let at = |x: f32, y: f32| area.min + vec2(x / 160., y / 80.) * area.size();
+        let state = pilot.studio.ui.photo_editor.as_mut().unwrap();
+        state.tool = Tool::Erase;
+        state.radius = 5.;
+        state.opacity = 0.5;
+        let original = state.working.as_ref().unwrap().image().clone();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let start = at(10., 1.);
+        pilot.frame(vec![
+            Event::PointerMoved(start),
+            button(start, true),
+            Event::PointerMoved(at(120., 1.)),
+        ]);
+        let outside = at(170., 64.);
+        pilot.frame(vec![
+            Event::PointerMoved(start),
+            Event::PointerMoved(at(170., 1.)),
+            Event::PointerMoved(outside),
+        ]);
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        let Some(Gesture::Stroke(_, Some(preview))) = &state.gesture else {
+            panic!("Anteprima mancante")
+        };
+        let (w, h) = preview.mask.dimensions();
+        assert!((w / 10..w - 2).all(|x| preview.mask.get_pixel(x, h / 80)[0] == 255));
+        assert_eq!(preview.mask.get_pixel(w - 1, h / 2)[0], 0);
+        assert_eq!(state.working.as_ref().unwrap().image(), &original);
+        let end = at(120., 64.);
+        pilot.frame(vec![Event::PointerMoved(end), button(end, false)]);
+        pilot.ready();
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.gesture.is_none());
+        let edited = state.working.as_ref().unwrap().image();
+        assert!((10..159).all(|x| (126..=129).contains(&edited.get_pixel(x, 1)[3])));
+        assert_eq!(edited.get_pixel(159, 40), original.get_pixel(159, 40));
+        assert!((126..=129).contains(&edited.get_pixel(125, 64)[3]));
+        pilot.key(Key::Z, Modifiers::COMMAND);
+        pilot.ready();
+        assert_eq!(
+            pilot
+                .studio
+                .ui
+                .photo_editor
+                .as_ref()
+                .unwrap()
+                .working
+                .as_ref()
+                .unwrap()
+                .image(),
+            &original
+        );
+        Ok(())
     }
 
     #[test]
@@ -2204,6 +2729,9 @@ mod tests {
             "Strumenti",
             "Prima / dopo",
             "Ripristina originale",
+            "Ingrandisci foto",
+            "Riduci foto",
+            "Adatta foto",
             "Applica foto",
             "Annulla foto",
             "Anteprima foto",
