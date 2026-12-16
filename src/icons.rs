@@ -241,7 +241,7 @@ pub fn icon(p: &Painter, name: &str, c: Pos2, s: f32, col: Color32) {
             circle(14, 7, 2.);
             line(14, 9, 14, 18);
         }
-        "help" | "radio" | "user" | "settings" => {
+        "help" | "radio" | "user" | "info" => {
             circle(10, 10, 9.);
             match name {
                 "radio" => {
@@ -251,12 +251,10 @@ pub fn icon(p: &Painter, name: &str, c: Pos2, s: f32, col: Color32) {
                     circle(10, 7, 3.);
                     path(&[(4, 16), (7, 13), (13, 13), (16, 16)]);
                 }
-                "settings" => {
-                    circle(10, 10, 3.5);
-                    for k in 0..8 {
-                        let dir = Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
-                        p.line_segment([c + dir * 7. * u, c + dir * 11. * u], stroke);
-                    }
+                "info" => {
+                    dot(10, 5);
+                    path(&[(8, 9), (10, 9), (10, 15)]);
+                    line(8, 15, 12, 15);
                 }
                 _ => letter("?", 14.),
             }

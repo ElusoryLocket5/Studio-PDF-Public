@@ -49,14 +49,22 @@ pub(super) fn outline(p: &Painter, r: Rect, k: u8, fill: Color32) {
     );
 }
 
-/// Paint-only islands inside the original hit rectangles. In particular the
-/// last quick commands have a 32 pt step and 40 pt hits: their lenses need a
-/// 5 pt horizontal inset to remain visually separate without moving either hit.
+// A circle is inscribed at the centre of each unchanged hit box. In
+// particular, the last two quick actions have a step of only 32 points.
 fn quick_lens(r: Rect) -> Rect {
-    r.shrink2(vec2(if r.top() < 48. { 5. } else { 2. }, 3.))
+    let diameter =
+        (r.width().min(r.height()) - 4.).clamp(1., if r.height() == 39. { 32. } else { 28. });
+    Rect::from_center_size(r.center(), Vec2::splat(diameter))
 }
 
-/// Keep every icon and caption at its catalogue coordinates. A boundary halfway
+const DOCUMENT_BAR_BOTTOM: f32 = 178.;
+const LEFT_RAIL_TOP: f32 = DOCUMENT_BAR_BOTTOM + 4.;
+const RIGHT_RAIL_TOP: f32 = 139.;
+const RIBBON_ICON_Y: f32 = 103.;
+const RIBBON_CAPTION_Y: f32 = 123.;
+const RIBBON_ICON_SIZE: f32 = 16.;
+
+/// Keep each command centred on its catalogue position. A boundary halfway
 /// between icon centres can cut through a long caption, so partition the empty
 /// space between the actual contents instead. Both themes share the hit areas.
 fn ribbon_content(p: &Painter, entry: &catalog::Entry, dx: f32) -> Rect {
@@ -65,11 +73,12 @@ fn ribbon_content(p: &Painter, entry: &catalog::Entry, dx: f32) -> Rect {
     let size = p
         .layout_no_wrap(entry.label.to_owned(), FontId::proportional(12.4), INK)
         .size();
-    let mut content = Rect::from_center_size(pos2(text_x, 123.), size)
-        .union(Rect::from_center_size(pos2(x, 103.), vec2(20., 20.)));
+    let mut content = Rect::from_center_size(pos2(text_x, RIBBON_CAPTION_Y), size).union(
+        Rect::from_center_size(pos2(x, RIBBON_ICON_Y), vec2(20., 20.)),
+    );
     if entry.arrow {
         content = content.union(Rect::from_center_size(
-            pos2(text_x + size.x / 2. + 8., 123.),
+            pos2(text_x + size.x / 2. + 8., RIBBON_CAPTION_Y),
             vec2(12., 12.),
         ));
     }
@@ -94,12 +103,26 @@ fn ribbon_rects(p: &Painter, entries: &[catalog::Entry], dx: f32, end: f32) -> V
             };
             let hit = box_at(left + 1., 90., right - left - 2., 44.);
             let lens = Rect::from_min_max(
-                pos2((content.left() - 6.).max(left + 3.), 91.),
-                pos2((content.right() + 6.).min(right - 3.), 134.),
+                pos2((content.left() - 9.).max(left + 3.), 90.),
+                pos2((content.right() + 9.).min(right - 3.), 135.),
             );
             (hit, lens)
         })
         .collect()
+}
+
+// Inscribe a generous, continuous corner around the two lines. Reserve
+// the lower corners for long labels rather than clipping their first glyph.
+fn ribbon_radius(r: Rect) -> f32 {
+    16_f32.min(r.width() * 0.5)
+}
+
+fn header_pill(p: &Painter, r: Rect, classic_radius: u8) {
+    if appearance::current(p.ctx()) == appearance::ThemeMode::Glass {
+        glass_command(p, r, r.height() * 0.5, true, false, 0., false);
+    } else {
+        outline(p, r, classic_radius, WHITE);
+    }
 }
 
 fn glass_command(
@@ -121,17 +144,11 @@ fn glass_command(
         Color32::from_rgb(232, 230, 228)
     };
     let tinted = enabled && (selected || pressed);
-    appearance::glass_surface(
-        p,
-        r,
-        radius,
-        if tinted && lens::available(p.ctx()) {
-            colors.selected
-        } else {
-            base
-        },
-    );
-    if enabled && (selected || pressed || hover > 0.) && !lens::available(p.ctx()) {
+    let optical = lens::button(p, r, radius, if tinted { colors.selected } else { base });
+    if !optical {
+        appearance::glass_surface(p, r, radius, base);
+    }
+    if enabled && (selected || pressed || hover > 0.) && !optical {
         let overlay = if selected || pressed {
             colors.selected
         } else {
@@ -140,14 +157,14 @@ fn glass_command(
         p.rect_filled(r, CornerRadius::same(radius.round() as u8), overlay);
         appearance::glass_edge(p, r, radius);
     }
-    if enabled && lens::available(p.ctx()) && hover > 0. && !tinted {
+    if enabled && optical && hover > 0. && !tinted {
         p.rect_filled(
             r,
             CornerRadius::same(radius.round() as u8),
-            colors.hover.gamma_multiply(hover * 0.49),
+            colors.hover.gamma_multiply(hover * 0.31),
         );
     }
-    if !enabled {
+    if !enabled && !optical {
         p.rect_stroke(
             r,
             CornerRadius::same(radius.round() as u8),
@@ -161,7 +178,7 @@ fn glass_command(
             ),
             StrokeKind::Inside,
         );
-    } else if selected || pressed {
+    } else if (selected || pressed) && !optical {
         p.rect_stroke(
             r.shrink(0.8),
             CornerRadius::same(radius.round() as u8),
@@ -190,7 +207,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         if ok { Sense::click() } else { Sense::hover() },
     );
     let hover = appearance::hover(ui.ctx(), res.id, ok && res.hovered());
-    let side_button = r.top() >= 139.
+    let side_button = r.top() >= RIGHT_RAIL_TOP
         && r.width() == 39.
         && r.height() == 39.
         && matches!(
@@ -204,7 +221,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         glass_command(
             ui.painter(),
             lens,
-            13.,
+            lens.width() * 0.5,
             ok,
             false,
             hover,
@@ -242,7 +259,11 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
             } else {
                 r.shrink(1.)
             },
-            if individual { 12 } else { 5 },
+            if individual {
+                (lens.width() * 0.5 - 1.).round() as u8
+            } else {
+                5
+            },
             Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
             StrokeKind::Inside,
         );
@@ -266,7 +287,13 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         ui.painter(),
         name,
         r.center(),
-        if name == "down" { 15. } else { 20. },
+        if name == "down" {
+            15.
+        } else if individual {
+            (lens.width() * 0.61).min(18.)
+        } else {
+            20.
+        },
         col,
     );
     let clicked = res.clicked() && ok;
@@ -294,7 +321,7 @@ impl Studio {
         }
         let locked = self.edit.is_some() || self.ui.dialog.is_some();
         let has_doc = !self.ui.empty && !home;
-        let height = if home { 88. } else { 178. };
+        let height = if home { 88. } else { DOCUMENT_BAR_BOTTOM };
         let mac = cfg!(target_os = "macos");
         TopBottomPanel::top("barra")
             .exact_height(height)
@@ -486,7 +513,7 @@ impl Studio {
                         glass_command(
                             &p,
                             r.shrink2(vec2(1.5, 1.)),
-                            9.,
+                            11.5,
                             true,
                             active,
                             appearance::hover(ctx, hit.id, hit.hovered()),
@@ -495,7 +522,7 @@ impl Studio {
                         if hit.has_focus() {
                             p.rect_stroke(
                                 r.shrink2(vec2(2.5, 2.)),
-                                8,
+                                11,
                                 Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
                                 StrokeKind::Inside,
                             );
@@ -536,7 +563,7 @@ impl Studio {
                 if !home {
                     if tools > 44. {
                         let r = box_at(w - tools + 8., 57., 78., 22.);
-                        outline(&p, r, 11, WHITE);
+                        header_pill(&p, r, 11);
                         let caption = if self.modify { "Modifica" } else { "Leggi" };
                         p.circle_filled(
                             pos2(
@@ -576,7 +603,7 @@ impl Studio {
                     }
                     if w > 1330. {
                         let r = box_at(w - 309., 56., 187., 24.);
-                        outline(&p, r, 6, WHITE);
+                        header_pill(&p, r, 6);
                         let input = ui.put(
                             r.shrink2(vec2(6., 2.)),
                             TextEdit::singleline(&mut self.ui.query)
@@ -595,7 +622,7 @@ impl Studio {
                         for (n, (ico, txt, c)) in [
                             ("export", "Esporta pagina PNG", "png"),
                             ("help", "Guida", "help"),
-                            ("settings", "Proprietà", "properties"),
+                            ("info", "Proprietà del documento", "properties"),
                         ]
                         .iter()
                         .enumerate()
@@ -848,7 +875,7 @@ impl Studio {
                 glass_command(
                     &painter,
                     lens,
-                    9.,
+                    ribbon_radius(lens),
                     ok,
                     on,
                     hover,
@@ -868,7 +895,11 @@ impl Studio {
             if ok && hit.has_focus() {
                 painter.rect_stroke(
                     if is_glass { lens.shrink(1.) } else { r },
-                    if is_glass { 8 } else { 6 },
+                    if is_glass {
+                        (ribbon_radius(lens) - 1.).round() as u8
+                    } else {
+                        6
+                    },
                     Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
                     StrokeKind::Inside,
                 );
@@ -880,7 +911,25 @@ impl Studio {
             } else {
                 appearance::color(ui.ctx(), SLATE, colors.secondary_text)
             };
-            icon(&painter, e.icon, pos2(x, 103.), 20., col);
+            if is_glass {
+                // Vector strokes have a nonzero width, including at the nominal
+                // edge of the 20-point icon grid. Leave room for focus and rim.
+                let icon_box = Rect::from_center_size(pos2(x, RIBBON_ICON_Y), Vec2::splat(20.));
+                let shift = if e.icon == "attach" {
+                    vec2(-0.8, 0.4)
+                } else {
+                    Vec2::ZERO
+                };
+                icon(
+                    &painter.with_clip_rect(icon_box),
+                    e.icon,
+                    icon_box.center() + shift,
+                    RIBBON_ICON_SIZE,
+                    col,
+                );
+            } else {
+                icon(&painter, e.icon, pos2(x, 103.), 20., col);
+            }
             let text_width = painter
                 .layout_no_wrap(e.label.to_owned(), FontId::proportional(12.4), col)
                 .size()
@@ -888,7 +937,7 @@ impl Studio {
             let text_x = x - if e.arrow { 5. } else { 0. };
             label(
                 &painter,
-                pos2(text_x, 123.),
+                pos2(text_x, RIBBON_CAPTION_Y),
                 e.label,
                 12.4,
                 if ok && !on {
@@ -901,7 +950,7 @@ impl Studio {
                 icon(
                     &painter,
                     "down",
-                    pos2(text_x + text_width / 2. + 8., 123.),
+                    pos2(text_x + text_width / 2. + 8., RIBBON_CAPTION_Y),
                     12.,
                     col,
                 );
@@ -946,7 +995,7 @@ impl Studio {
             *act = Some(Action::Zoom((zoom - 0.125).max(0.125)));
         }
         let r = box_at(w - 116., 96., 72., 32.);
-        outline(&p, r, 3, WHITE);
+        header_pill(&p, r, 3);
         label(
             &p,
             r.center() - vec2(10., 0.),
@@ -1575,9 +1624,13 @@ impl Studio {
             .iter()
             .enumerate()
             {
-                let x = if i == 0 { 0. } else { w - 41. };
+                let (x, top) = if i == 0 {
+                    (0., LEFT_RAIL_TOP)
+                } else {
+                    (w - 41., RIGHT_RAIL_TOP)
+                };
                 Area::new(Id::new(("laterale", i)))
-                    .fixed_pos(pos2(x, 139.))
+                    .fixed_pos(pos2(x, top))
                     .movable(false)
                     .order(Order::Middle)
                     .show(ctx, |ui| {
@@ -2162,6 +2215,61 @@ mod separate_capsule_tests {
     }
 
     #[test]
+    fn circles_preserve_centres_and_leave_room_for_their_icons() {
+        for hit in [
+            box_at(9., 52., 32., 32.),
+            box_at(40., 4., 40., 40.),
+            box_at(1., LEFT_RAIL_TOP, 39., 39.),
+            box_at(1096., 51., 34., 33.),
+            box_at(0., 89., 24., 47.),
+            box_at(1287., 92., 36., 41.),
+        ] {
+            let lens = quick_lens(hit);
+            assert_eq!(lens.width(), lens.height());
+            assert_eq!(hit.center(), lens.center());
+            assert!(hit.shrink(2.).contains_rect(lens));
+        }
+    }
+
+    #[test]
+    fn two_line_buttons_leave_a_clear_rim_for_icons_and_labels() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                for entries in BARS {
+                    let p = ui.painter();
+                    let rects = ribbon_rects(p, entries, 0., entries.last().unwrap().center + 150.);
+                    for (entry, (_, r)) in entries.iter().zip(rects) {
+                        let radius = ribbon_radius(r);
+                        let inset = |y: f32| {
+                            let dy = (y - r.center().y).abs() - (r.height() * 0.5 - radius);
+                            radius - (radius * radius - dy.max(0.).powi(2)).max(0.).sqrt()
+                        };
+                        let bounds = ribbon_content(p, entry, 0.);
+                        let label_margin =
+                            (bounds.left() - r.left()).min(r.right() - bounds.right());
+                        assert!(
+                            label_margin >= inset(RIBBON_CAPTION_Y + 5.) + 1.,
+                            "{} testo: {}",
+                            entry.label,
+                            label_margin
+                        );
+                        let top = RIBBON_ICON_Y - RIBBON_ICON_SIZE * 0.5 - 1.;
+                        let width = (entry.center - r.left()).min(r.right() - entry.center);
+                        assert!(
+                            top - r.top() >= 3.
+                                && width >= inset(top) + RIBBON_ICON_SIZE * 0.5 + 1.,
+                            "{} icona",
+                            entry.label
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
     fn side_buttons_have_individual_inset_glass_regions() {
         let ctx = Context::default();
         let original = ctx.style().visuals.clone();
@@ -2175,7 +2283,7 @@ mod separate_capsule_tests {
                 {
                     control(
                         ui,
-                        box_at(1., 139. + j as f32 * 40., 39., 39.),
+                        box_at(1., LEFT_RAIL_TOP + j as f32 * 40., 39., 39.),
                         name,
                         tip,
                         j == 0,

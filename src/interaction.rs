@@ -1072,6 +1072,52 @@ fn nuovi_comandi_dialoghi_redazioni_e_misure() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn relocated_navigation_and_info_keep_their_actions() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    t.studio
+        .ui
+        .appearance
+        .set_mode(appearance::ThemeMode::Glass)?;
+    t.studio.action(&t.ctx, Action::Tab(5))?;
+    for _ in 0..3 {
+        t.frame(vec![])
+    }
+    let layout = appearance::layout(&t.ctx);
+    let at = |label: &str| {
+        layout
+            .iter()
+            .find(|(s, r)| s == label && r.top() > 135.)
+            .unwrap()
+            .1
+    };
+    let pages = at("Pagine");
+    let bookmarks = at("Segnalibri");
+    let right = at("Proprietà");
+    assert!(pages.top() > 178. && bookmarks.top() > pages.bottom());
+    assert_eq!(right.top(), 219.);
+    let pos = layout
+        .iter()
+        .find(|(s, _)| s == "Proprietà del documento")
+        .unwrap()
+        .1
+        .center();
+    assert_eq!(pos, pos2(1414., 68.));
+    let active = t.studio.active;
+    let data = t.studio.current().history.current().clone();
+    t.click(pages.center().x, pages.center().y);
+    assert!(t.studio.ui.sidebar);
+    t.click(bookmarks.center().x, bookmarks.center().y);
+    assert!(t.studio.ui.bookmarks_open && !t.studio.ui.sidebar);
+    t.click(pos.x, pos.y);
+    assert!(t.studio.ui.properties && !t.studio.ui.settings_open);
+    assert_eq!(active, t.studio.active);
+    assert!(Arc::ptr_eq(&data, t.studio.current().history.current()));
+    t.ok();
+    Ok(())
+}
+
 /// Parte da una pagina più grande del riquadro in entrambi gli assi: il punto
 /// sotto il cursore può restare fermo senza urtare i limiti dello scorrimento.
 fn gesture_pilot() -> Result<Pilot> {

@@ -95,7 +95,7 @@ uniform vec4 sourcePx;   // copied origin, valid extent
 uniform vec4 dye;        // sRGB and radius (points)
 uniform vec4 lens;       // light, refraction, depth, dispersion
 uniform vec4 finish;     // frost, splay, points-to-pixels, feDisplacementMap scale
-uniform vec3 style;      // mode (0 toolbar, 1 glass), dark palette, tint
+uniform vec3 style;      // mode (0 toolbar, 1 glass, 2 button), dark palette, tint
 out vec4 outColor;
 float bell(float x){return exp(-x*x);}
 vec3 field(vec2 p,vec2 size){
@@ -161,6 +161,7 @@ void main(){
         src.b=frosted(hit+split,blur).b;
     }
     // Preserve foreground contrast over busy PDF pages without tinting the page.
+    bool button=style.x>1.5;
     float opacity=clamp(style.z+.18*finish.x-.24*rim,.12,.91);
     if(sheet) opacity=1.-.33*rim*rim;
     vec3 col=mix(src,dye.rgb,opacity);
@@ -169,10 +170,26 @@ void main(){
     float inner=bell((inside-2.65)*.78);
     float glow=pow(max(0.,facing),3.)+.66*pow(max(0.,-facing),5.);
     float spec=lens.x*(lip*(.40+1.1*glow)+.15*rim*glow+.09*bell((p.y/halfSize.y-.7)*3.));
+    if(button) {
+        // A single, fine bevel. Keep the actual refracted RGB samples, but
+        // avoid stacking a synthetic rainbow, black stroke and bright lip
+        // on small controls. Maintain separation even at zero light.
+        float bevel=1.-smoothstep(.42,1.52,inside);
+        float highlight=.5+.5*facing;
+        float outline=mix(.14,.55,highlight);
+        vec3 lineColor=mix(vec3(.48,.43,.39),vec3(1.,.992,.98),.32+.68*highlight);
+        if(style.y>.5) lineColor=vec3(1.,.976,.94);
+        float veil=bell((p.y/halfSize.y-.73)*2.1);
+        col+=vec3(.055,.052,.05)*veil*(.25+.75*lens.x);
+        col*=1.-.052*lens.z*(1.-highlight)*rim;
+        col=mix(col,lineColor,bevel*outline);
+        col=mix(col,vec3(1.),lens.x*(.36*glow*lip+.12*glow*rim));
+    }else{
     col=mix(col,vec3(1.),clamp(spec,0.,.94));
     col*=1.-lens.z*(.25*inner*(.58-.38*facing)+.095*rim);
     vec3 spectrum=cos(vec3(0.,2.094,4.189)+3.6*inside+4.*facing);
     col+=lens.w*spectrum*(.125*inner+.068*lip)*rim;
+    }
     float coverage=smoothstep(0.,1.,inside*pp);
     outColor=vec4(clamp(col,0.,1.)*coverage,coverage);
 }"#;
@@ -386,14 +403,14 @@ impl Pipeline {
         gl.uniform_4_f32(u[4].as_ref(), frost, splay, pp, self.scale);
         gl.uniform_3_f32(
             u[5].as_ref(),
-            if params.base { 0. } else { 1. },
+            params.kind as u8 as f32,
             f32::from(params.dark),
             params.tint,
         );
         gl.active_texture(glow::TEXTURE1);
         gl.bind_texture(glow::TEXTURE_2D, Some(self.noise));
         gl.active_texture(glow::TEXTURE0);
-        if params.base {
+        if params.kind == Surface::Toolbar {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.noise));
         } else {
             // Menus and the inspector must sample their own layer, even when
@@ -409,7 +426,7 @@ impl Pipeline {
             gl.uniform_4_f32(u[1].as_ref(), x, y, w, h);
         }
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        if params.base {
+        if params.kind == Surface::Toolbar {
             self.toolbar.copy(gl, area)
         }
         gl.bind_texture(glow::TEXTURE_2D, None);
@@ -422,12 +439,20 @@ impl Pipeline {
     }
 }
 #[derive(Clone, Copy)]
+#[repr(u8)]
+#[derive(PartialEq)]
+enum Surface {
+    Toolbar,
+    Glass,
+    Button,
+}
+#[derive(Clone, Copy)]
 struct Params {
     settings: Optics,
     radius: f32,
     color: Color32,
     dark: bool,
-    base: bool,
+    kind: Surface,
     chrome: bool,
     tint: f32,
 }
@@ -460,7 +485,7 @@ pub(super) fn destroy(gl: Option<&glow::Context>) {
 pub(super) fn available(ctx: &Context) -> bool {
     appearance::optical(ctx) && GPU.with_borrow(|s| matches!(s, Some(Ok(_))))
 }
-fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, base: bool) -> egui::Shape {
+fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, kind: Surface) -> egui::Shape {
     let ctx = p.ctx();
     let colors = appearance::palette(ctx);
     let chrome = p.layer_id().order == egui::Order::Background && rect.bottom() <= 178.;
@@ -484,7 +509,7 @@ fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, base: bool) -> egu
         radius,
         color: fill,
         dark: appearance::dark(ctx),
-        base,
+        kind,
         chrome,
         tint,
     };
@@ -503,20 +528,26 @@ fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, base: bool) -> egu
 }
 pub(super) fn toolbar(p: &Painter, r: Rect) {
     if available(p.ctx()) {
-        p.add(shape(p, r, 0., Color32::WHITE, true));
+        p.add(shape(p, r, 0., Color32::WHITE, Surface::Toolbar));
     }
 }
+pub(super) fn button(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {
+    draw_surface(p, r, radius, fill, Surface::Button)
+}
 pub(super) fn paint(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {
+    draw_surface(p, r, radius, fill, Surface::Glass)
+}
+fn draw_surface(p: &Painter, r: Rect, radius: f32, fill: Color32, kind: Surface) -> bool {
     if !available(p.ctx()) || r.width() < 4. || r.height() < 4. {
         return false;
     }
     if p.is_visible() && p.clip_rect().intersects(r) {
-        p.add(shape(p, r, radius, fill, false));
+        p.add(shape(p, r, radius, fill, kind));
     }
     true
 }
 pub(super) fn underlay(p: &Painter, r: Rect, radius: f32, fill: Color32) -> egui::Shape {
-    shape(p, r, radius, fill, false)
+    shape(p, r, radius, fill, Surface::Glass)
 }
 /// Reserve the optical pass before the content layout. Only once the window
 /// has its final bounds can we paint that slot. No new widgets or hit regions.
