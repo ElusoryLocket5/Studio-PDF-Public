@@ -71,6 +71,10 @@ In Paragrafo puoi formattare una parola o una selezione dalla barra dei caratter
 
 Compila e Firma permette di aggiungere spunte e croci, disegnare una firma grafica e salvare una copia firmata. Con Tab e Maiusc-Tab passi tra i campi della pagina. Migliorata la gestione dei campi a più righe e delle proprietà ereditate.
 
+### 1.3.0
+
+Il timbro clone segue il movimento tra tratti, con lente e correzione locale di luce e colore. Per lo sfondo puoi selezionare un colore, regolare la tolleranza e attenuare gli aloni. Ottimizza scansione corregge le ombre a colori, in grigio o in bianco e nero.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
