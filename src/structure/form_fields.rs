@@ -132,6 +132,7 @@ pub(super) fn fields(d: &Document, page: i32) -> Result<Vec<Field>> {
             rect,
             check,
             editable,
+            ink_signature: false,
             empty_signature: kind == "Sig"
                 && flags & 1 == 0
                 && inside(rect)
