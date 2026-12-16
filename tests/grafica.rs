@@ -1,0 +1,235 @@
+//! All streams and resources are synthetic and shared by two pages.
+use image::{Rgba, RgbaImage};
+use lopdf::{dictionary, Document, Object, Stream};
+use studio_pdf::{
+    photo::Editor, Engine, Graphic, GraphicEdit, GraphicKind, Kind, Result, Snapshot,
+};
+
+fn engine() -> Result<Engine> {
+    Engine::load(std::path::Path::new(
+        &std::env::var_os("PDFIUM_LIB").ok_or("PDFIUM_LIB")?,
+    ))
+}
+
+fn fixture() -> Result<Snapshot> {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    // Two nearby pieces of a mark and an unrelated rectangle of the same colour.
+    let header = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 120.into(), 40.into()],
+            "Resources" => dictionary! {},
+        },
+        b"1 0 0 rg 2 8 8 12 re f 12 8 10 12 re f 95 8 10 12 re f".to_vec(),
+    ));
+    let shadow = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 120.into(), 80.into()],
+            "Resources" => dictionary! { "ExtGState" => dictionary! {
+                "Dim" => dictionary! { "Type" => "ExtGState", "ca" => 0.5 }
+            }},
+        },
+        b"/Dim gs 0 g 0 0 120 80 re f".to_vec(),
+    ));
+    let photo = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceRGB",
+            "Width" => 1, "Height" => 1, "BitsPerComponent" => 8,
+        },
+        vec![0, 0, 255],
+    ));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let resources = doc.add_object(dictionary! {
+        "XObject" => dictionary! { "Header" => header, "Shadow" => shadow, "Photo" => photo },
+        "Font" => dictionary! { "F1" => font },
+    });
+    // The second invocation of Header, the square next to the badge, and
+    // the photo over the green panel must survive edits to their neighbours.
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 2 0 0 2 20 180 cm /Header Do Q
+          q 1 0 0 1 230 230 cm /Header Do Q
+          1 0 0 rg 24 106 32 32 re f
+          1 g 30 126 20 6 re f
+          BT /F1 8 Tf 1 0 0 1 34 111 Tm (AB) Tj ET
+          1 0 0 rg 57 106 32 32 re f
+          q 1 0 0 1 221 47 cm /Shadow Do Q
+          0 1 0 rg 220 48 120 80 re f
+          q 112 0 0 72 224 52 cm /Photo Do Q"
+            .to_vec(),
+    ));
+    let page = dictionary! {
+        "Type" => "Page", "Parent" => pages, "Resources" => resources, "Contents" => content,
+        "MediaBox" => vec![0.into(), 0.into(), 384.into(), 288.into()],
+    };
+    let kids = vec![
+        doc.add_object(page.clone()).into(),
+        doc.add_object(page).into(),
+    ];
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2 }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes)?;
+    Ok(bytes.into())
+}
+
+fn selected(engine: &Engine, src: &Snapshot, kind: GraphicKind) -> Result<Graphic> {
+    engine
+        .preview(src, 0)?
+        .graphics
+        .into_iter()
+        .find(|g| g.kind == kind)
+        .ok_or_else(|| format!("Missing {kind:?}").into())
+}
+
+// Compare both pages pixel for pixel at one pixel per PDF point. The expected
+// result is calculated directly from the source pixels, without editing a PDF.
+fn check(engine: &Engine, src: &Snapshot, out: &Snapshot, expected: &RgbaImage) -> Result<()> {
+    let actual = engine.render_page(out, 0, 384)?;
+    for (x, y, pixel) in expected.enumerate_pixels() {
+        assert_eq!(actual.get_pixel(x, y), pixel, "pixel ({x}, {y})");
+    }
+    assert!(engine.render_page(out, 1, 384)? == engine.render_page(src, 1, 384)?);
+    Ok(())
+}
+
+#[test]
+fn recolour_only_one_mark_in_a_reused_header() -> Result<()> {
+    let engine = engine()?;
+    let src = fixture()?;
+    let logo = selected(&engine, &src, GraphicKind::Logo)?;
+    assert_eq!(logo.bounds, [24., 196., 64., 220.]);
+    assert_eq!(logo.children, [0, 1]);
+    assert_eq!(engine.graphic_colors(&src, 0, &logo)?, [[255, 0, 0]]);
+    let out = engine.edit_graphic(
+        &src,
+        0,
+        &logo,
+        GraphicEdit::Color {
+            original: [255, 0, 0],
+            new: [0, 0, 255],
+        },
+    )?;
+    let mut expected = engine.render_page(&src, 0, 384)?;
+    for y in 68..92 {
+        for x in (24..40).chain(44..64) {
+            expected.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+        }
+    }
+    check(&engine, &src, &out, &expected)?;
+    let saved = selected(&engine, &out, GraphicKind::Logo)?;
+    assert_eq!(engine.graphic_colors(&out, 0, &saved)?, [[0, 0, 255]]);
+    Ok(())
+}
+
+#[test]
+fn move_mark_and_labelled_badge_as_vectors() -> Result<()> {
+    let engine = engine()?;
+    let src = fixture()?;
+    let before = engine.render_page(&src, 0, 384)?;
+    for (kind, bounds) in [
+        (GraphicKind::Logo, [24, 196, 64, 220]),
+        (GraphicKind::Badge, [24, 106, 56, 138]),
+    ] {
+        let g = selected(&engine, &src, kind)?;
+        assert_eq!(g.bounds, bounds.map(|x| x as f32));
+        let [l, b, r, t] = bounds;
+        let to = [l + 72, b + 6, r + 72, t + 6].map(|x| x as f32);
+        let out = engine.edit_graphic(&src, 0, &g, GraphicEdit::Transform(to))?;
+        let mut expected = before.clone();
+        for y in 288 - t..288 - b {
+            for x in l..r {
+                expected.put_pixel(x, y, Rgba([255; 4]));
+                expected.put_pixel(x + 72, y - 6, *before.get_pixel(x, y));
+            }
+        }
+        check(&engine, &src, &out, &expected)?;
+        let saved = selected(&engine, &out, kind)?;
+        assert_eq!(saved.bounds, to);
+        assert_eq!(saved.indices, g.indices);
+        assert_eq!(saved.children, g.children);
+        assert!(engine
+            .edit_graphic(&out, 0, &g, GraphicEdit::Remove)
+            .is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn remove_backing_and_shadow_but_keep_the_photo() -> Result<()> {
+    let engine = engine()?;
+    let src = fixture()?;
+    let g = selected(&engine, &src, GraphicKind::Background)?;
+    assert_eq!(g.bounds, [220., 48., 340., 128.]);
+    let out = engine.edit_graphic(&src, 0, &g, GraphicEdit::Remove)?;
+    let mut expected = engine.render_page(&src, 0, 384)?;
+    assert_ne!(expected.get_pixel(340, 200).0, [255; 4]);
+    for y in 160..241 {
+        for x in 220..341 {
+            if !(224..336).contains(&x) || !(164..236).contains(&y) {
+                expected.put_pixel(x, y, Rgba([255; 4]));
+            }
+        }
+    }
+    check(&engine, &src, &out, &expected)
+}
+
+#[test]
+fn retouch_only_the_selected_graphic_at_its_original_layer() -> Result<()> {
+    let engine = engine()?;
+    let src = fixture()?;
+    let before = engine.render_page(&src, 0, 384)?;
+    for kind in [
+        GraphicKind::Logo,
+        GraphicKind::Badge,
+        GraphicKind::Background,
+    ] {
+        let g = selected(&engine, &src, kind)?;
+        let pixels = engine.graphic_image(&src, 0, &g)?;
+        if kind == GraphicKind::Logo {
+            assert_eq!(
+                pixels.get_pixel(pixels.width() * 18 / 40, pixels.height() / 2)[3],
+                0
+            );
+        }
+        if kind == GraphicKind::Background {
+            assert_eq!(
+                pixels.get_pixel(pixels.width() / 2, pixels.height() / 2).0,
+                [0, 255, 0, 255]
+            );
+        }
+        let mut editor = Editor::new(pixels)?;
+        assert!(engine.edit_graphic(&src, 0, &g, GraphicEdit::Photo(&editor))? == src);
+        let [w, h] = editor.pixels();
+        editor.erase_stroke(&[[w as f32 * 0.02, h as f32 * 0.5]], h as f32 * 0.2, 1.0)?;
+        let out = engine.edit_graphic(&src, 0, &g, GraphicEdit::Photo(&editor))?;
+        let view = engine.preview(&out, 0)?;
+        let inserted = &view.items[g.indices[0]];
+        assert!(matches!(inserted.kind, Kind::Image));
+        assert_eq!(inserted.bounds, g.bounds);
+        let [l, b, r, t] = g.bounds.map(|x| x as u32);
+        let after = engine.render_page(&out, 0, 384)?;
+        assert_ne!(
+            after.get_pixel(l + 1, 288 - (b + t) / 2),
+            before.get_pixel(l + 1, 288 - (b + t) / 2)
+        );
+        for (x, y, pixel) in before.enumerate_pixels() {
+            if !(l..r).contains(&x)
+                || !(288 - t..288 - b).contains(&y)
+                || ((224..336).contains(&x) && (164..236).contains(&y))
+            {
+                assert_eq!(after.get_pixel(x, y), pixel, "{kind:?} pixel ({x}, {y})");
+            }
+        }
+        assert!(engine.render_page(&out, 1, 384)? == before);
+    }
+    Ok(())
+}
