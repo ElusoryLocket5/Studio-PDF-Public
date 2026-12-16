@@ -115,6 +115,10 @@ Pagine e Segnalibri ora si trovano sotto le schede. L’icona ⓘ apre le propri
 
 Corretto lo spostamento delle foto che poteva annerire celle e campi o spostare altri elementi. Il trascinamento agisce sulla foto in primo piano e rispetta i gruppi espliciti. Studio PDF controlla l’aspetto della pagina prima di confermare la modifica e la annulla se rileva alterazioni estranee. La disposizione dei comandi resta invariata.
 
+### 2.0.4
+
+Ora puoi trascinare le foto ritagliate e quelle racchiuse in una cornice PDF singola. Il ritaglio segue la foto e le didascalie restano ferme. Studio PDF controlla la pagina prima di applicare lo spostamento e lo blocca se il ritaglio è condiviso con altri elementi.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
