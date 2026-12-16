@@ -22,6 +22,7 @@ mod chrome;
 mod commands;
 #[cfg(target_os = "macos")]
 mod continuity;
+mod fill_sign;
 mod font_picker;
 mod formatting;
 mod gestures;
@@ -1229,6 +1230,22 @@ impl Studio {
             return None;
         }
         let keyboard = ctx.wants_keyboard_input();
+        if self.edit.is_none()
+            && !self.ui.settings_open
+            && !self.ui.home
+            && !self.ui.empty
+            && self.ui.dialog.is_none()
+            && !keyboard
+            && !Popup::is_any_open(ctx)
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.read_only && v.fields.iter().any(|f| f.editable))
+        {
+            if let Some(action) = fill_sign::tab_key(ctx) {
+                return Some(action);
+            }
+        }
         let other_editor = self.edit.is_some()
             && ctx.memory(|m| m.focused().is_some_and(|id| id != live::editor_id()));
         if self.edit.is_some() && (other_editor || Popup::is_any_open(ctx)) {

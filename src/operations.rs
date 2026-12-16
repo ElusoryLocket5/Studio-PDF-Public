@@ -31,6 +31,7 @@ pub enum Mark {
     Ink,
     Link,
     TextField,
+    MultilineField,
     Check,
     FreeText,
     Stamp,
@@ -48,6 +49,9 @@ pub struct Field {
     pub rect: [f32; 4],
     pub check: bool,
     pub editable: bool,
+    pub multiline: bool,
+    pub max_len: Option<usize>,
+    pub(crate) owner: lopdf::ObjectId,
     pub choices: Vec<String>,
     pub radio: Option<(lopdf::ObjectId, String)>,
 }

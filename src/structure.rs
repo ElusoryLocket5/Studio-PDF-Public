@@ -1,7 +1,9 @@
 //! Strutture PDF non appiattite. Modifichiamo copia e dizionari, poi riapriamo con PDFium.
 use super::*;
+mod form_fields;
 pub(crate) mod line_marks;
 use crate::operations::inside;
+use form_fields::fields;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 
 fn array(r: [f32; 4]) -> Object {
@@ -69,85 +71,12 @@ fn appearance(d: &mut Document, w: f32, h: f32, content: String) -> ObjectId {
 fn field_appearance(d: &mut Document, rect: [f32; 4], text: &str) -> Result<ObjectId> {
     let w = rect[2] - rect[0];
     let h = rect[3] - rect[1];
-    if text.chars().any(|c| c as u32 > 255 || c.is_control()) {
-        return Err("Il campo accetta una riga di testo latino.".into());
-    }
-    let hex: String = text.chars().map(|c| format!("{:02x}", c as u32)).collect();
+    let hex = form_fields::hex(text)?;
     let size = (h * 0.56)
         .min(14.)
         .min((w - 6.) / (text.chars().count().max(1) as f32 * 0.58))
         .max(4.);
     Ok(appearance(d,w,h,format!("q 1 g 0 0 {w} {h} re f 0.4 0.5 0.65 RG 1 w 0 0 {w} {h} re S 0 g BT /Helv {size} Tf 3 {} Td <{hex}> Tj ET Q",(h-size)*0.5+1.)))
-}
-fn fields(d: &Document, page: i32) -> Result<Vec<Field>> {
-    let mut list = vec![];
-    let page = d.get_dictionary(page_id(d, page)?)?;
-    for a in read_list(d, page, b"Annots")? {
-        let Ok(id) = a.as_reference() else { continue };
-        let dict = d.get_dictionary(id)?;
-        if dict.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Widget") {
-            continue;
-        }
-        let Some(rect) = rectangle(dict) else {
-            continue;
-        };
-        let parent = dict
-            .get(b"Parent")
-            .ok()
-            .and_then(|o| d.dereference(o).ok()?.1.as_dict().ok())
-            .unwrap_or(dict);
-        let property = |key: &[u8]| dict.get(key).or_else(|_| parent.get(key)).ok();
-        let kind = property(b"FT").map(value).unwrap_or_default();
-        let flags = property(b"Ff").and_then(|o| o.as_i64().ok()).unwrap_or(0);
-        let check = kind == "Btn" && flags & (1 << 15 | 1 << 16) == 0;
-
-        let choices = if kind == "Ch" {
-            read_list(d, dict, b"Opt")?
-                .iter()
-                .map(value)
-                .filter(|s| !s.is_empty())
-                .collect()
-        } else {
-            vec![]
-        };
-        let radio = if kind == "Btn" && flags & (1 << 15) != 0 && parent.has(b"StudioRadio") {
-            Some((
-                dict.get(b"Parent")?.as_reference()?,
-                value(dict.get(b"StudioOption")?),
-            ))
-        } else {
-            None
-        };
-        let editable = ((!dict.has(b"Parent") && (kind == "Tx" || check || !choices.is_empty()))
-            || radio.is_some())
-            && flags & (1 | 1 << 12 | 1 << 13 | 1 << 24) == 0;
-        let raw = property(b"V").map(value).unwrap_or_default();
-        let mut name = property(b"T").map(value).unwrap_or_default();
-        let val = if let Some((_, key)) = &radio {
-            let label = dict.get(b"TU").map(value).unwrap_or_default();
-            name = format!("{name} / {label}");
-            if key == &raw {
-                label
-            } else {
-                String::new()
-            }
-        } else if check && raw == "Off" {
-            String::new()
-        } else {
-            raw
-        };
-        list.push(Field {
-            id,
-            rect,
-            check,
-            editable,
-            choices,
-            radio,
-            name,
-            value: val,
-        });
-    }
-    Ok(list)
 }
 
 impl Engine {
@@ -372,6 +301,7 @@ impl Engine {
                 }
             }
             Mark::TextField
+            | Mark::MultilineField
             | Mark::Check
             | Mark::Button
             | Mark::Combo
@@ -493,6 +423,9 @@ impl Engine {
                         }
                     } else {
                         item.set("FT", "Tx");
+                        if kind == Mark::MultilineField {
+                            item.set("Ff", 1 << 12);
+                        }
                     }
                     item.set("V", string(""));
                     let font=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>"WinAnsiEncoding"});
@@ -537,63 +470,7 @@ impl Engine {
             .into_iter()
             .find(|f| f.id == field_id && f.editable)
             .ok_or("Campo non modificabile.")?;
-        if let Some((parent, key)) = &f.radio {
-            let kids = read_list(&d, d.get_dictionary(*parent)?, b"Kids")?;
-            for kid in kids {
-                let id = kid.as_reference()?;
-                let state = if f.id == id && !input.is_empty() {
-                    key.as_str()
-                } else {
-                    "Off"
-                };
-                d.get_dictionary_mut(id)?.set("AS", state);
-            }
-            d.get_dictionary_mut(*parent)?.set(
-                "V",
-                if input.is_empty() {
-                    "Off"
-                } else {
-                    key.as_str()
-                },
-            );
-        } else if f.check {
-            let yes = {
-                let ap = d.get_dictionary(f.id)?.get(b"AP")?;
-                let normal = d.dereference(ap)?.1.as_dict()?.get(b"N")?;
-                let names = d.dereference(normal)?.1.as_dict()?;
-                names
-                    .iter()
-                    .find(|(k, _)| k.as_slice() != b"Off")
-                    .map(|(k, _)| k.clone())
-                    .ok_or("Stato della casella assente.")?
-            };
-            let state = if input.is_empty() {
-                b"Off".to_vec()
-            } else {
-                yes
-            };
-            let dict = d.get_dictionary_mut(f.id)?;
-            dict.set("AS", Object::Name(state.clone()));
-            dict.set("V", Object::Name(state));
-        } else {
-            if !f.choices.is_empty() {
-                let dict = d.get_dictionary_mut(f.id)?;
-                if input.is_empty() {
-                    dict.remove(b"I");
-                } else {
-                    let pos = f
-                        .choices
-                        .iter()
-                        .position(|v| v == input)
-                        .ok_or("Valore non presente fra le opzioni.")?;
-                    dict.set("I", Object::Array(vec![Object::Integer(pos as i64)]));
-                }
-            }
-            let ap = field_appearance(&mut d, f.rect, input)?;
-            let dict = d.get_dictionary_mut(f.id)?;
-            dict.set("V", string(input));
-            dict.set("AP", dictionary! {"N"=>ap});
-        }
+        form_fields::set_value(&mut d, &f, input)?;
         self.write_structured(d, original.pages().len())
     }
 }
@@ -606,16 +483,30 @@ impl Engine {
         let doc = Document::load_mem(bytes)?;
         let mut result: Snapshot = bytes.into();
         let fs = fields(&doc, page)?;
-        for f in fs.into_iter().filter(|f| f.editable) {
-            let mut initial = doc
-                .get_dictionary(f.id)?
-                .get(b"DV")
-                .map(value)
-                .unwrap_or_default();
+        let mut reset = std::collections::BTreeSet::new();
+        for f in fs.iter().filter(|f| f.editable) {
+            if !reset.insert(f.owner) {
+                continue;
+            }
+            let mut initial = form_fields::default_value(&doc, f.id)?;
             if f.check && initial == "Off" {
                 initial.clear();
             }
-            result = self.fill(&result, page, f.id, &initial)?;
+            let target = if f.radio.is_some() {
+                if initial == "Off" {
+                    initial.clear();
+                }
+                fs.iter()
+                    .find(|r| {
+                        r.radio
+                            .as_ref()
+                            .is_some_and(|(owner, key)| *owner == f.owner && *key == initial)
+                    })
+                    .unwrap_or(f)
+            } else {
+                f
+            };
+            result = self.fill(&result, page, target.id, &initial)?;
         }
         Ok(result)
     }

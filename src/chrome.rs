@@ -1884,13 +1884,7 @@ impl Studio {
                                 }
                             }
                         }
-                        "fill" if d.field.as_ref().is_some_and(|field| !field.choices.is_empty()) => {
-                            workflows::section_title(ui, "Valore del campo");
-                            ui.selectable_value(&mut d.text, String::new(), "Nessuna scelta");
-                            for value in &d.field.as_ref().unwrap().choices {
-                                ui.selectable_value(&mut d.text, value.clone(), value);
-                            }
-                        }
+                        "fill" =>fill_sign::field_ui(ui,d,act),
                         "metadata" => { ui.label(catalog::help(d.cmd)); }
                         "unmark" => {
                             workflows::section_title(ui, "Contrassegni da rimuovere");
@@ -1915,6 +1909,9 @@ impl Studio {
                             if matches!(d.cmd, "extract" | "size" | "footer") {
                                 let label = match d.cmd { "extract" => "A pagina", "size" => "Altezza", _ => "Piè di pagina" };
                                 workflows::field(ui, label, &mut d.text2, false);
+                            }
+                            if d.cmd=="field"{
+                                ui.checkbox(&mut d.extra.flags[0],"Consenti testo su più righe");
                             }
                             if matches!(d.cmd, "combo" | "list" | "radio" | "button") {
                                 workflows::field(ui, if d.cmd == "button" { "Indirizzo HTTPS" } else { "Voci separate da |" }, &mut d.text2, false);

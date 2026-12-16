@@ -234,12 +234,20 @@ impl Studio {
     }
 
     pub(super) fn save_document(&mut self, index: usize, mode: Mode) -> Result<bool> {
+        self.save_with_suffix(index, mode, "copia")
+    }
+
+    pub(super) fn save_signed_copy(&mut self) -> Result<bool> {
+        self.save_with_suffix(self.active, Mode::Copy, "firmato")
+    }
+
+    fn save_with_suffix(&mut self, index: usize, mode: Mode, suffix: &str) -> Result<bool> {
         let doc = &self.docs[index];
         let path = match (&doc.path, mode) {
             (Some(p), Mode::Save) => p.clone(),
             _ => {
                 let name = if mode == Mode::Copy {
-                    format!("{} - copia.pdf", doc.name)
+                    format!("{} - {suffix}.pdf", doc.name)
                 } else {
                     format!("{}.pdf", doc.name)
                 };

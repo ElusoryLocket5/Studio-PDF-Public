@@ -145,7 +145,12 @@ impl Engine {
                 limits.max_alloc = Some(64 * 1024 * 1024);
                 reader.limits(limits);
                 let decoded = reader.decode()?;
-                self.add_image(bytes, page, rect, &decoded)
+                let ratio = decoded.width() as f32 / decoded.height() as f32;
+                let width = (r - l).min((t - b) * ratio);
+                let height = width / ratio;
+                let x = l + (r - l - width) * 0.5;
+                let y = b + (t - b - height) * 0.5;
+                self.add_image(bytes, page, [x, y, x + width, y + height], &decoded)
             }
             _ => Err("Tipo di firma grafica non valido.".into()),
         }

@@ -503,7 +503,11 @@ impl Studio {
                     match tool {
                         "text" => Some(Action::AddText([x, y])),
                         "note" | "check" => Some(Action::Paint(tool, default_rect(20., 20.))),
-                        "esignplace" => Some(Action::Paint(tool, default_rect(180., 50.))),
+                        "esignplace" | "quick-place" => {
+                            Some(Action::Paint(tool, default_rect(180., 50.)))
+                        }
+                        "quick-text-place" => Some(Action::Paint(tool, default_rect(180., 22.))),
+                        "quick-symbol" => Some(Action::Paint(tool, default_rect(16., 16.))),
                         "radio" => Some(Action::Paint(tool, default_rect(190., 66.))),
                         "field" | "stamp" | "free" | "sigfield" | "button" | "list" | "combo" => {
                             Some(Action::Paint(tool, default_rect(155., 25.)))

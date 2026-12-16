@@ -272,7 +272,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "signature",
-        "Disegna una firma grafica con il mouse. Non fornisce una firma digitale.",
+        "Firma con il profilo locale, una foto o un disegno. Inserisci spunte e croci o salva una copia firmata.",
     ),
     (
         "snapshot",

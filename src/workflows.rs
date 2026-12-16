@@ -23,6 +23,8 @@ pub(super) fn is_dialog(c: &str) -> bool {
     matches!(
         c,
         "versions"
+            | "quick-signature"
+            | "quick-text"
             | "permissions"
             | "digital"
             | "redapply"
@@ -197,6 +199,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
         #[cfg(target_os = "macos")]
         let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
         let title = match d.cmd {
+            "quick-signature" | "quick-text" => "Posiziona",
             "ocr" | "ocrimage" | "ocrselected" => "Avvia",
             "ocrprogress" | "wordformat" => "Salva…",
             _ => "OK",
@@ -210,7 +213,9 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                         .corner_radius(6),
                 )
                 .clicked();
-        if show_ok && (accepted || ui.input(|i| i.key_pressed(Key::Enter))) {
+        let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text")
+            && !d.field.as_ref().is_some_and(|f| f.multiline);
+        if show_ok && (accepted || (allow_enter && ui.input(|i| i.key_pressed(Key::Enter)))) {
             *action = Some(Action::Submit);
         }
         cancel = ui.add_sized([70., 26.], Button::new("Annulla")).clicked();
@@ -299,7 +304,14 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                 );
             }
         }
-        "my_signature" => {
+        "quick-text" => {
+            focused_field(ui, "Valore", &mut d.text, &mut d.focus);
+            ui.small("Modifica il testo, poi scegli Posiziona e fai clic sulla pagina. Il profilo rimane invariato.");
+        }
+        "my_signature" | "quick-signature" => {
+            if d.cmd == "quick-signature" {
+                fill_sign::signature_actions(ui, action);
+            }
             section_title(ui, "Identità");
             let p = &mut d.extra.store.profile;
             field(ui, "Nome", &mut p.name, false);
@@ -373,7 +385,15 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     ui.label(RichText::new(&p.name).italics().size(27.));
                 }
             }
-            ui.small("Profilo di firma grafica salvato su questo computer. Per una firma crittografica usa Protezione → Firma digitale.");
+            if d.cmd == "quick-signature" {
+                ui.checkbox(
+                    &mut d.extra.flags[0],
+                    "Aggiorna anche il profilo E-Sign su questo Mac",
+                );
+                ui.small("Scegli Posiziona, poi fai clic o trascina sul PDF.");
+            } else {
+                ui.small("Profilo di firma grafica salvato su questo computer. Per una firma crittografica usa Protezione → Firma digitale.");
+            }
         }
         "signers" => {
             section_title(ui, "Nuovo firmatario");
@@ -627,6 +647,9 @@ impl Studio {
                     .add_filter("Firma", &["png", "jpg", "jpeg"])
                     .pick_file()
                 {
+                    if fs::metadata(&path)?.len() > 4 * 1024 * 1024 {
+                        return Err("Immagine oltre 4 MB.".into());
+                    }
                     let bytes = fs::read(path)?;
                     if bytes.len() > 4 * 1024 * 1024 {
                         return Err("Immagine oltre 4 MB.".into());
@@ -879,6 +902,7 @@ impl Studio {
                 let (out, report) = self.engine.sanitize(&bytes, d.extra.flags[7])?;
                 self.change(ctx, out, &report.summary())?;
             }
+            "quick-signature" | "quick-text" => self.prepare_stamp(&sign_directory)?,
             "my_signature" => {
                 d.extra.store.profile.validate()?;
                 d.extra.store.save(&sign_directory)?;
@@ -1042,7 +1066,7 @@ impl Studio {
     }
 }
 
-fn signature_texture(ctx: &Context, bytes: &[u8]) -> Result<TextureHandle> {
+pub(super) fn signature_texture(ctx: &Context, bytes: &[u8]) -> Result<TextureHandle> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("Immagine oltre 4 MB.".into());
     }

@@ -202,6 +202,17 @@ impl Studio {
             editor.open = true;
             return Ok(());
         }
+        if matches!(
+            c,
+            "quick-check"
+                | "quick-cross"
+                | "quick-ink"
+                | "signed-copy"
+                | "next-field"
+                | "prev-field"
+        ) {
+            return self.fill_tool(ctx, c);
+        }
         if self.special_command(ctx, c)? {
             return Ok(());
         }
@@ -578,17 +589,22 @@ impl Studio {
                     self.insert_image(ctx, &img, info)?;
                 }
             }
-            "text" | "initial" | "name" | "date" => self.begin("text"),
+            "text" => self.begin("text"),
+            "signature" | "initial" | "name" | "date" => self.fill_tool(ctx, c)?,
             "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
-            | "radio" | "button" | "stamp" | "signature" | "ink" | "line" | "oval" | "crop"
-            | "highlight" | "strike" | "underline" | "white" => self.begin(c),
+            | "radio" | "button" | "stamp" | "ink" | "line" | "oval" | "crop" | "highlight"
+            | "strike" | "underline" | "white" => self.begin(c),
             _ => return Err("Comando non ancora disponibile.".into()),
         }
         Ok(())
     }
     pub(super) fn edit_field(&mut self, ctx: &Context, index: usize) -> Result<()> {
         let d = self.current();
-        let f = &self.view.as_ref().ok_or("Documento assente.")?.fields[index];
+        let f = self
+            .view
+            .as_ref()
+            .and_then(|v| v.fields.get(index))
+            .ok_or("Campo assente.")?;
         if !f.editable {
             return Err("Campo complesso o di sola lettura.".into());
         }
@@ -601,13 +617,14 @@ impl Studio {
             let next = self.engine.fill(d.history.current(), d.page, f.id, v)?;
             self.change(ctx, next, "Casella aggiornata.")?;
         } else {
-            let mut dialog = Dialog::new("fill", &f.name, &f.value);
-            dialog.field = Some(f.clone());
-            self.ui.dialog = Some(dialog);
+            self.ui.dialog = Some(fill_sign::dialog_for(f));
         }
         Ok(())
     }
     pub(super) fn paint(&mut self, ctx: &Context, c: &'static str, r: [f32; 4]) -> Result<()> {
+        if matches!(c, "quick-place" | "quick-text-place" | "quick-symbol") {
+            return self.place_quick(ctx, c, r);
+        }
         if self.special_paint(ctx, c, r)? {
             return Ok(());
         }
@@ -734,6 +751,9 @@ impl Studio {
         self.change(ctx, data, "Modifica applicata.")
     }
     pub(super) fn submit(&mut self, ctx: &Context) -> Result<()> {
+        if self.ui.dialog.as_ref().is_some_and(|d| d.cmd == "fill") {
+            return self.submit_form(ctx);
+        }
         if self.special_submit(ctx)? {
             return Ok(());
         }
@@ -875,12 +895,6 @@ impl Studio {
                 self.ui.dialog = None;
                 return Ok(());
             }
-            "fill" => self.engine.fill(
-                &bytes,
-                page,
-                ask.field.as_ref().ok_or("Campo assente.")?.id,
-                a,
-            )?,
             "number" | "bates" => self.engine.decorate(&bytes, a, 0)?,
             "footer" => {
                 let mut d = bytes.clone();
@@ -907,6 +921,7 @@ impl Studio {
                     "radio" => Mark::Radio,
                     "button" => Mark::Button,
                     "check" => Mark::Check,
+                    "field" if ask.extra.flags[0] => Mark::MultilineField,
                     "field" => Mark::TextField,
                     "free" => Mark::FreeText,
                     _ => Mark::Stamp,
