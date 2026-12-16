@@ -1,0 +1,72 @@
+STUDIO PDF   /   0.8.6   /   macOS 13 o successivo
+
+PER PROVARE L’APP
+Trascina Studio PDF in Applicazioni per sostituire la versione
+precedente, dopo aver salvato i documenti e chiuso l’app.
+Apri Studio PDF. Dal menu ☰ scegli “Apri i due esempi”.
+
+Sul documento B fai doppio clic su Roma e modifica la riga.
+Prova a sottolinearla e barrarla. Fai clic fuori dalla casella,
+poi trascina la riga. I due segni devono seguire il testo.
+Per ora usa documenti di prova e salva con un nome nuovo.
+
+ASPETTO E AGGIORNAMENTI
+Dal menu Studio PDF apri Impostazioni (Cmd ,). Scegli Classico o
+Liquid Glass: categorie, nomi e posizioni dei comandi non cambiano.
+Il materiale Liquid Glass richiede macOS 26; sui sistemi precedenti
+si usa il materiale compatibile. Le preferenze di accessibilità
+per trasparenza e contrasto vengono rispettate.
+Le finestre secondarie hanno sezioni, campi allineati e pulsanti
+separati. Premi Verifica aggiornamenti dal menu Studio PDF o dalle Impostazioni.
+Gli aggiornamenti sono pubblici e firmati: non servono account, token GitHub
+o accesso al Portachiavi. Il comando Accesso agli aggiornamenti mostra
+le informazioni sul canale pubblico.
+Premi Installa una volta: download, installazione e riavvio proseguono dopo
+la verifica della sessione. Vengono conservati i documenti aperti, le modifiche
+e le bozze di testo. La cronologia Annulla riparte dalla versione salvata e dallo
+stato corrente. In caso di errore il riavvio resta sospeso e i documenti aperti.
+L’app usa una sola istanza e inoltra a essa i file aperti dal Finder.
+Le capsule delle barre seguono le etichette; posizioni e fondo opaco restano uguali.
+
+ZOOM E COMANDI MAC
+Pizzica il trackpad per ingrandire o ridurre. Due dita scorrono
+la pagina. Usa anche Cmd/Ctrl + rotellina, Cmd + e Cmd -.
+Cmd 0 torna alle dimensioni reali, Cmd 9 adatta la pagina.
+Il doppio tocco con due dita alterna pagina intera e 100%.
+I menu della barra di sistema e del tasto destro sono macOS.
+
+FONT E ACQUISIZIONE
+In Modifica, la barra Carattere resta disponibile. Le famiglie sono
+mostrate nel proprio carattere, con stili e recenti nel menu.
+La lente e Cmd D aprono la ricerca dei font.
+Dal menu File o dal tasto destro scegli Inserisci da iPhone o iPad.
+Foto e scansioni sono ricevute tramite Continuity Camera di macOS;
+la disponibilità dei dispositivi dipende dalle impostazioni Apple.
+
+IMMAGINI SENZA DEFORMAZIONI
+Le immagini PNG/JPEG entrano alle dimensioni fisiche indicate nel
+file; senza risoluzione si usano 72 ppi. Solo se non entrano nella
+pagina vengono adattate in proporzione, mantenendo tutti i pixel.
+Il pannello a destra “Modifica immagine” permette di impostare
+larghezza e altezza in punti, pixel o centimetri. “Blocca dimensioni”
+impedisce il ridimensionamento e permette ancora lo spostamento.
+Le maniglie conservano sempre le proporzioni. Per cambiare le due
+misure separatamente disattiva “Mantieni proporzioni” nel pannello.
+Premi Applica per confermare; Cmd Z annulla quella modifica.
+
+EDITOR FOTO
+Seleziona un’immagine e premi Apri editor foto nel pannello Modifica immagine.
+L’editor lavora su una copia: ritaglia, ruota, ritocca copiando una zona vicina
+e usa la gomma o il ripristino per rifinire la trasparenza.
+Rimuovi sfondo esegue l’analisi sul Mac, senza inviare foto a un servizio esterno;
+la funzione automatica richiede macOS 14 o successivo.
+Applica conferma la modifica al PDF; Annulla lascia l’immagine originale.
+Annulla/Ripristina dell’editor sono separati da Annulla del documento.
+L’aggiornamento attende la chiusura dell’editor foto: applica o annulla prima
+di consentire il riavvio. Il blocco dimensioni impedisce ritaglio e rotazione.
+
+SORGENTI E DISTRIBUZIONE
+Repository pubblico: https://github.com/ElusoryLocket5/Studio-PDF-Public
+Per compilare, segui BUILD.md nel repository.
+Questa distribuzione usa un certificato locale permanente, senza Developer ID
+né notarizzazione Apple. Le chiavi private di firma restano sul Mac di rilascio.

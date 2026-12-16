@@ -1,0 +1,6 @@
+# Versioni degli strumenti usati per il confronto sul portatile Windows.
+pypdf==6.21.4
+pypdfium2==5.13.0
+# Solo per ricreare A e B.
+reportlab==4.4.9
+Pillow==13.0.0
