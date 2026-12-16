@@ -1,4 +1,11 @@
-STUDIO PDF   /   2.0.7   /   macOS 13 o successivo
+STUDIO PDF   /   2.0.8   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.0.8
+I piccoli simboli circolari riconosciuti si spostano e si ridimensionano con il loro bordo. Le modifiche preservano i colori degli altri elementi e le numerazioni indipendenti. Se Studio PDF non può isolare una modifica, la interrompe prima di applicarla.
+
+In Liquid Glass trovi superfici satinate, pannelli e menu più leggibili. In Impostazioni scegli Ambra, Blu o Giada per i comandi. Le barre laterali sono allineate sotto le schede e le dieci icone della Home sono state ridisegnate. Categorie e comandi restano nello stesso ordine.
+
+L’editor foto attenua gli aloni dopo la rimozione automatica dello sfondo. Per le immagini a tinta unita prova Sfondo uniforme, che parte dai margini e conserva le aree chiuse. Entrambi i metodi lavorano sul Mac.
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
