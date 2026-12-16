@@ -1,4 +1,4 @@
-STUDIO PDF   /   0.9.1   /   macOS 13 o successivo
+STUDIO PDF   /   0.9.2   /   macOS 13 o successivo
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
@@ -75,6 +75,13 @@ Applica conferma la modifica al PDF; Annulla lascia l’immagine originale.
 Annulla/Ripristina dell’editor sono separati da Annulla del documento.
 L’aggiornamento attende la chiusura dell’editor foto: applica o annulla prima
 di consentire il riavvio. Il blocco dimensioni impedisce ritaglio e rotazione.
+
+OCR E CONVERSIONI
+Nella scheda OCR scegli PDF ricercabile o testo TXT. Per le scansioni
+usa una copia e verifica i nomi e le cifre prima di inviarla.
+PDF a Word offre testo e immagini modificabili oppure un’immagine
+per ogni pagina per rispettare l’impaginazione. PDF a Excel inserisce
+le tabelle semplici riconosciute in fogli separati.
 
 SORGENTI E DISTRIBUZIONE
 Repository pubblico: https://github.com/ElusoryLocket5/Studio-PDF-Public
