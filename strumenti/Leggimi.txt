@@ -1,4 +1,9 @@
-STUDIO PDF   /   2.0.8   /   macOS 13 o successivo
+STUDIO PDF   /   2.0.9   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.0.9
+All’apertura Studio PDF controlla in background se è disponibile una nuova versione sul canale pubblico firmato. Se il Mac è già aggiornato, puoi continuare a lavorare senza interruzioni.
+
+Se rimandi l’aggiornamento, fai clic sul pallino rosso con il punto esclamativo in alto a destra per rivedere la proposta. Il download e l’installazione richiedono la tua conferma.
 
 NOVITÀ DELLA VERSIONE 2.0.8
 I piccoli simboli circolari riconosciuti si spostano e si ridimensionano con il loro bordo. Le modifiche preservano i colori degli altri elementi e le numerazioni indipendenti. Se Studio PDF non può isolare una modifica, la interrompe prima di applicarla.
