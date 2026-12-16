@@ -321,7 +321,7 @@ impl Studio {
                         Redo,
                     ),
                     ("open", "Apri", true, Open),
-                    ("save", "Salva copia", has_doc, Save),
+                    ("save", "Salva", has_doc, Save),
                     ("print", "Stampa", mac && has_doc, Cmd("print")),
                     ("mail", "Invia per email", false, Clear),
                     ("add", "Nuovo", true, Cmd("new")),
@@ -579,7 +579,9 @@ impl Studio {
                             action_button(ui, "Nuovo documento", Cmd("new"), act);
                             action_button(ui, "Apri i due esempi", Cmd("examples"), act);
                             if !self.ui.empty {
-                                action_button(ui, "Salva con nome…", Save, act);
+                                action_button(ui, "Salva", Save, act);
+                                action_button(ui, "Salva con nome…", SaveAs, act);
+                                action_button(ui, "Salva una copia…", SaveCopy, act);
                                 if mac {
                                     action_button(ui, "Stampa…", Cmd("print"), act);
                                 }
@@ -1926,7 +1928,7 @@ mod separate_capsule_tests {
             ("Annulla", "undo", false, box_at(134., 4., 40., 40.)),
             ("Ripeti", "redo", false, box_at(182., 4., 40., 40.)),
             ("Apri", "open", true, box_at(230., 4., 40., 40.)),
-            ("Salva copia", "save", true, box_at(278., 4., 40., 40.)),
+            ("Salva", "save", true, box_at(278., 4., 40., 40.)),
             ("Stampa", "print", true, box_at(326., 4., 40., 40.)),
             ("Invia per email", "mail", false, box_at(374., 4., 40., 40.)),
             ("Nuovo", "add", true, box_at(422., 4., 40., 40.)),

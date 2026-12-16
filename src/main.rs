@@ -41,6 +41,7 @@ mod open_events;
 mod photo_background;
 mod photo_editor;
 mod preferences;
+mod saving;
 #[cfg(target_os = "macos")]
 mod scanner;
 mod session;
@@ -397,6 +398,8 @@ impl Canvas {
 enum Action {
     Open,
     Save,
+    SaveAs,
+    SaveCopy,
     Close,
     Switch(usize),
     Page(i32),
@@ -557,6 +560,7 @@ enum EditAt {
 struct Studio {
     session: Option<session::Store>,
     session_initialized: bool,
+    recovery: Option<session::Recovery>,
     ui: UiState,
     engine: Engine,
     docs: Vec<Document>,
@@ -608,6 +612,7 @@ impl Studio {
             instance: None,
             session: None,
             session_initialized: false,
+            recovery: None,
             engine,
             docs: if demo { vec![a, b] } else { vec![b] },
             ui: UiState {
@@ -802,6 +807,7 @@ impl Studio {
             && !matches!(
                 &action,
                 Clear
+                    | Close
                     | Replace
                     | Zoom(_)
                     | Format(_, _)
@@ -911,49 +917,29 @@ impl Studio {
                     }
                 }
             }
-            Save => {
-                let name = format!("{} - copia.pdf", self.current().name);
-                if let Some(mut path) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .set_file_name(name)
-                    .save_file()
-                {
-                    if !path
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-                    {
-                        path.set_extension("pdf");
-                    }
-                    if path.exists() {
-                        return Err("Nome già in uso. Scegli un nome nuovo per la copia.".into());
-                    }
-                    self.current().history.save_copy(&path)?;
-                    self.docs[i].saved = data;
-                    self.docs[i].needs_save = false;
-                    self.docs[i].path = Some(path.clone());
-                    self.docs[i].name = path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into();
-                    self.status = String::from("Copia salvata.");
-                    self.remember(path);
-                }
+            Save | SaveAs | SaveCopy => {
+                let mode = match action {
+                    SaveAs => saving::Mode::As,
+                    SaveCopy => saving::Mode::Copy,
+                    _ => saving::Mode::Save,
+                };
+                self.save_document(i, mode)?;
             }
             Switch(index) => self.refresh(ctx, index, self.docs[index].page)?,
             Close if self.docs.len() > 1 => {
-                if self.current().dirty() && !confirm_close() {
+                if !self.allow_close(ctx, false)? {
                     return Ok(());
                 }
                 let next = if i == 0 { 1 } else { i - 1 };
                 self.refresh(ctx, next, self.docs[next].page)?;
                 self.docs.remove(i);
+                self.recovery_changed();
                 if next > i {
                     self.active -= 1;
                 }
             }
             Close => {
-                if self.current().dirty() && !confirm_close() {
+                if !self.allow_close(ctx, false)? {
                     return Ok(());
                 }
                 self.ui.home = true;
@@ -1197,6 +1183,8 @@ impl Studio {
                         modifiers,
                         ..
                     } if modifiers.command || modifiers.ctrl => match key {
+                        Key::S if modifiers.shift => Some(SaveAs),
+                        Key::S if modifiers.alt => Some(SaveCopy),
                         Key::S => Some(Save),
                         Key::Plus | Key::Equals => Some(Zoom(self.document_zoom() + 0.125)),
                         Key::Minus => Some(Zoom((self.document_zoom() - 0.125).max(0.125))),
@@ -1248,6 +1236,8 @@ impl Studio {
                     (Key::Plus | Key::Equals, true) => Some(Zoom(self.document_zoom() + 0.125)),
                     (Key::Minus, true) => Some(Zoom((self.document_zoom() - 0.125).max(0.125))),
                     (Key::Num0, true) => Some(Zoom(1.)),
+                    (Key::S, true) if modifiers.shift => Some(SaveAs),
+                    (Key::S, true) if modifiers.alt => Some(SaveCopy),
                     (Key::S, true) => Some(Save),
                     (Key::W, true) => Some(Close),
                     (Key::Z, true) if !modifiers.shift => Some(Undo),
@@ -1269,21 +1259,6 @@ impl Studio {
         result
     }
 }
-#[cfg(target_os = "macos")]
-fn confirm_close() -> bool {
-    native_menu::confirm_close().unwrap_or(false)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn confirm_close() -> bool {
-    rfd::MessageDialog::new()
-        .set_title("Modifiche da salvare")
-        .set_description("Chiudere e scartare le modifiche non salvate?")
-        .set_buttons(rfd::MessageButtons::YesNo)
-        .show()
-        == rfd::MessageDialogResult::Yes
-}
-
 impl Studio {
     fn capture(&mut self, ctx: &Context) {
         let Some(dir) = self.ui.capture.clone() else {
@@ -1725,8 +1700,13 @@ impl Studio {
                 close_for_update = true;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
-                let accepted = !(self.docs.iter().any(Document::dirty) || self.edit.is_some())
-                    || confirm_close();
+                let accepted = match self.allow_close(ctx, true) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.show_startup_error(format!("Chiusura sospesa. {error}"));
+                        false
+                    }
+                };
                 if accepted {
                     let mut disarmed = true;
                     if let Some(store) = &mut self.session {
@@ -1748,7 +1728,17 @@ impl Studio {
                             Ok(())
                         })();
                         match prepared {
-                            Ok(()) => return,
+                            Ok(()) => {
+                                if let Err(e) = self.clear_recovery() {
+                                    #[cfg(unix)]
+                                    if let Some(owner) = &self.instance {
+                                        let _ = owner.cancel_closing();
+                                    }
+                                    self.show_startup_error(format!("Chiusura sospesa. {e}"));
+                                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                                }
+                                return;
+                            }
                             Err(error) => {
                                 #[cfg(unix)]
                                 if let Some(owner) = &self.instance {
@@ -1951,6 +1941,19 @@ impl Studio {
             });
             match result {
                 Ok(()) => {
+                    // The armed update manifest now owns the freshest snapshot.
+                    if let Err(error) = self.clear_recovery() {
+                        if let Some(store) = &mut self.session {
+                            let _ = store.disarm();
+                        }
+                        #[cfg(unix)]
+                        if let Some(owner) = &self.instance {
+                            let _ = owner.cancel_closing();
+                        }
+                        self.show_startup_error(format!("Riavvio sospeso. {error}"));
+                        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                        return;
+                    }
                     self.ui.update_close_approved = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                     return;
@@ -1978,6 +1981,7 @@ impl Studio {
         if let Err(error) = self.receive_instance_requests(ctx) {
             self.show_startup_error(format!("Apertura nell’istanza esistente: {error}"));
         }
+        self.autorecover(ctx);
         // Only publish readiness after ALL keyboard, canvas, dialog and command
         // mutations in this frame. On-Quit installation has a separate explicit
         // approval above and is never driven by this periodic gate.

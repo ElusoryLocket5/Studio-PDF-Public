@@ -90,8 +90,15 @@ impl Engine {
 
     fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         use sha2::{Digest, Sha256};
-        let key: [u8; 32] = Sha256::digest(bytes).into();
-        let password = self.1.borrow().get(&key).cloned();
+        // The usual case is an empty password cache. Avoid hashing the entire
+        // PDF for each preview, hit test, thumbnail and text measurement.
+        let passwords = self.1.borrow();
+        let password = if passwords.is_empty() {
+            None
+        } else {
+            let key: [u8; 32] = Sha256::digest(bytes).into();
+            passwords.get(&key).cloned()
+        };
         Ok(self
             .0
             .load_pdf_from_byte_slice(bytes, password.as_deref())?)
@@ -128,6 +135,15 @@ impl Engine {
         } else {
             Ok(doc)
         }
+    }
+
+    pub fn allows_replacement(&self, bytes: &[u8]) -> Result<bool> {
+        let doc = self.open(bytes)?;
+        Ok(doc.signatures().is_empty()
+            && doc
+                .permissions()
+                .security_handler_revision()
+                .is_ok_and(|r| r == PdfSecurityHandlerRevision::Unprotected))
     }
 
     pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
@@ -445,8 +461,26 @@ impl History {
     }
 
     pub fn apply(&mut self, next: Snapshot) {
+        if Arc::ptr_eq(&next, &self.current) {
+            return;
+        }
         self.undo.push(std::mem::replace(&mut self.current, next));
         self.redo.clear();
+        self.trim(256 * 1024 * 1024, 64);
+    }
+
+    // Always retain one undo, even if a single PDF is larger than the budget.
+    fn trim(&mut self, budget: usize, steps: usize) {
+        let mut bytes = 0usize;
+        let mut keep = 0;
+        for version in self.undo.iter().rev().take(steps) {
+            bytes = bytes.saturating_add(version.len());
+            if keep > 0 && bytes > budget {
+                break;
+            }
+            keep += 1;
+        }
+        self.undo.drain(..self.undo.len() - keep);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -475,4 +509,22 @@ impl History {
         file.sync_all()?;
         Ok(())
     }
+}
+
+#[test]
+fn storico_limitato_per_byte_e_passaggi() {
+    let mut h = History::new(Arc::from([0u8; 32]));
+    for i in 1..=90 {
+        h.apply(Arc::from([i; 32]));
+    }
+    assert_eq!(h.undo.len(), 64);
+    h.trim(95, 64);
+    assert_eq!(h.undo.len(), 2);
+    assert!(h.undo() && h.undo() && !h.undo());
+    assert_eq!(h.current()[0], 88);
+    assert!(h.redo());
+    h.apply(Arc::from([7; 48]));
+    assert!(!h.can_redo());
+    h.trim(1, 1);
+    assert!(h.undo() && !h.undo());
 }

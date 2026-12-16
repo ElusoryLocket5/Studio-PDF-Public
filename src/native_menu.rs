@@ -10,10 +10,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem, NSMenuItemImportFromDeviceIdentifier,
-    NSPasteboard, NSPasteboardTypeString, NSTitlebarSeparatorStyle,
-    NSUserInterfaceItemIdentification, NSWindowTitleVisibility,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSMenuItemImportFromDeviceIdentifier, NSPasteboard, NSPasteboardTypeString,
+    NSTitlebarSeparatorStyle, NSUserInterfaceItemIdentification, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSString};
 use std::cell::{Cell, RefCell};
@@ -392,7 +392,9 @@ impl Controller {
         controller.add(mtm, &file, "Apri…", "open", "o", cmd);
         separator(mtm, &file);
         controller.add(mtm, &file, "Chiudi documento", "close", "w", cmd);
-        controller.add(mtm, &file, "Salva copia…", "save", "s", cmd);
+        controller.add(mtm, &file, "Salva", "save", "s", cmd);
+        controller.add(mtm, &file, "Salva con nome…", "saveas", "s", shift);
+        controller.add(mtm, &file, "Salva una copia…", "savecopy", "s", option);
         separator(mtm, &file);
         controller.add(mtm, &file, "Stampa…", "print", "p", cmd);
         separator(mtm, &file);
@@ -542,22 +544,33 @@ pub(super) fn about() {
     }
 }
 
-/// Native, app-owned confirmation. Only an explicit second-button response
-/// authorizes discarding edits; Return/default and every other result cancel.
-pub(super) fn confirm_close() -> Result<bool> {
+/// Only an explicit second button discards changes. Esc and unknown responses cancel.
+pub(super) fn confirm_close(name: &str) -> Result<super::saving::Decision> {
+    use super::saving::Decision;
     let mtm =
         MainThreadMarker::new().ok_or("La conferma di chiusura richiede il thread principale.")?;
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("Ci sono modifiche non salvate."));
+    alert.setMessageText(&NSString::from_str(&format!(
+        "Salvare le modifiche a «{name}»?"
+    )));
     alert.setInformativeText(&NSString::from_str(
-        "Per conservarle, premi Annulla e scegli Salva copia. Scarta modifiche chiude senza salvarle.",
+        "Se scegli Non salvare, le modifiche a questo documento andranno perse.",
     ));
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("Annulla"));
-    cancel.setKeyEquivalent(&NSString::from_str("\r"));
-    let discard = alert.addButtonWithTitle(&NSString::from_str("Scarta modifiche"));
+    let save = alert.addButtonWithTitle(&NSString::from_str("Salva"));
+    save.setKeyEquivalent(&NSString::from_str("\r"));
+    let discard = alert.addButtonWithTitle(&NSString::from_str("Non salvare"));
     discard.setKeyEquivalent(&NSString::from_str(""));
-    Ok(alert.runModal() == NSAlertSecondButtonReturn)
+    let cancel = alert.addButtonWithTitle(&NSString::from_str("Annulla"));
+    cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    let result = alert.runModal();
+    Ok(if result == NSAlertFirstButtonReturn {
+        Decision::Save
+    } else if result == NSAlertSecondButtonReturn {
+        Decision::Discard
+    } else {
+        Decision::Cancel
+    })
 }
 
 /// Idempotent; call from the first update after eframe has created its NSWindow.

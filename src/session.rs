@@ -145,6 +145,92 @@ impl Restored {
     }
 }
 
+// Keep PDFium and the UI on the main thread. The writer only receives
+// immutable Arcs and serializable data, without passwords, handles or views.
+struct SnapshotJob {
+    manifest: Manifest,
+    blobs: Vec<Snapshot>,
+}
+impl SnapshotJob {
+    fn capture(studio: &Studio) -> Result<Self> {
+        if studio.docs.is_empty()
+            || studio.docs.len() > MAX_DOCUMENTS
+            || studio.active >= studio.docs.len()
+        {
+            return Err("Troppi documenti per il recupero automatico.".into());
+        }
+        let mut blobs = Vec::new();
+        let mut documents = Vec::new();
+        let mut total = 0u64;
+        for (index, doc) in studio.docs.iter().enumerate() {
+            let pages = if doc.locked {
+                doc.locked_pages
+                    .ok_or("Numero di pagine del documento bloccato non disponibile.")?
+            } else {
+                match &studio.view {
+                    Some(v) if index == studio.active => v.pages,
+                    _ => studio.engine.page_count(doc.history.current())?,
+                }
+            };
+            if pages < 1 || doc.page < 0 || doc.page >= pages {
+                return Err("Pagina della sessione non valida.".into());
+            }
+            let mut blob = |suffix: &str, bytes: &Snapshot| -> Result<Blob> {
+                total = total
+                    .checked_add(bytes.len() as u64)
+                    .ok_or("Sessione troppo grande.")?;
+                if bytes.len() as u64 > MAX_PDF || total > MAX_TOTAL {
+                    return Err(
+                        "Sessione troppo grande per il ripristino sicuro; installazione sospesa."
+                            .into(),
+                    );
+                }
+                let name = format!("document-{index:03}-{suffix}.pdf");
+                blobs.push(bytes.clone());
+                Ok(Blob {
+                    name,
+                    bytes: bytes.len() as u64,
+                    sha256: String::new(),
+                })
+            };
+            let current = blob("current", doc.history.current())?;
+            let saved = blob("saved", &doc.saved)?;
+            documents.push(SavedDocument {
+                name: doc.name.clone(),
+                path: doc.path.clone(),
+                page: doc.page,
+                pages,
+                needs_save: doc.needs_save,
+                dirty: doc.dirty(),
+                current,
+                saved,
+                pending_edit: doc.pending_edit.clone(),
+            });
+        }
+        let manifest = Manifest {
+            schema: 1,
+            documents,
+            active: studio.active,
+            zoom: studio.zoom,
+            width_fit: studio.ui.width_fit,
+            facing: studio.ui.facing,
+            angle: studio.ui.angle,
+            home: studio.ui.home,
+            empty: studio.ui.empty,
+            tab: studio.ui.tab,
+            modify: studio.modify,
+            style: SavedStyle::capture(studio.ui.style),
+            edit: studio
+                .edit
+                .as_ref()
+                .map(|edit| edit.persisted(studio.ui.style))
+                .or_else(|| studio.current().pending_edit.clone()),
+        };
+
+        Ok(Self { manifest, blobs })
+    }
+}
+
 pub(super) struct Store {
     directory: PathBuf,
     _lock: fs::File,
@@ -481,72 +567,36 @@ impl Store {
         if !arm && self.cached.as_ref() == Some(&key) {
             return Ok(());
         }
+        let job = SnapshotJob::capture(studio)?;
+        self.publish(job, key, arm, old_armed)
+    }
+
+    fn publish(
+        &mut self,
+        job: SnapshotJob,
+        key: String,
+        arm: bool,
+        old_armed: Option<String>,
+    ) -> Result<()> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let generation = format!("checkpoint-{}-{stamp}", std::process::id());
         let staging = self.directory.join(format!(".pending-{generation}"));
         let destination = self.directory.join(&generation);
         create_private_directory(&staging)?;
         let result = (|| -> Result<Marker> {
-            let mut documents = Vec::new();
-            let mut total = 0u64;
-            for (index, doc) in studio.docs.iter().enumerate() {
-                let pages = if doc.locked {
-                    doc.locked_pages
-                        .ok_or("Numero di pagine del documento bloccato non disponibile.")?
-                } else {
-                    studio.engine.page_count(doc.history.current())?
-                };
-                if pages < 1 || doc.page < 0 || doc.page >= pages {
-                    return Err("Pagina della sessione non valida.".into());
-                }
-                let mut blob = |suffix: &str, bytes: &[u8]| -> Result<Blob> {
-                    total = total
-                        .checked_add(bytes.len() as u64)
-                        .ok_or("Sessione troppo grande.")?;
-                    if bytes.len() as u64 > MAX_PDF || total > MAX_TOTAL {
-                        return Err("Sessione troppo grande per il ripristino sicuro; installazione sospesa.".into());
-                    }
-                    let name = format!("document-{index:03}-{suffix}.pdf");
-                    write_private(&staging.join(&name), bytes)?;
-                    Ok(Blob {
-                        name,
-                        bytes: bytes.len() as u64,
-                        sha256: digest(bytes),
-                    })
-                };
-                let current = blob("current", doc.history.current())?;
-                let saved = blob("saved", &doc.saved)?;
-                documents.push(SavedDocument {
-                    name: doc.name.clone(),
-                    path: doc.path.clone(),
-                    page: doc.page,
-                    pages,
-                    needs_save: doc.needs_save,
-                    dirty: doc.dirty(),
-                    current,
-                    saved,
-                    pending_edit: doc.pending_edit.clone(),
-                });
+            let SnapshotJob {
+                mut manifest,
+                blobs,
+            } = job;
+            for (blob, data) in manifest
+                .documents
+                .iter_mut()
+                .flat_map(|d| [&mut d.current, &mut d.saved])
+                .zip(blobs)
+            {
+                write_private(&staging.join(&blob.name), &data)?;
+                blob.sha256 = digest(&data);
             }
-            let manifest = Manifest {
-                schema: 1,
-                documents,
-                active: studio.active,
-                zoom: studio.zoom,
-                width_fit: studio.ui.width_fit,
-                facing: studio.ui.facing,
-                angle: studio.ui.angle,
-                home: studio.ui.home,
-                empty: studio.ui.empty,
-                tab: studio.ui.tab,
-                modify: studio.modify,
-                style: SavedStyle::capture(studio.ui.style),
-                edit: studio
-                    .edit
-                    .as_ref()
-                    .map(|edit| edit.persisted(studio.ui.style))
-                    .or_else(|| studio.current().pending_edit.clone()),
-            };
             let bytes = serde_json::to_vec(&manifest)?;
             if bytes.len() as u64 > MAX_MANIFEST {
                 return Err("Bozza/sessione troppo grande; installazione sospesa.".into());
@@ -783,10 +833,14 @@ impl Studio {
         self.session_initialized = true;
         let result = (|| -> Result<()> {
             let mut store = Store::open(directory()?)?;
-            if let Some(restored) = store.restore(ctx, &self.engine)? {
+            let update = store.restore(ctx, &self.engine)?;
+            let recovered = update.is_some();
+            if let Some(restored) = update {
                 restored.apply(self);
             }
+            let recovery_path = store.directory.join("Recovery");
             self.session = Some(store);
+            self.recovery = Some(Recovery::open(recovery_path, self, ctx, recovered)?);
             Ok(())
         })();
         if let Err(error) = result {
@@ -845,6 +899,191 @@ impl Studio {
     }
 }
 
+// Separate from the updater store. A crash must never arm an update, and
+// an interrupted background write must leave the preceding snapshot usable.
+type Writer = std::thread::JoinHandle<(Store, std::result::Result<(), String>)>;
+pub(super) struct Recovery {
+    store: Option<Store>,
+    writer: Option<Writer>,
+    due: std::time::Instant,
+    interval: u64,
+    dirty: bool,
+    failed: bool,
+}
+
+impl Recovery {
+    fn open(path: PathBuf, studio: &mut Studio, ctx: &Context, updated: bool) -> Result<Self> {
+        let mut store = Store::open(path)?;
+        let interval = read_private(&store.directory.join("interval"), 8)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|s| matches!(s, 5 | 10 | 30 | 60))
+            .unwrap_or(10);
+        let mut dirty = false;
+        if !updated {
+            if let Some(snapshot) = store.restore(ctx, &studio.engine)? {
+                snapshot.apply(studio);
+                // Keep the marker armed until an explicit save/discard or a newer
+                // atomic snapshot. A second crash even before paint is recoverable.
+                store.armed = store.pending_adoption.take();
+                studio.status="Sessione recuperata dopo una chiusura imprevista. Controlla le modifiche prima di salvarle.".into();
+                studio.ui.tip = Some(ctx.input(|i| i.time) + 10.);
+                dirty = true;
+            }
+        } else if let Some(old) = store.marker("resume.json")? {
+            store.generation = Some(old.generation.clone());
+            store.armed = Some(old);
+            dirty = true;
+        }
+        Ok(Self {
+            store: Some(store),
+            writer: None,
+            due: std::time::Instant::now(),
+            interval,
+            dirty,
+            failed: false,
+        })
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(thread) = self.writer.take() {
+            let (store, result) = thread
+                .join()
+                .map_err(|_| "Scrittura della copia di recupero interrotta.")?;
+            self.store = Some(store);
+            result?;
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        self.finish()?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or("Salvataggio di recupero non disponibile.")?;
+        store.disarm()?;
+        if let Some(generation) = store.generation.take().filter(|g| valid_generation(g)) {
+            let _ = fs::remove_file(store.directory.join("prepared.json"));
+            let _ = fs::remove_dir_all(store.directory.join(generation));
+        }
+        self.dirty = false;
+        store.cached = None;
+        Ok(())
+    }
+
+    fn tick(&mut self, studio: &Studio, ctx: &Context) -> Result<()> {
+        use std::time::{Duration, Instant};
+        if let Some(worker) = &self.writer {
+            if !worker.is_finished() {
+                ctx.request_repaint_after(Duration::from_millis(400));
+                return Ok(());
+            }
+            self.finish()?;
+        }
+        if studio.ui.empty || (!studio.docs.iter().any(Document::dirty) && studio.edit.is_none()) {
+            if self.dirty {
+                self.clear()?;
+            }
+            self.due = Instant::now();
+            return Ok(());
+        }
+        let now = Instant::now();
+        if self.due > now {
+            ctx.request_repaint_after(self.due - now);
+            return Ok(());
+        }
+        self.due = now + Duration::from_secs(self.interval);
+        ctx.request_repaint_after(Duration::from_secs(self.interval));
+        let key = Store::fingerprint(studio)?;
+        let state = self
+            .store
+            .as_ref()
+            .ok_or("Recupero automatico non disponibile.")?;
+        if state.cached.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        let job = SnapshotJob::capture(studio)?;
+        let mut store = self.store.take().unwrap();
+        let wake = ctx.clone();
+        self.dirty = true;
+        self.writer = Some(
+            std::thread::Builder::new()
+                .name("studio-pdf-recovery".into())
+                .spawn(move || {
+                    let result = store
+                        .publish(job, key, true, None)
+                        .map_err(|e| e.to_string());
+                    wake.request_repaint();
+                    (store, result)
+                })?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn interval(&self) -> u64 {
+        self.interval
+    }
+    pub(super) fn set_interval(&mut self, secs: u64) -> Result<()> {
+        if !matches!(secs, 5 | 10 | 30 | 60) {
+            return Err("Intervallo di recupero non valido.".into());
+        }
+        self.finish()?;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or("Cartella di recupero non disponibile.")?;
+        let tmp = store.directory.join(format!(
+            "interval-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        write_private(&tmp, secs.to_string().as_bytes())?;
+        fs::rename(tmp, store.directory.join("interval"))?;
+        self.interval = secs;
+        self.due = std::time::Instant::now();
+        Ok(())
+    }
+}
+
+impl Studio {
+    pub(super) fn autorecover(&mut self, ctx: &Context) {
+        if self.session_restore_pending() || self.ui.update_close_approved {
+            return;
+        }
+        if let Some(mut recovery) = self.recovery.take() {
+            match recovery.tick(self, ctx) {
+                Err(error) => {
+                    if !recovery.failed {
+                        self.status =
+                            format!("Recupero automatico sospeso. Salva il documento. {error}");
+                        self.error = true;
+                        self.ui.tip = Some(ctx.input(|i| i.time) + 12.);
+                    }
+                    recovery.failed = true;
+                    ctx.request_repaint_after(std::time::Duration::from_secs(10));
+                }
+                Ok(()) => recovery.failed = false,
+            }
+            self.recovery = Some(recovery);
+        }
+    }
+
+    pub(super) fn clear_recovery(&mut self) -> Result<()> {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.clear()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn recovery_changed(&mut self) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.due = std::time::Instant::now();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,6 +1111,59 @@ mod tests {
 
     fn app() -> Result<Studio> {
         Ok(Studio::new(Engine::load(&library()?)?, false, None))
+    }
+
+    #[test]
+    fn crash_recovery_keeps_unsaved_pdf_and_active_text_until_explicit_save() -> Result<()> {
+        let temp = TestDirectory::new("recovery")?;
+        let ctx = Context::default();
+        let dir = temp.session();
+        let mut before = app()?;
+        let original = before.engine.blank()?;
+        before.open_doc(&ctx, "Test", original.clone())?;
+        let changed = before.engine.insert_text(
+            &original,
+            0,
+            [50., 200.],
+            "Prima",
+            TextStylePdf::default(),
+        )?;
+        before.change(&ctx, changed.clone(), "")?;
+        before.modify = true;
+        before.action(&ctx, Action::AddText([49., 150.]))?;
+        before.edit.as_mut().unwrap().new = "Bozza ancora aperta".to_string();
+        let mut r = Recovery::open(dir.clone(), &mut before, &ctx, false)?;
+        r.set_interval(5)?;
+        r.tick(&before, &ctx)?;
+        r.finish()?;
+        let first = r.store.as_ref().unwrap().marker("resume.json")?.unwrap();
+        r.due = std::time::Instant::now();
+        r.tick(&before, &ctx)?;
+        assert!(r.writer.is_none());
+        before.edit.as_mut().unwrap().new.push('!');
+        r.due = std::time::Instant::now();
+        r.tick(&before, &ctx)?;
+        r.finish()?;
+        assert_ne!(
+            r.store.as_ref().unwrap().marker("resume.json")?.unwrap(),
+            first
+        );
+        drop(r);
+        for attempt in 0..2 {
+            let mut after = app()?;
+            let mut read = Recovery::open(dir.clone(), &mut after, &ctx, false)?;
+            assert_eq!(read.interval(), 5);
+            assert!(after.current().dirty());
+            assert_eq!(after.current().history.current().as_ref(), changed.as_ref());
+            assert_eq!(after.current().saved.as_ref(), original.as_ref());
+            assert_eq!(after.edit.as_ref().unwrap().new, "Bozza ancora aperta!");
+            if attempt == 1 {
+                read.clear()?;
+            }
+        }
+        assert!(!dir.join("resume.json").exists());
+        assert!(!dir.join("prepared.json").exists());
+        Ok(())
     }
 
     #[test]

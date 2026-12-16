@@ -33,6 +33,22 @@ impl Studio {
                     glass::MaterialKind::Opaque => "Superfici opache per rispettare accessibilità e contrasto.",
                 }).small().color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)));
                 ui.separator();
+                if let Some(recovery)=&mut self.recovery {
+                    ui.label(RichText::new("Recupero automatico").strong());
+                    let mut secs=recovery.interval();
+                    ui.horizontal(|ui|{
+                        ui.label("Conserva una bozza privata ogni");
+                        egui::ComboBox::from_id_salt("intervallo-recupero")
+                            .selected_text(format!("{secs} s")).show_ui(ui,|ui|{
+                                for n in [5,10,30,60] {ui.selectable_value(&mut secs,n,format!("{n} s"));}
+                            });
+                    });
+                    if secs!=recovery.interval(){
+                        if let Err(e)=recovery.set_interval(secs){self.ui.update_error=Some(e.to_string());}
+                    }
+                    ui.small("L’originale cambia solo quando premi Salva. Applica le modifiche nell’editor foto per includerle nella bozza.");
+                    ui.separator();
+                }
                 #[cfg(target_os = "macos")]
                 {
                     ui.label(RichText::new("Aggiornamenti").strong());
