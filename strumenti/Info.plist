@@ -14,6 +14,31 @@
 	<string>local.studiopdf.pilot</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Elabora in lotto con Studio PDF…</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>studioPDFBatch</string>
+			<key>NSPortName</key>
+			<string>Studio PDF</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
+			<key>NSServiceDescription</key>
+			<string>Prepara i PDF selezionati per la conversione in lotto. Scegli la cartella e conferma prima di avviare.</string>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -34,9 +59,9 @@
 		</dict>
 	</array>
 	<key>CFBundleShortVersionString</key>
-	<string>2.3.0</string>
+	<string>2.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>64</string>
+	<string>65</string>
 	<key>CFBundleIconFile</key>
 	<string>StudioPDF.icns</string>
 	<key>LSMinimumSystemVersion</key>
