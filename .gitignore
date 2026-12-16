@@ -1,0 +1,17 @@
+/target/
+/vendor/
+/.venv/
+__pycache__/
+.DS_Store
+.env
+.env.*
+*.p12
+*.pfx
+*.key
+*.pem
+*.keychain*
+*.dylib
+*.dll
+/output/*.zip
+/output/*.dmg
+/output/storico/

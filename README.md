@@ -1,2 +1,31 @@
-# Studio-PDF-Public
-Editor PDF per macOS in Rust. Sorgenti e aggiornamenti pubblici firmati.
+# Studio PDF
+
+Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision.
+
+- Modifica e trasferimento di testo, immagini e oggetti fra documenti.
+- Pannello immagini con misure, blocco delle dimensioni e proporzioni mantenute.
+- Editor fotografico locale: ritaglio, rotazione, timbro clone e maschera alpha.
+- Menu macOS, inserimento da iPhone/iPad e comandi di zoom.
+- Aspetto Classico o Liquid Glass, conservando la disposizione dei comandi.
+- Aggiornamenti firmati tramite un canale pubblico, senza token GitHub.
+
+Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
+Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
+
+L’app richiede macOS 13 o successivo. Lo sfondo automatico usa Vision da macOS 14;
+le modifiche manuali restano disponibili sulle versioni supportate precedenti.
+I PDF firmati o protetti hanno limitazioni di modifica. La firma remota E-Sign e
+la conformità PDF/A non sono certificate da questo progetto.
+
+L’elaborazione fotografica avviene sul dispositivo. Una modifica raster produce
+RGBA a 8 bit; non garantisce di conservare il profilo ICC o la profondità colore
+originaria. L’editor fotografico va applicato o annullato prima di installare un
+aggiornamento. Il recupero dei documenti durante un aggiornamento non sostituisce
+il salvataggio dei propri file e non copre interruzioni forzate del processo.
+
+Questo repository contiene sorgenti, test e campioni sintetici. Non contiene
+cronologie di lavoro precedenti, documenti personali, credenziali, chiavi di
+firma o screenshot di applicazioni di terzi.
+
+Codice del progetto sotto [GPL-3.0](LICENSE). Dipendenze e campioni con font
+incorporati sono descritti in [THIRD_PARTY.md](THIRD_PARTY.md).
