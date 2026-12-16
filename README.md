@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.7/Studio-PDF-2.0.7-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.7 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.8/Studio-PDF-2.0.8-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.7 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -38,7 +38,7 @@
 | [![Barra del testo con ricerca e anteprima del carattere](strumenti/studio-caratteri.png)](strumenti/studio-caratteri.png) | [![Editor foto con ritaglio, timbro clone e strumenti per lo sfondo](strumenti/studio-editor.png)](strumenti/studio-editor.png) |
 | Fai doppio clic su una riga e scegli il carattere dall’anteprima. Con **¶** puoi riunire più righe e regolare rientri, allineamento e interlinea. | Apri **Modifica immagine → Apri editor foto…**. Ritaglia, clona una zona o rimuovi lo sfondo. Confronta il risultato con l’originale e conferma con **Applica foto**. |
 
-<sub>Schermate di Studio PDF 2.0.7 su documenti di esempio. Fai clic sulle immagini per ingrandirle.</sub>
+<sub>Schermate di Studio PDF 2.0.8 su documenti di esempio. Fai clic sulle immagini per ingrandirle.</sub>
 
 - **Liquid Glass** · La selezione scorre tra le schede e i pannelli si aprono dal lato dei comandi. Durante il trascinamento il contorno segue il puntatore. Per disattivare questi movimenti usa **Riduci movimento** in macOS o scegli **Classico**.
 - **Colori** · Scegli **A** per il testo o la freccia accanto ad **ab** per l’evidenziatore. Ogni tavolozza offre 56 colori e **Altri colori…** per una tinta personalizzata. Per le evidenziazioni a mano libera usa la freccia accanto a **Commento → Evidenzia**.
@@ -102,6 +102,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.8
+
+- **Grafica e testo** · Puoi ridimensionare i simboli circolari riconosciuti insieme al loro bordo. Quando modifichi una scritta o un bollino, Studio PDF preserva i colori del resto della pagina e mantiene separate le numerazioni. Se non riesce a isolare la modifica, la interrompe.
+- **Liquid Glass** · In **Impostazioni** scegli **Ambra**, **Blu** o **Giada**. Il colore si applica ai comandi e lascia invariato il PDF. Le barre laterali iniziano entrambe sotto le schede. Le dieci icone della Home distinguono anche la creazione di un PDF vuoto dall’unione di più file.
+- **Editor foto** · **Rimuovi sfondo automaticamente** rifinisce i contorni e attenua gli aloni. Per una foto su fondo a tinta unita prova **Sfondo uniforme**. Il comando parte dai margini e conserva le aree chiuse. Controlla l’anteprima e usa **Ripristina bordi** per recuperare i dettagli prima di applicare il risultato.
 
 ### 2.0.7
 
