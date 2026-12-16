@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.0.13   /   macOS 13 o successivo
+STUDIO PDF   /   2.1.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.1.0
+
+Apri Compila e Firma → Firma o E-Sign → La mia firma. In Trackpad porta il puntatore sul riquadro, premi Spazio e firma con il dito senza premere. In iPhone o iPad scegli Aggiungi disegno e tocca Fine sul dispositivo. Puoi usare Apple Pencil su un iPad compatibile. Per Continuity servono lo stesso account Apple con autenticazione a due fattori, Wi-Fi e Bluetooth.
+
+Puoi anche importare una foto, togliere il bianco della carta, ruotarla, ritagliare i margini o ripristinare l’originale. Controlla l’anteprima e scegli Posiziona. Un clic inserisce la firma, un trascinamento sceglie la dimensione. Il profilo si salva sul Mac solo su richiesta. La firma grafica è distinta dalla firma digitale con certificato.
 
 NOVITÀ DELLA VERSIONE 2.0.13
 
