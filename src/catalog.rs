@@ -242,11 +242,11 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "xlsx",
-        "Esporta righe e numeri di pagina in Excel. Le tabelle riconosciute hanno un foglio dedicato.",
+        "Esporta la trascrizione originale e le tabelle riconosciute. Nel foglio Dati puoi calcolare importi e percentuali.",
     ),
     (
         "pptx",
-        "Crea una diapositiva per pagina come immagine, con le proporzioni originali.",
+        "Crea diapositive con testo modificabile o conserva ogni pagina come immagine.",
     ),
     ("text", "Fai clic sul foglio e scrivi una riga di testo."),
     (

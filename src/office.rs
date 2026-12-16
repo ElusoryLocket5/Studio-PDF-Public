@@ -1,5 +1,7 @@
 //! Esportazioni OOXML locali con testo, immagini e tabelle.
 use super::*;
+mod excel;
+mod presentation;
 use std::io::Cursor;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
@@ -27,6 +29,7 @@ pub enum Office {
     WordTables,
     Excel,
     Slides,
+    SlideImages,
 }
 struct Parts {
     zip: ZipWriter<Cursor<Vec<u8>>>,
@@ -157,9 +160,7 @@ impl Word {
     }
 }
 
-fn word_style(first: &PdfPageTextChar<'_>, scale: f32) -> (String, f32) {
-    let name = first.font_name();
-    let lower = name.to_ascii_lowercase();
+fn family_name(name: &str) -> String {
     let family = name
         .rsplit('+')
         .next()
@@ -173,7 +174,12 @@ fn word_style(first: &PdfPageTextChar<'_>, scale: f32) -> (String, f32) {
         "AptosDisplay" => "Aptos Display",
         other => other,
     };
-    let family = escape(family).replace('"', "&quot;");
+    escape(family).replace('"', "&quot;")
+}
+fn word_style(first: &PdfPageTextChar<'_>, scale: f32) -> (String, f32) {
+    let name = first.font_name();
+    let lower = name.to_ascii_lowercase();
+    let family = family_name(&name);
     let bold = if lower.contains("bold") || first.font_is_bold_reenforced() {
         "<w:b/>"
     } else {
@@ -625,6 +631,7 @@ impl Table<'_> {
 
 #[derive(Default)]
 struct Tables {
+    data: excel::Data,
     body: String,
     row: usize,
     count: usize,
@@ -632,8 +639,9 @@ struct Tables {
 }
 
 impl Tables {
-    fn append(&mut self, lines: &[Row], page: i32) {
+    fn append(&mut self, lines: &[Row], page: i32) -> Result<()> {
         for table in detect_tables(lines) {
+            self.data.append(&table, page)?;
             self.count += 1;
             self.columns = self.columns.max(table.reference.len());
             for row in table.rows {
@@ -646,12 +654,13 @@ impl Tables {
                 for (col, value) in table.values(row).into_iter().enumerate() {
                     let Some(value) = value else { continue };
                     let key = column(col + 3);
-                    let value = escape(value);
+                    let value = excel::literal(value);
                     self.body.push_str(&format!(r#"<c r="{key}{n}" t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>"#));
                 }
                 self.body.push_str("</row>");
             }
         }
+        Ok(())
     }
     fn xml(&self, ns: &str) -> String {
         let mut headings = String::from(
@@ -692,7 +701,9 @@ impl Engine {
             return Err("Documento senza pagine.".into());
         }
         match format {
-            Office::Slides => self.slides(bytes, count),
+            Office::Slides | Office::SlideImages => {
+                self.slides(bytes, &doc, format == Office::Slides)
+            }
             Office::Word | Office::WordPages | Office::WordTables => self.word(bytes, &doc, format),
             Office::Excel => self.excel(&doc),
         }
@@ -711,10 +722,19 @@ impl Engine {
                 if n > 1_048_576 || line.encode_utf16().count() > 32_767 {
                     return Err("Testo troppo lungo per Excel. Esporta in TXT.".into());
                 }
-                let s = escape(line);
+                let s = excel::literal(line);
                 body.push_str(&format!(r#"<row r="{n}"><c r="A{n}"><v>{}</v></c><c r="B{n}" t="inlineStr"><is><t xml:space="preserve">{s}</t></is></c></row>"#,i+1));
             }
-            tables.append(&page_rows(&page)?, i + 1);
+            tables.append(&page_rows(&page)?, i + 1)?;
+            if body
+                .len()
+                .saturating_add(tables.body.len().saturating_mul(2))
+                > 360 * 1024 * 1024
+            {
+                return Err(
+                    "Esportazione Excel troppo grande. Dividi il documento in più parti.".into(),
+                );
+            }
             if tables.row >= 1_048_576 {
                 return Err("Troppe righe per Excel. Dividi il documento in più parti.".into());
             }
@@ -729,6 +749,10 @@ impl Engine {
         if tables.count > 0 {
             sheets.push_str(r#"<sheet name="Tabelle" sheetId="2" r:id="rId2"/>"#);
             relationships.push_str(&rel(2, "worksheet", "worksheets/sheet2.xml"));
+            sheets.push_str(r#"<sheet name="Dati" sheetId="3" r:id="rId3"/>"#);
+            relationships.push_str(&rel(3, "worksheet", "worksheets/sheet3.xml"));
+            relationships.push_str(&rel(4, "styles", "styles.xml"));
+            tables.data.write(&mut p, ns)?;
             p.xml(
                 "xl/worksheets/sheet2.xml",
                 "spreadsheetml.worksheet",
@@ -746,7 +770,8 @@ impl Engine {
         p.xml("xl/worksheets/sheet1.xml","spreadsheetml.worksheet",&format!(r#"<worksheet xmlns="{ns}"><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="2" width="105" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Pagina</t></is></c><c r="B1" t="inlineStr"><is><t>Testo</t></is></c></row>{body}</sheetData><autoFilter ref="A1:B{}"/></worksheet>"#,row+1))?;
         p.finish()
     }
-    fn slides(&self, bytes: &[u8], count: i32) -> Result<Vec<u8>> {
+    fn slides(&self, bytes: &[u8], doc: &PdfDocument<'_>, editable: bool) -> Result<Vec<u8>> {
+        let count = doc.pages().len();
         let mut p = Parts::new("ppt/presentation.xml")?;
         let ns = format!(r#"xmlns:p="{PRESENTATION}" xmlns:a="{DRAWING}" xmlns:r="{OFFICE}""#);
         let mut ids = String::new();
@@ -796,6 +821,15 @@ impl Engine {
                 (img.height() as f64 * scale) as i64,
             );
             let (x, y) = ((width - w) / 2, (height - h) / 2);
+            let layers = if editable {
+                let page = doc.pages().get(i as i32 - 1)?;
+                presentation::editable(&page, &img, [x, y], w)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let (img, shapes) = layers.unwrap_or((img, String::new()));
             let mut data = Cursor::new(Vec::new());
             img.write_to(&mut data, image::ImageFormat::Png)?;
             p.put(&format!("ppt/media/page{i}.png"), data.get_ref())?;
@@ -808,7 +842,7 @@ impl Engine {
             let sr = rel(1, "slideLayout", "../slideLayouts/slideLayout1.xml")
                 + &rel(2, "image", &format!("../media/page{i}.png"));
             p.rels(&format!("ppt/slides/_rels/slide{i}.xml.rels"), &sr)?;
-            p.xml(&format!("ppt/slides/slide{i}.xml"),"presentationml.slide",&format!(r#"<p:sld {ns}><p:cSld><p:spTree>{GROUP}<p:pic><p:nvPicPr><p:cNvPr id="2" name="Pagina {i}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld></p:sld>"#))?;
+            p.xml(&format!("ppt/slides/slide{i}.xml"),"presentationml.slide",&format!(r#"<p:sld {ns}><p:cSld><p:spTree>{GROUP}<p:pic><p:nvPicPr><p:cNvPr id="2" name="Pagina {i}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>{shapes}</p:spTree></p:cSld></p:sld>"#))?;
         }
         p.rels("ppt/_rels/presentation.xml.rels", &rels)?;
         p.xml("ppt/presentation.xml","presentationml.presentation.main",&format!(r#"<p:presentation {ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="{width}" cy="{height}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#))?;
@@ -874,5 +908,137 @@ fn word_keeps_a_numbered_scan_and_omits_only_the_ocr_background() -> Result<()> 
         inspect(engine.office(&numbered, mode)?, "17", true)?;
         inspect(engine.office(&ocr, mode)?, "Testo riconosciuto", false)?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn read_part(bytes: &[u8], name: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    let mut value = Vec::new();
+    archive.by_name(name)?.read_to_end(&mut value)?;
+    Ok(value)
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn excel_tabelle_numeriche_filtrabili_e_copia_letterale() -> Result<()> {
+    let e = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+    let mut doc = e.blank()?;
+    for (row, cells) in [
+        ["Codice", "Località", "Valore", "IVA"],
+        ["12345", "A & B", "1.234,56", "22%"],
+        ["00912", "=2+2", "12,50", "4,5%"],
+        ["", "", "", ""],
+        ["Nome", "Anno", "Prezzo", ""],
+        ["Anna", "2014", "36,99", ""],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (col, value) in cells.iter().enumerate() {
+            if !value.is_empty() {
+                let y = if row >= 4 { 640. } else { 780. };
+                doc = e.insert_text(
+                    &doc,
+                    0,
+                    [34. + col as f32 * 124., y - row as f32 * 26.],
+                    value,
+                    Style::default(),
+                )?;
+            }
+        }
+    }
+    let bytes = e.office(&doc, Office::Excel)?;
+    let part = |name| -> Result<String> { Ok(String::from_utf8(read_part(&bytes, name)?)?) };
+    let raw = part("xl/worksheets/sheet2.xml")?;
+    let sheet = part("xl/worksheets/sheet3.xml")?;
+    assert!(raw.contains(">1.234,56</t>"));
+    for expected in [
+        r#"r="A3" t="inlineStr""#,
+        r#"r="C3" s="3" t="n"><v>1234.56</v>"#,
+        r#"r="D3" s="15" t="n"><v>0.22</v>"#,
+        "00912",
+        "A &amp; B",
+        ">=2+2</t>",
+        "<v>0.045</v>",
+        r#"<tableParts count="2">"#,
+    ] {
+        assert!(sheet.contains(expected), "{expected} assente: {sheet}");
+    }
+    assert!(!sheet.contains("<f>"));
+    let first = part("xl/tables/table1.xml")?;
+    assert!(first.contains(r#"<autoFilter ref="A2:D4"/>"#));
+    assert!(first.contains(r#"name="Località""#));
+    assert!(part("xl/tables/table2.xml")?.contains(r#"ref="A7:C8""#));
+    assert!(part("xl/styles.xml")?.contains(r#"<cellXfs count="22""#));
+    assert!(part("xl/worksheets/_rels/sheet3.xml.rels")?.contains("../tables/table2.xml"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn power_point_testo_modificabile_senza_duplicati_o_ocr_invisibile() -> Result<()> {
+    let e = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        120,
+        80,
+        image::Rgb([49, 86, 129]),
+    ));
+    let original = e.image_document(&image, [600., 400.])?;
+    let title = Style {
+        face: Typeface::Bold,
+        size: 27.,
+        rgb: [244, 219, 127],
+    };
+    let pdf = e.insert_text(&original, 0, [48., 312.], "Città & Mare", title)?;
+    let pdf = e.insert_text(&pdf, 0, [45., 250.], "Seconda riga", Style::default())?;
+    let slide = |bytes: &[u8]| -> Result<String> {
+        Ok(String::from_utf8(read_part(
+            bytes,
+            "ppt/slides/slide1.xml",
+        )?)?)
+    };
+    let editable = e.office(&pdf, Office::Slides)?;
+    let xml = slide(&editable)?;
+    for expected in [
+        r#"<a:t>Città &amp; Mare</a:t>"#,
+        r#"b="1""#,
+        r#"<a:srgbClr val="F4DB7F"/>"#,
+        r#"<a:t>Seconda riga</a:t>"#,
+    ] {
+        assert!(xml.contains(expected), "{xml}");
+    }
+    assert_eq!(xml.matches("<p:sp>").count(), 2);
+    let png = read_part(&editable, "ppt/media/page1.png")?;
+    let background = image::load_from_memory(&png)?.into_rgba8();
+    let reference = e.render_page(&original, 0, 1680)?;
+    assert!(
+        background.as_raw() == reference.as_raw(),
+        "Lo sfondo deve contenere solo la grafica"
+    );
+    let masked = e.cover(&pdf, 0, [45., 300., 360., 364.])?;
+    let partial = slide(&e.office(&masked, Office::Slides)?)?;
+    assert!(!partial.contains("Città"));
+    assert!(partial.contains("Seconda riga"));
+    let rotated = e.page_op(&pdf, 0, PageOp::Rotate)?;
+    assert!(!slide(&e.office(&rotated, Office::Slides)?)?.contains("<p:sp>"));
+    let exact = e.office(&pdf, Office::SlideImages)?;
+    assert!(!slide(&exact)?.contains("<p:sp>"));
+    assert!(
+        image::load_from_memory(&read_part(&exact, "ppt/media/page1.png")?)?
+            .into_rgba8()
+            .as_raw()
+            == e.render_page(&pdf, 0, 1680)?.as_raw()
+    );
+    let (ocr, _) = e.searchable_pdf(
+        &original,
+        &[vec![OcrLine {
+            text: "Livello invisibile".into(),
+            bounds: [0.1, 0.5, 0.8, 0.56],
+        }]],
+    )?;
+    let hidden = slide(&e.office(&ocr, Office::Slides)?)?;
+    assert!(!hidden.contains("invisibile") && !hidden.contains("<p:sp>"));
     Ok(())
 }

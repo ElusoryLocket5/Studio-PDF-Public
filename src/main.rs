@@ -1740,15 +1740,19 @@ impl Studio {
             }
             return false;
         }
-        if self.ui.dialog.is_some() || self.ui.settings_open {
+        if self.ui.dialog.is_some() {
             return false;
         }
         if self.ui.capture.is_none() {
             match self.update_installation_pending() {
                 Ok(true) => {
+                    // Preferences are applied at the control itself. This window
+                    // has no draft and must not hide a ready installer forever.
+                    let settings = std::mem::take(&mut self.ui.settings_open);
                     return match self.checkpoint_session(false) {
                         Ok(()) => true,
                         Err(error) => {
+                            self.ui.settings_open = settings;
                             self.ui.update_error = Some(format!("Installazione sospesa: {error}"));
                             false
                         }
@@ -1761,7 +1765,7 @@ impl Studio {
                 }
             }
         }
-        !self.docs.iter().any(Document::dirty) && self.edit.is_none()
+        !self.ui.settings_open && !self.docs.iter().any(Document::dirty) && self.edit.is_none()
     }
 
     fn draw(&mut self, ctx: &Context) {

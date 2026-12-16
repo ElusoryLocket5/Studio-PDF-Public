@@ -4,6 +4,8 @@ use studio_pdf::{crypto, esign, security};
 
 #[derive(Default)]
 pub(super) struct Extra {
+    pub batch: Option<commands::batch::Job>,
+    pub batch_files: Vec<PathBuf>,
     pub flags: [bool; 8],
     #[cfg(target_os = "macos")]
     pub ocr: Option<vision::Job>,
@@ -195,13 +197,23 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             cancel = ui.add_sized([70., 26.], Button::new("Chiudi")).clicked();
             return;
         }
+        if let Some(job) = &d.extra.batch {
+            cancel = ui
+                .add_sized(
+                    [92., 26.],
+                    Button::new(if job.done { "Chiudi" } else { "Interrompi" }),
+                )
+                .clicked();
+            return;
+        }
         let show_ok = d.cmd != "insert";
         #[cfg(target_os = "macos")]
         let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
         let title = match d.cmd {
             "quick-signature" | "quick-text" => "Posiziona",
             "ocr" | "ocrimage" | "ocrselected" => "Avvia",
-            "ocrprogress" | "wordformat" => "Salva…",
+            "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
+            "batch" => "Avvia",
             _ => "OK",
         };
         let accepted = show_ok

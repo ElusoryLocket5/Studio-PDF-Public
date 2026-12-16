@@ -105,6 +105,10 @@ fn preserve_metadata(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn write_copy(path: &Path, data: &[u8]) -> Result<()> {
+    write_pdf(path, data, None)
+}
+
 fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = path
@@ -165,7 +169,7 @@ fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
     }
     #[cfg(unix)]
     fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| {
-        format!("PDF scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}")
+        format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}")
     })?;
     Ok(())
 }

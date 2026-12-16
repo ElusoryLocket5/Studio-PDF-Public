@@ -1063,7 +1063,7 @@ impl Studio {
             ("PDF a Excel", "excel", "xlsx"),
             ("Aggiungi\ncommento", "comment", "comment"),
             ("Proteggi il tuo\nPDF", "lock", "protect"),
-            ("In lotto", "spread", ""),
+            ("In lotto", "spread", "batch"),
             ("Personalizza", "", ""),
         ]
         .into_iter()
@@ -1900,6 +1900,14 @@ impl Studio {
                         #[cfg(target_os = "macos")]
                         "ocrprogress" => {
                             if let Some(job)=d.extra.ocr.as_mut(){job.draw(ui,&self.engine)}
+                        }
+                        "batch"=>commands::batch::draw(ui,d),
+                        "pptxformat"=>{
+                            workflows::section_title(ui,"Come vuoi usare la presentazione?");
+                            ui.radio_value(&mut d.extra.choice,0,"Modificare il testo");
+                            ui.small("Le scritte orizzontali compatibili diventano caselle di testo. I caratteri e gli spazi possono variare. Scansioni e contenuti complessi restano immagini.");
+                            ui.radio_value(&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
+                            ui.small("Crea una diapositiva per pagina come immagine, con le proporzioni originali.");
                         }
                         "wordformat" => {
                             workflows::section_title(ui,"Come vuoi usare il documento Word?");

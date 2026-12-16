@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod batch;
 use std::io::{Cursor, Write};
 use studio_pdf::PageOp as Op;
 pub(super) fn store(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -168,6 +169,10 @@ impl Studio {
         self.status = catalog::help(cmd).into();
     }
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
+        if c == "batch" {
+            self.ask("batch", "In lotto", "");
+            return Ok(());
+        }
         if c == "versions" {
             return self.show_versions();
         }
@@ -232,6 +237,7 @@ impl Studio {
                     | "mergehome"
                     | "docx"
                     | "xlsx"
+                    | "pptx"
                     | "ocrimage"
                     | "ocrsettings"
                     | "help"
@@ -330,10 +336,11 @@ impl Studio {
                     self.ask("wordformat", "PDF a Word", "");
                     return Ok(());
                 }
-                let format = match c {
-                    "xlsx" => Office::Excel,
-                    _ => Office::Slides,
-                };
+                if c == "pptx" {
+                    self.ask("pptxformat", "PDF a PowerPoint", "");
+                    return Ok(());
+                }
+                let format = Office::Excel;
                 let filename = format!("{}.{}", self.current().name, c);
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(catalog::help(c))
@@ -344,7 +351,7 @@ impl Studio {
                     let content = self
                         .engine
                         .office(self.current().history.current(), format)?;
-                    store(&path, &content)?;
+                    saving::write_copy(&path, &content)?;
                     self.status = format!("Esportazione {c} completata.");
                 }
             }
@@ -827,6 +834,9 @@ impl Studio {
         if self.ui.dialog.as_ref().is_some_and(|d| d.cmd == "fill") {
             return self.submit_form(ctx);
         }
+        if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.cmd == "batch") {
+            return batch::submit(dialog);
+        }
         if self.special_submit(ctx)? {
             return Ok(());
         }
@@ -911,6 +921,24 @@ impl Studio {
                 }
                 return Ok(());
             }
+            "pptxformat" => {
+                let mode = if ask.extra.choice == 0 {
+                    studio_pdf::Office::Slides
+                } else {
+                    studio_pdf::Office::SlideImages
+                };
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Salva presentazione PowerPoint")
+                    .set_file_name(format!("{}.pptx", self.current().name))
+                    .add_filter("PowerPoint", &["pptx"])
+                    .save_file()
+                {
+                    saving::write_copy(&path, &self.engine.office(&bytes, mode)?)?;
+                    self.ui.dialog = None;
+                    self.status = "Presentazione PowerPoint salvata.".into();
+                }
+                return Ok(());
+            }
             "wordformat" => {
                 let format = if ask.extra.choice != 0 {
                     studio_pdf::Office::WordPages
@@ -925,7 +953,7 @@ impl Studio {
                     .add_filter("Word", &["docx"])
                     .save_file()
                 {
-                    store(&path, &self.engine.office(&bytes, format)?)?;
+                    saving::write_copy(&path, &self.engine.office(&bytes, format)?)?;
                     self.ui.dialog = None;
                     self.status = "Documento Word salvato.".into();
                 }

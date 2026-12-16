@@ -1461,6 +1461,34 @@ mod tests {
     }
 
     #[test]
+    fn ready_update_can_resume_from_preferences_with_open_draft() -> Result<()> {
+        let temp = TestDirectory::new("settings-relaunch")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        studio.open_doc(&ctx, "Campione", studio.engine.blank()?)?;
+        studio.action(&ctx, Action::AddText([32., 75.]))?;
+        studio.edit.as_mut().unwrap().new = "Modifica ancora in corso".into();
+        studio.session = Some(Store::open(temp.session())?);
+        studio.ui.settings_open = true;
+        assert!(!studio.ready_for_update());
+        assert!(studio.ui.settings_open);
+        studio.ui.test_update_pending = true;
+        assert!(studio.ready_for_update());
+        assert!(!studio.ui.settings_open);
+        studio.checkpoint_session(true)?;
+        let mut after = app()?;
+        studio
+            .session
+            .as_mut()
+            .unwrap()
+            .restore(&ctx, &after.engine)?
+            .unwrap()
+            .apply(&mut after);
+        assert_eq!(after.edit.unwrap().new, "Modifica ancora in corso");
+        Ok(())
+    }
+
+    #[test]
     fn updater_preserves_locked_image_and_original_ratio() -> Result<()> {
         let temp = TestDirectory::new("photo-lock")?;
         let ctx = Context::default();

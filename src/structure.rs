@@ -212,6 +212,7 @@ impl Engine {
                 d.prune_objects();
             }
             PageOp::Compress => {
+                share_images(&mut d);
                 d.prune_objects();
                 d.compress();
             }
@@ -581,4 +582,106 @@ impl Engine {
         d.get_dictionary_mut(id)?.set("Annots", annots);
         self.write_structured(d, orig.pages().len())
     }
+}
+
+// Riutilizza solo immagini identiche. Il digest limita i confronti, ma sia i
+// byte sia tutti i parametri (maschere, spazio colore, filtri) devono coincidere.
+// Nessuna ricodifica dei pixel o delle immagini JPEG.
+fn share_images(d: &mut Document) {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    let mut candidates = HashMap::<[u8; 32], ObjectId>::new();
+    let mut redirects = HashMap::new();
+    for (&id, object) in &d.objects {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let dict = &stream.dict;
+        if !matches!(dict.get(b"Subtype").and_then(Object::as_name), Ok(b"Image"))
+            || stream.content.is_empty()
+            || dict.has(b"StructParent")
+            || dict.has(b"StructParents")
+            || dict.has(b"ID")
+            || dict.has(b"F")
+            || dict.has(b"OC")
+        {
+            continue;
+        }
+        let hash = Sha256::digest(&stream.content).into();
+        let other = *candidates.entry(hash).or_insert(id);
+        if other != id
+            && d.objects
+                .get(&other)
+                .and_then(|o| o.as_stream().ok())
+                .is_some_and(|s| s.dict == *dict && s.content == stream.content)
+        {
+            redirects.insert(id, other);
+        }
+    }
+    if !redirects.is_empty() {
+        d.traverse_objects(|object| {
+            if let Object::Reference(id) = object {
+                if let Some(first) = redirects.get(id) {
+                    *id = *first;
+                }
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn compressione_riutilizza_immagini_identiche_e_conserva_pixel() -> Result<()> {
+    let path = std::env::var_os("PDFIUM_LIB").unwrap();
+    let e = Engine::load(Path::new(&path))?;
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(160, 110, |x, y| {
+        image::Rgb([(x * y) as u8, x as u8, (y + x) as u8])
+    }));
+    let base = e.image_document(&image, [460., 360.])?;
+    let twice = e.add_image(&base, 0, [55., 120., 215., 230.], &image)?;
+    let reduced = e.page_op(&twice, 0, PageOp::Compress)?;
+    let count = |bytes: &[u8]| -> Result<usize> {
+        Ok(Document::load_mem(bytes)?
+            .objects
+            .values()
+            .filter(|o| {
+                o.as_stream().is_ok_and(|s| {
+                    matches!(
+                        s.dict.get(b"Subtype").and_then(Object::as_name),
+                        Ok(b"Image")
+                    )
+                })
+            })
+            .count())
+    };
+    assert!(count(&reduced)? < count(&twice)?);
+    assert!(reduced.len() < twice.len());
+    assert_eq!(e.images(&reduced, 0)?.len(), 2);
+    assert!(e.render_page(&reduced, 0, 800)?.as_raw() == e.render_page(&twice, 0, 800)?.as_raw());
+    Ok(())
+}
+
+#[test]
+fn compressione_non_unisce_spazi_colore_o_identita_diversi() {
+    let mut d = Document::new();
+    let mut refs = vec![];
+    for (name, tag) in [
+        ("DeviceRGB", None),
+        ("DeviceGray", None),
+        ("DeviceRGB", Some(1)),
+        ("DeviceRGB", Some(1)),
+        ("DeviceRGB", None),
+    ] {
+        let mut dict = dictionary! {"Type"=>"XObject","Subtype"=>"Image","ColorSpace"=>name};
+        if let Some(tag) = tag {
+            dict.set("StructParent", tag);
+        }
+        refs.push(Object::Reference(
+            d.add_object(Stream::new(dict, vec![4, 7, 9])),
+        ));
+    }
+    d.trailer.set("Images", Object::Array(refs));
+    share_images(&mut d);
+    d.prune_objects();
+    assert_eq!(d.objects.len(), 4);
 }
