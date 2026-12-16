@@ -11,6 +11,7 @@ struct Draft {
     text: String,
     style: TextStylePdf,
     marks: [bool; 3],
+    highlight_rgb: [u8; 3],
     rendered: std::result::Result<Rendered, String>,
     paragraph: Option<Paragraph>,
     alternative: Option<Typeface>,
@@ -29,6 +30,7 @@ pub(super) struct Edit {
     original_layout: LineGeometry,
     pub(super) new: String,
     pub(super) marks: [bool; 3],
+    pub(super) highlight_rgb: [u8; 3],
     focus: bool,
     selection: Option<std::ops::Range<usize>>,
     draft: Option<Draft>,
@@ -47,6 +49,8 @@ impl Edit {
             original_style: super::session::SavedStyle::capture(self.original_style),
             style: super::session::SavedStyle::capture(style),
             marks: self.marks,
+            highlight_rgb: (self.highlight_rgb != studio_pdf::HIGHLIGHT_RGB)
+                .then_some(self.highlight_rgb),
             paragraph: self.paragraph.clone(),
         }
     }
@@ -89,6 +93,7 @@ impl Edit {
         let mut edit = Self::start(at, &saved.old, style, layout);
         edit.new = saved.new.clone();
         edit.marks = saved.marks;
+        edit.highlight_rgb = saved.highlight_rgb.unwrap_or(studio_pdf::HIGHLIGHT_RGB);
         if let Some(options) = &saved.paragraph {
             if !options.width.is_finite()
                 || !(4.0..=100_000.).contains(&options.width)
@@ -116,6 +121,7 @@ impl Edit {
             old: text.to_owned(),
             new: text.to_owned(),
             marks: layout.marks,
+            highlight_rgb: layout.highlight_rgb,
             original_style: style,
             original_layout: layout,
             focus: true,
@@ -130,6 +136,7 @@ impl Edit {
             || (self.old == self.new
                 && self.original_style == style
                 && self.marks == self.original_layout.marks
+                && (!self.marks[0] || self.highlight_rgb == self.original_layout.highlight_rgb)
                 && self.paragraph.as_ref().is_none_or(|o| {
                     o.following.is_empty()
                         && o.alignment == Alignment::Left
@@ -149,6 +156,7 @@ impl Edit {
         d.text == self.new
             && d.style == style
             && d.marks == self.marks
+            && d.highlight_rgb == self.highlight_rgb
             && d.paragraph == self.paragraph
     }
 
@@ -201,6 +209,7 @@ impl Edit {
                     text: &self.new,
                     style,
                     marks: self.marks,
+                    highlight_rgb: self.highlight_rgb,
                 },
             );
         }
@@ -239,8 +248,16 @@ impl Edit {
             }
         };
         let layout = engine.line_geometry(&bytes, page, index)?;
-        if self.marks != layout.marks {
-            bytes = engine.set_line_marks(bytes, page, index, self.marks)?;
+        if self.marks != layout.marks
+            || (self.marks[0] && layout.highlight_rgb != self.highlight_rgb)
+        {
+            bytes = engine.set_colored_line_marks(
+                bytes,
+                page,
+                index,
+                self.marks,
+                self.highlight_rgb,
+            )?;
         }
         Ok((bytes, layout))
     }
@@ -307,6 +324,7 @@ impl Edit {
             text: self.new.clone(),
             style,
             marks: self.marks,
+            highlight_rgb: self.highlight_rgb,
             rendered: result.map_err(|e| e.to_string()),
         });
     }
@@ -468,7 +486,7 @@ impl Edit {
         doc: &Document,
         style: TextStylePdf,
     ) -> Option<Typeface> {
-        if self.new.chars().count() > 8192 {
+        if self.new.chars().count() > 8192 || studio_pdf::fonts::has_private_symbols(&self.new) {
             return None;
         }
         let current = style.face;
@@ -613,6 +631,9 @@ impl Edit {
             if before.style.rgb != after.style.rgb {
                 target.style.rgb = after.style.rgb;
             }
+            if before.highlight_rgb != after.highlight_rgb || (!before.marks[0] && after.marks[0]) {
+                target.highlight_rgb = after.highlight_rgb;
+            }
             for i in 0..3 {
                 if before.marks[i] != after.marks[i] {
                     target.marks[i] = after.marks[i];
@@ -718,6 +739,7 @@ impl Edit {
                             InlineStyle {
                                 style,
                                 marks: self.marks,
+                                highlight_rgb: self.highlight_rgb,
                             },
                         );
                     }

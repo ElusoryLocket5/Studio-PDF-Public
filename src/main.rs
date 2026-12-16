@@ -9,8 +9,8 @@ use std::{
     sync::Arc,
 };
 use studio_pdf::{
-    Engine, Field, Found, Graphic, GraphicEdit, GraphicKind, History, Item, Kind, Mark, Result,
-    Selection, Snapshot, Style as TextStylePdf, Typeface,
+    Element, Engine, Field, Found, Graphic, GraphicEdit, GraphicKind, History, Item, Kind, Mark,
+    Result, Selection, Snapshot, Style as TextStylePdf, Typeface,
 };
 #[cfg(target_os = "macos")]
 mod acquisition;
@@ -28,6 +28,7 @@ mod formatting;
 mod gestures;
 mod glass;
 mod graphic_ui;
+mod guides;
 mod icons;
 mod image_edit;
 #[cfg(unix)]
@@ -38,8 +39,10 @@ mod lens;
 mod live;
 #[cfg(target_os = "macos")]
 mod mac_ui;
+mod multiselect;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod nudge;
 mod open_events;
 mod optics;
 mod photo_background;
@@ -362,6 +365,7 @@ struct View {
     pages: i32,
     items: Vec<Item>,
     graphics: Vec<Graphic>,
+    groups: Vec<Vec<Element>>,
     read_only: bool,
     pages_editable: bool,
     fields: Vec<Field>,
@@ -398,6 +402,7 @@ impl View {
             pages: p.pages,
             items: p.items,
             graphics: p.graphics,
+            groups: engine.element_groups(bytes, page).unwrap_or_default(),
             read_only: p.read_only,
             pages_editable: p.pages_editable,
         }
@@ -450,6 +455,10 @@ enum Action {
     ImageResize([f32; 2]),
     PhotoOpen,
     GraphicPick(usize, bool),
+    ToggleElement(Element),
+    SelectElements(Vec<Element>),
+    MoveTogether(Vec<Element>, [f32; 2]),
+    Nudge([f32; 2]),
     GraphicMove(usize, [f32; 4]),
     GraphicColor([u8; 3], [u8; 3]),
     Zoom(f32),
@@ -468,6 +477,8 @@ enum Action {
 
 #[derive(Default)]
 struct UiState {
+    mix: Vec<Element>,
+    explicit_multi: bool,
     graphic: Option<graphic_ui::GraphicPanel>,
     appearance: appearance::Preferences,
     classic_visuals: Option<Visuals>,
@@ -497,6 +508,7 @@ struct UiState {
     bookmarks_open: bool,
     bookmarks: Option<std::result::Result<Vec<studio_pdf::pages::Bookmark>, String>>,
     properties: bool,
+    text_dimensions: Option<image_edit::TextDimensions>,
     grid: bool,
     rulers: bool,
     draw: &'static str,
@@ -507,6 +519,7 @@ struct UiState {
     image_editors: std::collections::BTreeMap<(u64, i32, usize), image_edit::ImageEdit>,
     style: TextStylePdf,
     next_marks: [bool; 3],
+    highlight_rgb: [u8; 3],
     #[cfg(target_os = "macos")]
     acquisitions: std::collections::VecDeque<continuity::Delivery>,
     dialog: Option<Dialog>,
@@ -659,6 +672,7 @@ impl Studio {
             ui: UiState {
                 esign_directory: capture.as_ref().map(|p| p.join("firme-prova")),
                 measure_precision: 2,
+                highlight_rgb: studio_pdf::HIGHLIGHT_RGB,
                 empty: !demo,
                 home: !demo,
                 tab: 3,
@@ -873,9 +887,29 @@ impl Studio {
         self.error = false;
         if matches!(
             &action,
-            Clear | Home | Pick(..) | Box(_) | MovePhoto(..) | AddText(_) | Form(_)
+            Clear
+                | Home
+                | Pick(..)
+                | GraphicPick(..)
+                | Box(_)
+                | MovePhoto(..)
+                | AddText(_)
+                | Form(_)
         ) {
             self.ui.graphic = None;
+            self.ui.mix.clear();
+            self.ui.explicit_multi = false;
+        }
+        if writable {
+            let view = self.view.as_ref().unwrap();
+            let picked = match &action {
+                Pick(i, _) => Some(Element::Item(*i)),
+                GraphicPick(i, _) => view.graphics.get(*i).map(Graphic::element),
+                _ => None,
+            };
+            if let Some(group) = picked.as_ref().and_then(|e| view.group_of(e)) {
+                return self.select_elements(ctx, group.clone());
+            }
         }
         match action {
             Clear => {
@@ -960,12 +994,15 @@ impl Studio {
                     self.ui.style,
                     studio_pdf::LineGeometry::blank(pos, self.ui.style.size),
                 ));
-                self.edit.as_mut().unwrap().marks = self.ui.next_marks;
+                let edit = self.edit.as_mut().unwrap();
+                edit.marks = self.ui.next_marks;
+                edit.highlight_rgb = self.ui.highlight_rgb;
                 self.status =
                     "Scrivi sul foglio. Clic fuori o Invio per finire, Esc per annullare.".into();
                 self.ui.draw = "";
             }
             Format(style, marks) if writable => {
+                let rgb = self.ui.highlight_rgb;
                 if self.edit.is_none() {
                     let index = *self
                         .selected
@@ -978,6 +1015,8 @@ impl Studio {
                 self.ui.style = style;
                 self.ui.next_marks = marks;
                 edit.marks = marks;
+                edit.highlight_rgb = rgb;
+                self.ui.highlight_rgb = rgb;
             }
             Load(path) => self.open_path(ctx, path)?,
             Open => {
@@ -1066,6 +1105,12 @@ impl Studio {
                 edit.new = replacement;
                 self.status = "Controlla la correzione e premi Invio. Esc la scarta.".into();
             }
+            ToggleElement(e) if writable => self.toggle_element(ctx, e)?,
+            SelectElements(elements) if writable => self.select_elements(ctx, elements)?,
+            Nudge(delta) if writable => self.nudge(ctx, delta)?,
+            MoveTogether(elements, delta) if writable => {
+                self.move_together(ctx, elements, delta)?
+            }
             GraphicPick(i, double) if writable => self.pick_graphic(ctx, i, double)?,
             GraphicMove(i, to) if writable => {
                 self.update_graphic(ctx, i, GraphicEdit::Transform(to))?
@@ -1097,15 +1142,24 @@ impl Studio {
                             self.ui.style,
                             self.engine.line_geometry(&data, page, index)?,
                         ));
+                        if let Some(editor) = &mut self.edit {
+                            if !editor.marks[0] {
+                                editor.highlight_rgb = self.ui.highlight_rgb;
+                            }
+                        }
                         self.status =
                             "Clic fuori o Invio per finire. Esc annulla le modifiche alla riga."
                                 .into();
                     }
                     Kind::Text(_) => {
                         self.ui.style = self.engine.style_at(&data, page, index)?;
-                        self.ui.next_marks = self.engine.line_geometry(&data, page, index)?.marks;
+                        let layout = self.engine.line_geometry(&data, page, index)?;
+                        self.ui.next_marks = layout.marks;
+                        if layout.marks[0] {
+                            self.ui.highlight_rgb = layout.highlight_rgb;
+                        }
                         self.status =
-                            "Modifica il carattere dalla barra o fai doppio clic per scrivere."
+                            "Doppio clic per scrivere. Per larghezza e altezza, apri Proprietà a destra."
                                 .into();
                     }
                     Kind::Image => {
@@ -1126,6 +1180,17 @@ impl Studio {
                 self.selected = None;
                 let sel = self.engine.select(&data, page, area)?;
                 let sel = self.engine.expand_groups(sel)?;
+                // Un riquadro che sfiora la foto conserva la selezione per
+                // copiare, ma solo gli oggetti racchiusi si muovono in blocco.
+                let v = self.view.as_ref().unwrap();
+                self.ui.explicit_multi = sel.count() > 1
+                    && sel.indices().iter().all(|&i| {
+                        let [l, b, r, t] = v.items[i].bounds;
+                        l >= area[0] - 0.5
+                            && b >= area[1] - 0.5
+                            && r <= area[2] + 0.5
+                            && t <= area[3] + 0.5
+                    });
                 self.status = format!(
                     "Oggetti selezionati: {}. Copia trasferisce gli oggetti interi.",
                     sel.count()
@@ -1169,6 +1234,13 @@ impl Studio {
                                 .get(&(self.current().id, page, index))
                                 .is_some_and(|e| e.locked))
                 });
+                if !resized && sel.count() > 1 {
+                    return self.move_together(
+                        ctx,
+                        self.elements(),
+                        [to[0] - from[0], to[1] - from[1]],
+                    );
+                }
                 if resized && locked {
                     self.status =
                         "Dimensioni bloccate. Sbloccale dal pannello Modifica immagine.".into();
@@ -1176,6 +1248,14 @@ impl Studio {
                 }
                 let index = sel.indices()[0];
                 let next = self.engine.transform(&data, sel, from, to)?;
+                let resized_text = if resized && self.text_size_target().is_some() {
+                    Some((
+                        self.engine.select_item(&next, page, index)?,
+                        self.engine.style_at(&next, page, index)?,
+                    ))
+                } else {
+                    None
+                };
                 let moved_group = if sel.is_group() {
                     let updated = self
                         .engine
@@ -1197,6 +1277,11 @@ impl Studio {
                 };
                 self.change(ctx, next, "Selezione trasformata.")?;
                 self.selected = moved_group;
+                if let Some((selection, style)) = resized_text {
+                    self.selected = Some(selection);
+                    self.ui.style = style;
+                    self.status = "Testo ridimensionato.".into();
+                }
                 self.ui.image_editors = locks;
                 if image {
                     self.selected = Some(self.engine.select_item(
@@ -1328,6 +1413,7 @@ impl Studio {
         if self.edit.is_some() && (other_editor || Popup::is_any_open(ctx)) {
             return None;
         }
+        let overlay = Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
         let mut exit_full = false;
         let result = ctx.input(|i| {
             if self.ui.dialog.is_some() {
@@ -1374,11 +1460,16 @@ impl Studio {
             if i.key_pressed(Key::F11) {
                 return Some(Cmd("full"));
             }
-            if i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowRight) {
+            if i.key_pressed(Key::PageDown) {
                 return Some(Page(self.current().page + 1));
             }
-            if i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowLeft) {
+            if i.key_pressed(Key::PageUp) {
                 return Some(Page(self.current().page - 1));
+            }
+            if !overlay {
+                if let Some(action) = self.arrow_action(i) {
+                    return Some(action);
+                }
             }
             // I modificatori possono essere già stati rilasciati a fine fotogramma.
             // egui-winit invia Paste soltanto con testo negli appunti di sistema.
@@ -1393,6 +1484,13 @@ impl Studio {
                     repeat: false,
                     ..
                 } if modifiers.command || modifiers.ctrl => match (key, pressed) {
+                    (Key::G, true) if self.modify && !self.ui.home && !self.ui.empty => {
+                        Some(Cmd(if modifiers.shift {
+                            "ungroup-objects"
+                        } else {
+                            "group-objects"
+                        }))
+                    }
                     (Key::O, true) => Some(Open),
                     #[cfg(target_os = "macos")]
                     (Key::P, true) if !self.ui.empty => Some(Cmd("print")),
@@ -2002,6 +2100,7 @@ impl Studio {
         }
         if !self.ui.home && !self.ui.empty {
             if self.selected.is_some() || self.edit.is_some() || !self.modify {
+                self.ui.mix.clear();
                 self.ui.graphic = None;
             }
             if let Err(e) = self.prepare_image_editor() {
@@ -2060,7 +2159,7 @@ impl Studio {
                 }
             });
         let style_before = self.ui.style;
-        let marks_before = self.edit.as_ref().map(|e| e.marks);
+        let marks_before = self.edit.as_ref().map(|e| (e.marks, e.highlight_rgb));
         self.overlays(ctx, &mut action);
         self.settings_ui(ctx, &mut action);
         self.photo_editor_ui(ctx, &mut action);
@@ -2076,7 +2175,7 @@ impl Studio {
         }
         if self.edit.is_some()
             && (self.ui.style != style_before
-                || self.edit.as_ref().map(|e| e.marks) != marks_before)
+                || self.edit.as_ref().map(|e| (e.marks, e.highlight_rgb)) != marks_before)
         {
             ctx.request_repaint();
         }

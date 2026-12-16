@@ -16,7 +16,7 @@ pub enum GraphicEdit<'a> {
     Photo(&'a photo::Editor),
 }
 
-fn kind(obj: &PdfPageObject<'_>) -> u8 {
+pub(super) fn kind(obj: &PdfPageObject<'_>) -> u8 {
     match obj.object_type() {
         PdfPageObjectType::Image | PdfPageObjectType::XObjectForm => b'd',
         PdfPageObjectType::Text => b't',
@@ -371,5 +371,215 @@ impl Engine {
         drop(saved);
         drop(check);
         Ok(next)
+    }
+}
+
+// Tutti gli elementi si spostano nello stesso sistema di coordinate e
+// producono una sola revisione. Nessun salvataggio intermedio nel documento.
+fn shifted([l, b, r, t]: [f32; 4], [x, y]: [f32; 2]) -> [f32; 4] {
+    [l + x, b + y, r + x, t + y]
+}
+
+fn element_bounds(view: &Preview, element: &Element) -> Option<[f32; 4]> {
+    match element {
+        Element::Item(i) => view
+            .items
+            .get(*i)
+            .filter(|item| matches!(item.kind, Kind::Image | Kind::Path | Kind::Text(_)))
+            .map(|item| item.bounds),
+        Element::Graphic { indices, children } => view
+            .graphics
+            .iter()
+            .find(|g| g.indices == *indices && g.children == *children)
+            .map(|g| g.bounds),
+    }
+}
+
+impl Engine {
+    pub fn translate_elements(
+        &self,
+        bytes: &Snapshot,
+        page: i32,
+        elements: &[Element],
+        delta: [f32; 2],
+    ) -> Result<Snapshot> {
+        use std::collections::BTreeSet;
+        const ERROR:&str="Non è possibile spostare questi elementi separatamente dal resto della pagina. Il PDF è rimasto invariato.";
+        if elements.len() < 2
+            || !delta.iter().all(|n| n.is_finite())
+            || !self.allows_replacement(bytes)?
+        {
+            return Err("Seleziona almeno due elementi in un documento modificabile.".into());
+        }
+        let original = self.open(bytes)?;
+        let mut p = original.pages().get(page)?;
+        let view = Self::preview_page(&original, page)?;
+        let unique = elements.iter().collect::<BTreeSet<_>>();
+        if view.read_only
+            || unique.len() != elements.len()
+            || !original.permissions().can_extract_text_and_graphics()?
+        {
+            return Err(ERROR.into());
+        }
+        let groups = self.element_groups(bytes, page)?;
+        layers::validate_complete_groups(&groups, elements)?;
+        if delta == [0., 0.] {
+            return Ok(bytes.clone());
+        }
+        let mut top = BTreeSet::new();
+        let mut nested = Vec::new();
+        let mut wanted = Vec::new();
+        for element in elements {
+            let from = element_bounds(&view, element).ok_or(ERROR)?;
+            let to = shifted(from, delta);
+            if !operations::inside(to)
+                || to[0] < -0.02
+                || to[1] < -0.02
+                || to[2] > view.points[0] + 0.02
+                || to[3] > view.points[1] + 0.02
+            {
+                return Err("Mantieni la selezione all’interno della pagina.".into());
+            }
+            wanted.push(to);
+            match element {
+                Element::Item(i) => {
+                    if !top.insert(*i)
+                        || p.objects()
+                            .get(*i)?
+                            .as_text_object()
+                            .is_some_and(|t| !t.is_visible())
+                    {
+                        return Err(ERROR.into());
+                    }
+                }
+                Element::Graphic { indices, children } => {
+                    let graphic = view
+                        .graphics
+                        .iter()
+                        .find(|g| g.indices == *indices && g.children == *children)
+                        .ok_or(ERROR)?;
+                    if children.is_empty() {
+                        if !indices.iter().all(|&i| top.insert(i)) {
+                            return Err(ERROR.into());
+                        }
+                        if graphic.kind == GraphicKind::Background {
+                            if let Some(idx) = graphic_detect::shadow(&p, indices[0], from) {
+                                top.insert(idx);
+                            }
+                        }
+                    } else {
+                        nested.push((graphic, to));
+                    }
+                }
+            }
+        }
+        let ids = top.into_iter().collect::<Vec<_>>();
+        let lines = Lines::capture(&p, &ids)?;
+        let joined = operations::joined_transform_streams(bytes, page)?;
+        let mut pdf = Document::load_mem(joined.as_deref().unwrap_or(bytes))?;
+        let id = structure::page_id(&pdf, page)?;
+        for (graphic, to) in &nested {
+            modify_form(
+                &mut pdf,
+                id,
+                &p,
+                graphic,
+                &graphic.children,
+                GraphicEdit::Transform(*to),
+                &[],
+            )?;
+        }
+        if !ids.is_empty() {
+            let streams = pdf.get_page_contents(id);
+            if streams.len() != 1 {
+                return Err(ERROR.into());
+            }
+            let stream = content(pdf.get_object(streams[0])?.as_stream()?)?;
+            let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
+            let updated = match graphic_stream::translate(&stream, &kinds, &ids, delta) {
+                Ok(data) => data,
+                Err(err) => {
+                    // Una riga può iniziare dopo una spunta senza un secondo Tm.
+                    // Per le singole righe si conosce la matrice assoluta dal
+                    // motore PDF. I tratti interni di un disegno restano uniti.
+                    let standalone: Vec<_> = elements
+                        .iter()
+                        .filter_map(|element| match element {
+                            Element::Item(i) if kinds[*i] == b't' => Some(*i),
+                            _ => None,
+                        })
+                        .collect();
+                    if standalone.is_empty() || standalone.len() > 128 {
+                        return Err(err);
+                    }
+                    let other: Vec<_> = ids
+                        .iter()
+                        .copied()
+                        .filter(|i| !standalone.contains(i))
+                        .collect();
+                    let mut data = if other.is_empty() {
+                        stream
+                    } else {
+                        graphic_stream::translate(&stream, &kinds, &other, delta)?
+                    };
+                    for i in standalone {
+                        let obj = p.objects().get(i)?;
+                        let m = obj.as_text_object().ok_or(ERROR)?.matrix()?;
+                        let tm = [
+                            m.a(),
+                            m.b(),
+                            m.c(),
+                            m.d(),
+                            m.e() + delta[0],
+                            m.f() + delta[1],
+                        ];
+                        data = graphic_stream::restyle(&data, &kinds, i, tm, None, None)?;
+                    }
+                    data
+                }
+            };
+            commit_stream(&mut pdf, id, streams, 0, updated)?;
+        }
+        let next = self.write_structured(pdf, original.pages().len())?;
+        let next = self.carry_groups(bytes, next, page, None)?;
+        if self.element_groups(&next, page)? != groups {
+            return Err(ERROR.into());
+        }
+        let check = self.open(&next)?;
+        let mut saved = check.pages().get(page)?;
+        let after = Self::preview_page(&check, page)?;
+        if view.items.len() != after.items.len() {
+            return Err(ERROR.into());
+        }
+        for (element, expected) in elements.iter().zip(wanted) {
+            let actual = element_bounds(&after, element).ok_or(ERROR)?;
+            if actual
+                .into_iter()
+                .zip(expected)
+                .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.05)
+            {
+                return Err(ERROR.into());
+            }
+        }
+        // Nascondendo solo i tratti scelti si verifica anche ciò che prima
+        // era coperto da una foto, dal bollino o da una porzione del Form.
+        let hide = |test: &mut PdfPage<'_>| -> Result<()> {
+            for (g, _) in &nested {
+                graphic_render::hidden(test, g)?;
+            }
+            test.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            for &i in &ids {
+                test.objects().get(i)?.set_inactive()?;
+            }
+            Ok(())
+        };
+        hide(&mut p)?;
+        hide(&mut saved)?;
+        if Self::display_bitmap(&p)? != Self::display_bitmap(&saved)? {
+            return Err(ERROR.into());
+        }
+        drop(saved);
+        drop(check);
+        lines.follow(self, next, page)
     }
 }

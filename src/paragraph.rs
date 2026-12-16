@@ -23,6 +23,11 @@ pub enum ListKind {
 pub struct InlineStyle {
     pub style: Style,
     pub marks: [bool; 3],
+    pub highlight_rgb: [u8; 3],
+}
+
+fn default_highlight() -> [u8; 3] {
+    HIGHLIGHT_RGB
 }
 
 // egui indicizza per valori scalari Unicode. Si salva il nome PostScript, mai un ID temporaneo.
@@ -36,6 +41,8 @@ pub struct TextSpan {
     size: f32,
     rgb: [u8; 3],
     marks: [bool; 3],
+    #[serde(default = "default_highlight")]
+    highlight_rgb: [u8; 3],
 }
 
 impl TextSpan {
@@ -53,6 +60,7 @@ impl TextSpan {
             size: paint.style.size,
             rgb: paint.style.rgb,
             marks: paint.marks,
+            highlight_rgb: paint.highlight_rgb,
         }
     }
 
@@ -75,6 +83,7 @@ impl TextSpan {
                 rgb: self.rgb,
             },
             marks: self.marks,
+            highlight_rgb: self.highlight_rgb,
         }
     }
 }
@@ -106,6 +115,7 @@ pub struct ParagraphEdit<'a> {
     pub text: &'a str,
     pub style: Style,
     pub marks: [bool; 3],
+    pub highlight_rgb: [u8; 3],
 }
 
 impl Paragraph {
@@ -226,6 +236,7 @@ impl Plan {
         let base = InlineStyle {
             style: edit.style,
             marks: edit.marks,
+            highlight_rgb: edit.highlight_rgb,
         };
         let styles = opts.styles(chars.len(), base);
         let mut paints = Vec::new();
@@ -588,9 +599,7 @@ impl Engine {
             return Err("Nessuna riga stampabile.".into());
         }
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        for &idx in indices.iter().rev() {
-            p.objects_mut().remove_object_at_index(idx)?;
-        }
+        let kinds = text_stream::kinds(&p);
         for row in &rows {
             let style = plan.paints[row.paint].style;
             let [r, g, b] = style.rgb;
@@ -607,13 +616,29 @@ impl Engine {
         drop(p);
         let saved = self.checked(doc.save_to_bytes()?, doc.pages().len())?;
         drop(doc);
-        let mut result = old_marks.removed(self, saved, page)?;
         let start = other.len();
+        let saved = if indices.is_empty() {
+            saved
+        } else {
+            self.patch_text(bytes, page, &kinds, &indices, Some(&saved))?
+        };
+        self.verify_text_edit(bytes, &saved, page, &indices, start..start + rows.len())?;
+        let saved = self.groups_after_removal(
+            bytes,
+            saved,
+            &Selection {
+                snapshot: bytes.into(),
+                page,
+                indices,
+                grouped: false,
+            },
+        )?;
+        let mut result = old_marks.removed(self, saved, page)?;
         let marks = rows
             .iter()
             .enumerate()
-            .map(|(i, row)| (start + i, plan.paints[row.paint].marks))
-            .filter(|(_, flags)| flags.contains(&true))
+            .map(|(i, row)| (start + i, plan.paints[row.paint]))
+            .filter(|(_, paint)| paint.marks.contains(&true))
             .collect::<Vec<_>>();
         if !marks.is_empty() {
             result = self.mark_paragraph(result, page, &marks)?;
@@ -624,12 +649,20 @@ impl Engine {
             return Err("Il numero di oggetti PDF è cambiato. Bozza mantenuta.".into());
         }
         for (obj, expected) in p.objects().iter().zip(other) {
-            if (obj.object_type(), obj.as_text_object().map(|t| t.text())) != expected {
+            let actual = obj.as_text_object().map(|t| t.text());
+            // Se la riga inizia con un simbolo separato, PDFium può
+            // aggiungere uno spazio sintetico al simbolo solo finché il
+            // testo gli è adiacente. I byte originali e i pixel del simbolo
+            // sono già stati verificati prima di applicare le decorazioni.
+            let synthetic_space = matches!((&expected.1,&actual),(Some(x),Some(y))
+                if fonts::has_private_symbols(x) && (x.strip_suffix(' ')==Some(y.as_str()) || y.strip_suffix(' ')==Some(x.as_str())));
+            if obj.object_type() != expected.0 || (actual != expected.1 && !synthetic_space) {
                 return Err("Un oggetto esterno al paragrafo è cambiato. Bozza mantenuta.".into());
             }
         }
         let mut frame = LineGeometry::blank(edit.anchor, style.size);
         frame.marks = edit.marks;
+        frame.highlight_rgb = edit.highlight_rgb;
         frame.bounds[2] = x + options.width;
         for (i, row) in rows.iter().enumerate() {
             let obj = p.objects().get(start + i)?;

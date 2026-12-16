@@ -229,6 +229,15 @@ impl Studio {
         }
         let selected = self.selected.is_some();
         let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
+        if !self.ui.mix.is_empty() {
+            let entry = if self.group_selected() {
+                MenuEntry::item("Separa oggetti", "ungroup-objects", editable)
+            } else {
+                MenuEntry::item("Raggruppa oggetti", "group-objects", editable)
+            };
+            native_menu::popup_at_cursor(&[entry]);
+            return;
+        }
         if self.ui.graphic.is_some() {
             native_menu::popup_at_cursor(&[
                 MenuEntry::item("Apri editor foto…", "editgraphic", editable),
@@ -294,7 +303,7 @@ impl Studio {
             if grouped {
                 MenuEntry::item("Separa oggetti", "ungroup-objects", multi)
             } else {
-                MenuEntry::item("Raggruppare oggetti", "group-objects", multi)
+                MenuEntry::item("Raggruppa oggetti", "group-objects", multi)
             },
             MenuEntry::Submenu {
                 title: "Allinea oggetti",

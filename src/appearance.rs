@@ -306,7 +306,7 @@ pub(super) fn motion(ctx: &Context, enabled: bool) {
     ctx.data_mut(|d| d.insert_temp(Id::new("studio-motion"), enabled));
 }
 
-fn can_animate(ctx: &Context) -> bool {
+pub(super) fn can_animate(ctx: &Context) -> bool {
     current(ctx) == ThemeMode::Glass
         && ctx.data(|d| {
             d.get_temp::<bool>(Id::new("studio-motion"))
@@ -425,20 +425,102 @@ pub(super) fn primary(ctx: &Context) -> Color32 {
     }
 }
 
-// A small light travels below the active capsule. Only the light moves.
+// Keep hit testing at the destination, including when a second click redirects a slide.
+#[derive(Clone, Copy)]
+struct Glide {
+    from: Rect,
+    to: Rect,
+    began: f64,
+}
+
+impl Glide {
+    fn sample(self, now: f64) -> Rect {
+        let t = ease(((now - self.began) / 0.21) as f32);
+        if t >= 1. || self.from == self.to {
+            return self.to;
+        }
+        let delta = self.to.center() - self.from.center();
+        let flex = (delta.x.abs() * 0.06).min(9.) * (4. * t * (1. - t));
+        Rect::from_center_size(
+            self.from.center() + delta * t,
+            self.from.size() + (self.to.size() - self.from.size()) * t + egui::vec2(flex, 0.),
+        )
+    }
+}
+
+pub(super) fn travel(ctx: &Context, slot: &'static str, target: Rect) -> Rect {
+    let now = ctx.input(|i| i.time);
+    let id = Id::new(("studio-glide", slot));
+    let enabled = can_animate(ctx);
+    let rect = ctx.data_mut(|d| {
+        let next = match d.get_temp::<Glide>(id) {
+            Some(g) if enabled && g.to == target => g,
+            Some(g) if enabled => Glide {
+                from: g.sample(now),
+                to: target,
+                began: now,
+            },
+            _ => Glide {
+                from: target,
+                to: target,
+                began: now,
+            },
+        };
+        d.insert_temp(id, next);
+        next.sample(now)
+    });
+    if rect != target {
+        ctx.request_repaint();
+    }
+    rect
+}
+
 pub(super) fn selection_light(p: &Painter, target: Rect) {
-    let ctx = p.ctx();
-    let t = can_animate(ctx);
-    let id = Id::new("selected-light");
-    let center = target.center().x;
-    let x = if t {
-        ctx.animate_value_with_time(id, center, 0.19)
-    } else {
-        center
-    };
+    let point = pos2(target.center().x, target.bottom() + 2.);
+    let r = travel(
+        p.ctx(),
+        "modules",
+        Rect::from_center_size(point, egui::vec2(17., 2.)),
+    );
     let glow = Color32::from_rgb(222, 94, 34);
-    let point = pos2(x, target.bottom() + 2.);
-    p.rect_filled(Rect::from_center_size(point, egui::vec2(17., 2.)), 1, glow);
+    p.rect_filled(r.expand(1.), 2, glow.gamma_multiply(0.13));
+    p.rect_filled(r, 1, glow);
+}
+
+// Translate only the shapes painted inside the guard, never a sibling panel.
+pub(super) struct Slide {
+    ctx: Context,
+    layer: egui::LayerId,
+    start: egui::layers::ShapeIdx,
+    offset: egui::Vec2,
+}
+
+pub(super) fn slide(ui: &egui::Ui, progress: f32, offset: egui::Vec2) -> Option<Slide> {
+    if progress >= 1. || !can_animate(ui.ctx()) {
+        return None;
+    }
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    Some(Slide {
+        ctx: ui.ctx().clone(),
+        layer,
+        start,
+        offset: offset * (1. - progress),
+    })
+}
+
+impl Drop for Slide {
+    fn drop(&mut self) {
+        self.ctx.graphics_mut(|g| {
+            let list = g.entry(self.layer);
+            let end = list.next_idx();
+            list.transform_range(
+                self.start,
+                end,
+                egui::emath::TSTransform::from_translation(self.offset),
+            );
+        });
+    }
 }
 
 pub(super) fn accent(ctx: &Context) -> Color32 {
@@ -815,6 +897,38 @@ mod tests {
             channel(foreground.g(), background.g()),
             channel(foreground.b(), background.b()),
         )
+    }
+
+    #[test]
+    fn tab_glide_redirects_from_visible_position_and_stops_for_reduced_motion() {
+        let ctx = Context::default();
+        apply(&ctx, ThemeMode::Glass, &Visuals::light(), false);
+        motion(&ctx, true);
+        let sample = |time, x| {
+            let mut out = Rect::NOTHING;
+            let _ = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| {
+                    out = travel(
+                        ctx,
+                        "tabs",
+                        Rect::from_center_size(pos2(x, 10.), egui::vec2(80., 18.)),
+                    );
+                },
+            );
+            out
+        };
+        assert_eq!(sample(0., 100.).center().x, 100.);
+        assert_eq!(sample(0.1, 300.).center().x, 100.);
+        let mid = sample(0.205, 300.);
+        assert!((mid.center().x - 200.).abs() < 0.01 && mid.width() > 80.);
+        assert_eq!(sample(0.205, 10.), mid);
+        assert_eq!(sample(0.45, 10.).center().x, 10.);
+        motion(&ctx, false);
+        assert_eq!(sample(0.46, 200.).center().x, 200.);
     }
 
     #[test]

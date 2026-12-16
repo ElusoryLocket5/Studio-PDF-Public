@@ -87,14 +87,18 @@ fn product([a, b, c, d, e, f]: Matrix, [u, v, w, h, x, y]: Matrix) -> Matrix {
     ]
 }
 
-fn local(m: Matrix, change: Matrix) -> Result<Matrix> {
+fn inverse(m: Matrix) -> Result<Matrix> {
     let [a, b, c, d, e, f] = m;
     let det = a * d - b * c;
     if det.abs() < 1e-12 {
         return Err(UNSAFE.into());
     }
     let inverse = [d, -b, -c, a, c * f - d * e, b * e - a * f].map(|n| n / det);
-    Ok(product(inverse, product(change, m)))
+    Ok(inverse)
+}
+
+fn local(m: Matrix, change: Matrix) -> Result<Matrix> {
+    Ok(product(inverse(m)?, product(change, m)))
 }
 
 fn values(m: Matrix) -> Result<String> {
@@ -110,6 +114,25 @@ enum Edit<'a> {
     Fill([u8; 3]),
     Stroke([u8; 3]),
     Move(Matrix),
+    Text(Matrix, Option<[u8; 3]>, Option<&'a [u8]>),
+}
+
+// Matrice finale in punti pagina. Gli operandi di Tj/TJ restano identici:
+// conserva la codifica del sottoinsieme incorporato e le spaziature originali.
+pub(super) fn restyle(
+    data: &[u8],
+    kinds: &[u8],
+    index: usize,
+    matrix: [f32; 6],
+    color: Option<[u8; 3]>,
+    encoded: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    edit(
+        data,
+        kinds,
+        &[index],
+        Edit::Text(matrix.map(f64::from), color, encoded),
+    )
 }
 
 pub(super) fn patch(
@@ -164,12 +187,46 @@ pub(super) fn transform(
     )
 }
 
+pub(super) fn translate(
+    data: &[u8],
+    kinds: &[u8],
+    selected: &[usize],
+    [dx, dy]: [f32; 2],
+) -> Result<Vec<u8>> {
+    edit(
+        data,
+        kinds,
+        selected,
+        Edit::Move([1., 0., 0., 1., dx.into(), dy.into()]),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct State {
+    ctm: Matrix,
+    clipped: bool,
+    render_mode: u8,
+    leading: f64,
+}
+
 #[derive(Default)]
 struct Text {
     start: usize,
-    matrix: Option<(Range<usize>, Matrix)>,
-    shows: usize,
+    line: Matrix,
+    anchor: Option<Range<usize>>,
+    shown: bool,
     changed: bool,
+    clips: bool,
+}
+
+impl Text {
+    // Td, TD e T* partono dalla matrice di inizio riga. L'avanzamento
+    // dipendente dal font dei singoli glifi non va mai stimato.
+    fn advance(&mut self, x: f64, y: f64) {
+        self.line = product(self.line, [1., 0., 0., 1., x, y]);
+        self.anchor = None;
+        self.shown = false;
+    }
 }
 
 fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result<Vec<u8>> {
@@ -193,7 +250,13 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
     };
     let mut deferred = false;
     let mut stack = vec![];
-    let mut state = (ID, false, false); // matrice, ritaglio, testo con clipping
+    let mut state = State {
+        ctm: ID,
+        clipped: false,
+        render_mode: 0,
+        leading: 0.,
+    };
+    let mut moving_scope = None;
     let mut text: Option<Text> = None;
     let mut path = None;
     let mut clip = false;
@@ -224,13 +287,20 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             }
             n += 1;
         };
+        let number = |src: &[u8]| -> Result<f64> {
+            let value: f64 = std::str::from_utf8(src)?.parse()?;
+            if !value.is_finite() {
+                return Err(UNSAFE.into());
+            }
+            Ok(value)
+        };
         let matrix = || -> Result<Matrix> {
             if n != 6 {
                 return Err(UNSAFE.into());
             }
             let mut m = ID;
             for (dst, src) in m.iter_mut().zip(args) {
-                *dst = std::str::from_utf8(src)?.parse()?;
+                *dst = number(src)?;
             }
             Ok(m)
         };
@@ -246,7 +316,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             }
             b"n" => {
                 path = None;
-                state.1 |= clip;
+                state.clipped |= clip;
                 clip = false;
                 continue;
             }
@@ -259,6 +329,9 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 continue;
             }
             b"Q" if text.is_none() => {
+                if moving_scope == Some(stack.len()) {
+                    moving_scope = None;
+                }
                 state = stack.pop().ok_or(UNSAFE)?.0;
                 if deferred && stack.is_empty() {
                     replace(i..i, &[b"\n", insert, b"\n"].concat())?;
@@ -266,46 +339,62 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 }
                 continue;
             }
-            b"cm" => {
-                state.0 = product(state.0, matrix()?);
+            b"cm" if text.is_none() => {
+                state.ctm = product(state.ctm, matrix()?);
                 continue;
             }
             b"BT" if text.is_none() => {
                 text = Some(Text {
                     start,
+                    line: ID,
                     ..Text::default()
                 });
                 continue;
             }
             b"ET" => {
                 let t = text.take().ok_or(UNSAFE)?;
-                if t.changed && t.shows != 1 {
-                    return Err(UNSAFE.into());
-                }
+                state.clipped |= t.clips;
                 continue;
             }
-            b"Tr" => {
-                state.2 = !matches!(args[0], b"0" | b"1" | b"2");
+            b"Tr" if n == 1 => {
+                state.render_mode = std::str::from_utf8(args[0])?.parse()?;
+                continue;
+            }
+            b"TL" if n == 1 => {
+                state.leading = number(args[0])?;
                 continue;
             }
             b"Tm" => {
-                text.as_mut().ok_or(UNSAFE)?.matrix = Some((start..i, matrix()?));
+                let t = text.as_mut().ok_or(UNSAFE)?;
+                t.line = matrix()?;
+                t.anchor = Some(start..i);
+                t.changed = false;
+                t.shown = false;
                 continue;
             }
-            b"Td" | b"TD" | b"T*" => {
-                text.as_mut().ok_or(UNSAFE)?.matrix = None;
+            b"Td" | b"TD" if n == 2 => {
+                let y = number(args[1])?;
+                if op == b"TD" {
+                    state.leading = -y;
+                }
+                text.as_mut().ok_or(UNSAFE)?.advance(number(args[0])?, y);
                 continue;
             }
-            b"Tj" | b"TJ" | b"'" | b"\"" => {
-                text.as_mut().ok_or(UNSAFE)?.shows += 1;
+            b"T*" if n == 0 => {
+                text.as_mut().ok_or(UNSAFE)?.advance(0., -state.leading);
+                continue;
+            }
+            b"Tj" | b"TJ" if n == 1 => b't',
+            b"'" | b"\"" => {
+                text.as_mut().ok_or(UNSAFE)?.advance(0., -state.leading);
                 b't'
             }
             b"Do" if n == 1 && args[0].starts_with(b"/") => b'd',
             b"sh" => b's',
             b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" | b"gs" | b"CS" | b"cs" | b"SC"
             | b"SCN" | b"sc" | b"scn" | b"G" | b"g" | b"RG" | b"rg" | b"K" | b"k" | b"Tc"
-            | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Ts" | b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC"
-            | b"BX" | b"EX" => continue,
+            | b"Tw" | b"Tz" | b"Tf" | b"Ts" | b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC" | b"BX"
+            | b"EX" => continue,
             _ => return Err(UNSAFE.into()),
         };
         let index = count;
@@ -315,11 +404,48 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         }
         let begin = path.take().unwrap_or(start);
         let clipped = std::mem::take(&mut clip);
-        state.1 |= clipped;
-        if selected.binary_search(&index).is_err() {
-            if deferred {
+        state.clipped |= clipped;
+        let chosen = selected.binary_search(&index).is_ok();
+        if kind == b't' {
+            let t = text.as_mut().ok_or(UNSAFE)?;
+            t.clips |= state.render_mode >= 4;
+            if matches!(mode, Edit::Move(_) | Edit::Remove(_) | Edit::Text(..))
+                && moving_scope.is_none()
+            {
+                if (chosen || t.changed) && (state.render_mode >= 3 || !matches!(op, b"Tj" | b"TJ"))
+                {
+                    return Err(UNSAFE.into());
+                }
+                if chosen != t.changed {
+                    // Senza un nuovo posizionamento le due parti della stessa
+                    // riga dipendono l'una dall'altra. Si muovono solo insieme.
+                    // È possibile togliere o riposizionare la coda dopo un
+                    // simbolo. La transizione inversa prima di un nuovo
+                    // Td/Tm è vietata: il testo successivo dipenderebbe da noi.
+                    if t.shown && (!chosen || matches!(mode, Edit::Move(_))) {
+                        return Err(UNSAFE.into());
+                    }
+                    if let Edit::Move(m) = mode {
+                        let tm = if chosen {
+                            product(local(state.ctm, m)?, t.line)
+                        } else {
+                            t.line
+                        };
+                        let range = t.anchor.take().unwrap_or(start..start);
+                        replace(range, format!(" {} Tm ", values(tm)?).as_bytes())?;
+                    }
+                    t.changed = chosen;
+                }
+                t.shown = true;
+            }
+        }
+        if !chosen {
+            if deferred || moving_scope.is_some() {
                 return Err(UNSAFE.into());
             }
+            continue;
+        }
+        if moving_scope.is_some() {
             continue;
         }
         if index == first && !insert.is_empty() {
@@ -330,15 +456,14 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 text.as_ref().map_or(begin, |t| t.start),
                 count - 1,
             ));
-            if base.0 != ID || base.1 {
+            if base.ctm != ID || base.clipped {
                 return Err(UNSAFE.into());
             }
             if paints == index {
                 replace(pos..pos, &[b"\n", insert, b"\n"].concat())?;
-            } else if let Some((_, local, _)) = stack
-                .iter()
-                .find(|(parent, _, n)| *n == index && parent.0 == ID && !parent.2 && kind == b'p')
-            {
+            } else if let Some((_, local, _)) = stack.iter().find(|(parent, _, n)| {
+                *n == index && parent.ctm == ID && parent.render_mode < 3 && kind == b'p'
+            }) {
                 // Il q esterno contiene altri oggetti sia prima che dopo.
                 // Inserisci davanti al q locale senza uscire dal ritaglio comune.
                 replace(*local..*local, &[b"\n", insert, b"\n"].concat())?;
@@ -364,24 +489,41 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             }
             Edit::Fill(_) => {}
             Edit::Remove(_) if kind == b'p' => replace(at..i, b" n ")?,
-            Edit::Remove(_) if kind == b'd' => replace(start..i, b" ")?,
+            Edit::Remove(_) if matches!(kind, b'd' | b't') => replace(start..i, b" ")?,
+            Edit::Text(matrix, color, encoded) if kind == b't' => {
+                let t = text.as_ref().ok_or(UNSAFE)?;
+                let tm = values(product(inverse(state.ctm)?, matrix))?;
+                let mut changed = format!(" ET q BT {tm} Tm ");
+                if let Some(rgb) = color {
+                    changed.push_str(&rgb.map(|c| format!("{:.8}", f64::from(c) / 255.)).join(" "));
+                    changed.push_str(" rg ");
+                }
+                let mut bytes = changed.into_bytes();
+                bytes.extend_from_slice(encoded.unwrap_or(&data[start..i]));
+                bytes.extend_from_slice(format!(" ET Q BT {} Tm ", values(t.line)?).as_bytes());
+                replace(start..i, &bytes)?;
+            }
+            Edit::Move(_) if kind == b't' => {}
+            Edit::Move(m) if kind == b'd' && state.clipped => {
+                // Spostare solo il Do lascerebbe sul posto la sua maschera.
+                // Includere il q più interno che precede tutti i ritagli,
+                // verificando fino al Q che ogni oggetto sia selezionato.
+                let level = stack
+                    .iter()
+                    .rposition(|(s, _, _)| !s.clipped)
+                    .ok_or(UNSAFE)?;
+                let (parent, pos, paints) = stack[level];
+                if paints != index {
+                    return Err(UNSAFE.into());
+                }
+                let matrix = values(local(parent.ctm, m)?)?;
+                replace(pos + 1..pos + 1, format!("\n{matrix} cm\n").as_bytes())?;
+                moving_scope = Some(level + 1);
+            }
             Edit::Move(m) if matches!(kind, b'p' | b'd') && !clipped => {
-                let matrix = values(local(state.0, m)?)?;
+                let matrix = values(local(state.ctm, m)?)?;
                 replace(begin..begin, format!("\nq {matrix} cm\n").as_bytes())?;
                 replace(i..i, b"\nQ\n")?;
-            }
-            Edit::Remove(_) | Edit::Move(_)
-                if kind == b't' && !state.2 && matches!(op, b"Tj" | b"TJ") =>
-            {
-                let t = text.as_mut().ok_or(UNSAFE)?;
-                t.changed = true;
-                if let Edit::Move(m) = mode {
-                    let (range, tm) = t.matrix.take().ok_or(UNSAFE)?;
-                    let matrix = values(product(local(state.0, m)?, tm))?;
-                    replace(range, format!(" {matrix} Tm ").as_bytes())?;
-                } else {
-                    replace(start..i, b" ")?;
-                }
             }
             _ => return Err(UNSAFE.into()),
         }
@@ -465,6 +607,76 @@ mod tests {
                 .count(),
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn move_a_clipped_illustration_with_a_rotated_multiline_label() -> Result<()> {
+        let scope = b"q 0 0 200 200 re W n q /Shade Do Q 15 20 24 24 re f 15 20 24 24 re S Q";
+        let photo = b"q 15 20 m 39 20 l 27 44 l h W* n q 24 0 0 24 15 20 cm /Photo Do Q Q";
+        let label =
+            b"BT /F 1 Tf 0 8 -8 0 27 23 Tm [(A) 5 (B)] TJ 0 -1 Td (C) Tj ( ) Tj 0 -1 Td (D) Tj ET";
+        let data = [
+            &b"/Keep Do "[..],
+            scope,
+            b" ",
+            photo,
+            b" ",
+            label,
+            b" /Keep Do",
+        ]
+        .concat();
+        let kinds = b"ddppdttttd";
+        let group = &[1, 2, 3, 4, 5, 6, 7, 8];
+        let moved = translate(&data, kinds, group, [10., -3.])?;
+        let text = std::str::from_utf8(&moved)?;
+        assert_eq!(
+            text.matches("10.000000000000 -3.000000000000 cm").count(),
+            2
+        );
+        assert!(text.contains("37.000000000000 20.000000000000 Tm  [(A) 5 (B)] TJ 0 -1 Td (C) Tj ( ) Tj 0 -1 Td (D) Tj ET"));
+        assert!(text.contains(std::str::from_utf8(&scope[1..])?));
+        assert!(text.contains(std::str::from_utf8(&photo[1..])?));
+        let edited = patch(&moved, kinds, group, None, b"q /New Do Q")?;
+        let text = std::str::from_utf8(&edited)?;
+        assert_eq!(text.matches(" Do").count(), 3);
+        assert!(text.starts_with("/Keep Do \nq /New Do Q\n"));
+        assert!(text.ends_with(" /Keep Do"));
+        assert!(!text.contains("Tj") && !text.contains("TJ"));
+        Ok(())
+    }
+
+    #[test]
+    fn translate_a_single_line_and_restore_following_baseline() -> Result<()> {
+        let data = b"BT 0 2 -2 0 30 40 Tm (A) Tj 0 -3 TD (B) Tj T* (C) Tj ET";
+        let moved = translate(data, b"ttt", &[1], [1., 2.])?;
+        let text = std::str::from_utf8(&moved)?;
+        assert!(text.starts_with("BT 0 2 -2 0 30 40 Tm (A) Tj 0 -3 TD "));
+        assert!(text.contains("37.000000000000 42.000000000000 Tm (B) Tj"));
+        assert!(text.ends_with("42.000000000000 40.000000000000 Tm (C) Tj ET"));
+        Ok(())
+    }
+
+    #[test]
+    fn translate_independent_clips_but_never_move_an_unselected_peer() -> Result<()> {
+        let data =
+            b"q 0 2 -2 0 20 30 cm q 0 0 10 5 re W n /A Do Q /Keep Do q 30 10 4 5 re W n /B Do Q Q";
+        let moved = translate(data, b"ddd", &[0, 2], [6., -2.])?;
+        let text = std::str::from_utf8(&moved)?;
+        assert_eq!(
+            text.matches("-1.000000000000 -3.000000000000 cm").count(),
+            2
+        );
+        assert!(text.contains("0 0 10 5 re W n /A Do Q /Keep Do q"));
+        for data in [
+            &b"q 0 0 30 40 re W n /A Do /B Do Q"[..],
+            b"0 0 30 40 re W n q /A Do Q /B Do",
+        ] {
+            assert!(translate(data, b"dd", &[0], [1., 2.]).is_err());
+            assert!(translate(data, b"dd", &[1], [1., 2.]).is_err());
+        }
+        let inline = b"BT 1 0 0 1 20 40 Tm (A) Tj (B) Tj ET";
+        assert!(translate(inline, b"tt", &[1], [1., 2.]).is_err());
         Ok(())
     }
 

@@ -13,6 +13,7 @@ pub mod image_layout;
 mod image_move;
 mod office;
 mod photo_object;
+mod text_stream;
 pub use graphics::GraphicEdit;
 
 mod searchable;
@@ -37,6 +38,9 @@ use structure::line_marks::Lines;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub type Snapshot = Arc<[u8]>;
+
+/// Giallo delle evidenziazioni dei documenti precedenti, in sRGB a 8 bit.
+pub const HIGHLIGHT_RGB: [u8; 3] = [255, 227, 18];
 
 pub struct Engine(
     Pdfium,
@@ -211,6 +215,26 @@ pub enum GraphicKind {
     Logo,
     Badge,
     Background,
+}
+
+/// A page object or a set of drawing operations that make up a single
+/// visible element. Form children distinguish marks sharing the same parent.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
+pub enum Element {
+    Item(usize),
+    Graphic {
+        indices: Vec<usize>,
+        children: Vec<usize>,
+    },
+}
+
+impl Graphic {
+    pub fn element(&self) -> Element {
+        Element::Graphic {
+            indices: self.indices.clone(),
+            children: self.children.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

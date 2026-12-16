@@ -49,6 +49,8 @@ impl Studio {
         )?;
         let original = colors.first().copied().unwrap_or_default();
         self.selected = None;
+        self.ui.mix.clear();
+        self.ui.explicit_multi = false;
         self.ui.image_edit = None;
         self.ui.graphic = Some(GraphicPanel {
             index,
@@ -116,6 +118,7 @@ impl Studio {
         };
         let name = match g.kind {
             GraphicKind::Logo => "logo",
+            GraphicKind::Badge if matches!(view.items[g.indices[0]].kind, Kind::Other) => "bollino",
             GraphicKind::Badge => "icona",
             GraphicKind::Background => "sfondo",
         };
@@ -125,6 +128,7 @@ impl Studio {
             .frame(Frame::new().fill(appearance::color(ctx,Color32::from_rgb(248,248,250),appearance::palette(ctx).panel))
                 .inner_margin(Margin{left:16,right:45,top:16,bottom:16}))
             .show(ctx,|ui|{
+                let _slide=appearance::slide(ui,reveal,vec2(9.,0.));
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y=9.;
                 ui.horizontal(|ui|{

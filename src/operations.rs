@@ -135,7 +135,7 @@ fn pp(n: f32) -> PdfPoints {
 // In particular q, cm and Q may be in different streams. Regenerating just
 // the stream containing the image can leave the next one with a different
 // graphics state. Never replace an existing stream or array shared by pages.
-fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option<Vec<u8>>> {
+pub(super) fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option<Vec<u8>>> {
     use lopdf::{Dictionary, Document, Object, Stream};
     use std::borrow::Cow;
 
@@ -379,6 +379,7 @@ impl Engine {
         let font = style.font(&mut d, text)?;
         let mut p = d.pages().get(page)?;
         let n = p.objects().len();
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut t =
             p.objects_mut()
                 .create_text_object(pp(xy[0]), pp(xy[1]), text, font, pp(style.size))?;
@@ -397,7 +398,17 @@ impl Engine {
         drop(obj);
         drop(saved);
         drop(check);
-        Ok(result)
+        self.verify_text_edit(bytes, &result, page, &[], n..n + 1)?;
+        self.groups_after_removal(
+            bytes,
+            result,
+            &Selection {
+                snapshot: bytes.into(),
+                page,
+                indices: vec![],
+                grouped: false,
+            },
+        )
     }
     pub fn add_image(
         &self,
@@ -444,6 +455,13 @@ impl Engine {
         let d = self.editable(bytes)?;
         let mut p = d.pages().get(sel.page)?;
         let lines = Lines::capture(&p, &sel.indices)?;
+        let kinds = text_stream::kinds(&p);
+        if !sel.indices.is_empty() && sel.indices.iter().all(|&i| kinds.get(i) == Some(&b't')) {
+            let removed = self.patch_text(bytes, sel.page, &kinds, &sel.indices, None)?;
+            self.verify_text_edit(bytes, &removed, sel.page, &sel.indices, 0..0)?;
+            let next = lines.removed(self, removed, sel.page)?;
+            return self.groups_after_removal(bytes, next, sel);
+        }
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         for &idx in sel.indices.iter().rev() {
             p.objects_mut().remove_object_at_index(idx)?;
@@ -508,6 +526,28 @@ impl Engine {
         let d = self.editable(prepared.as_deref().unwrap_or(bytes))?;
         let mut p = d.pages().get(sel.page)?;
         let lines = Lines::capture(&p, &sel.indices)?;
+        if let [index] = sel.indices[..] {
+            let obj = p.objects().get(index)?;
+            if let Some(t) = obj.as_text_object() {
+                let m = t.matrix()?;
+                let sx = matrix.a();
+                let sy = matrix.d();
+                let tm = [
+                    sx * m.a(),
+                    sy * m.b(),
+                    sx * m.c(),
+                    sy * m.d(),
+                    sx * m.e() + matrix.e(),
+                    sy * m.f() + matrix.f(),
+                ];
+                let next = self.restyle_text(bytes, sel.page, index, tm, None, None)?;
+                self.verify_text_edit(bytes, &next, sel.page, &[index], index..index + 1)?;
+                let next = lines.follow(self, next, sel.page)?;
+                let next = self.carry_groups(bytes, next, sel.page, None)?;
+                self.verify_transform_geometry(bytes, &next, sel, from, to)?;
+                return Ok(next);
+            }
+        }
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         for &idx in &sel.indices {
             let mut o = p.objects().get(idx)?;
@@ -673,6 +713,9 @@ impl Engine {
             return Err("Inserisci una riga da 4 a 180 punti. Per lettere e simboli aggiuntivi scegli un font installato.".into());
         }
         let old = self.style_at(bytes, page, index)?;
+        if fonts::has_private_symbols(text) && (old.face != style.face || old.size != style.size) {
+            return Err(fonts::PRIVATE_SYMBOL_MESSAGE.into());
+        }
         if style == old {
             let original = self.open(bytes)?;
             if original
@@ -694,44 +737,78 @@ impl Engine {
         };
         let mut p = d.pages().get(page)?;
         let count = p.objects().len();
+        let kinds = text_stream::kinds(&p);
         let lines = Lines::capture(&p, &[index])?;
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut o = p.objects().get(index)?;
         let t = o.as_text_object_mut().ok_or("Seleziona un testo.")?;
-        let result_index = if let Some(token) = new_font {
+        let same_text = t.text() == text;
+        if !same_text && fonts::has_private_symbols(&t.text()) && old.face != style.face {
+            return Err(fonts::PRIVATE_SYMBOL_MESSAGE.into());
+        }
+        let (result, result_index) = if let Some(token) = new_font {
             let matrix = t.matrix()?;
             let actual = t.unscaled_font_size().value * style.size / old.size.max(0.01);
             drop(o);
-            p.objects_mut().remove_object_at_index(index)?;
+            // Il testo originale resta in posizione durante la generazione
+            // del nuovo flusso. Il suo singolo Tj/TJ verrà tolto dopo.
             o = p
                 .objects_mut()
                 .create_text_object(pp(0.), pp(0.), text, token, pp(actual))?;
             o.apply_matrix(matrix)?;
-            count - 1
+            let [r, g, b] = style.rgb;
+            o.set_fill_color(PdfColor::new(r, g, b, 255))?;
+            drop(o);
+            p.regenerate_content()?;
+            drop(p);
+            let added = self.checked(d.save_to_bytes()?, d.pages().len())?;
+            (
+                self.patch_text(bytes, page, &kinds, &[index], Some(&added))?,
+                count - 1,
+            )
         } else {
-            let from = t.text();
-            if text != from {
+            let m = t.matrix()?;
+            let s = style.size / old.size.max(0.01);
+            let tm = [m.a() * s, m.b() * s, m.c() * s, m.d() * s, m.e(), m.f()];
+            let encoded = if same_text {
+                None
+            } else {
+                let from = t.text();
                 if t.font().is_embedded()?
                     && text.chars().any(|c| !c.is_ascii() || !from.contains(c))
                 {
                     return Err("Font incorporato incompleto. Scegli un altro carattere per cambiare la riga.".into());
                 }
                 t.set_text(text)?;
-            }
-            if style.size != old.size {
-                t.set_unscaled_font_size(pp(
-                    t.unscaled_font_size().value * style.size / old.size.max(0.01)
-                ))?;
-            }
-            index
+                drop(o);
+                p.regenerate_content()?;
+                drop(p);
+                Some(text_stream::encoded_text(
+                    &d.save_to_bytes()?,
+                    page,
+                    &kinds,
+                    index,
+                )?)
+            };
+            (
+                self.restyle_text(
+                    bytes,
+                    page,
+                    index,
+                    tm,
+                    (style.rgb != old.rgb).then_some(style.rgb),
+                    encoded.as_deref(),
+                )?,
+                index,
+            )
         };
-        if style.rgb != old.rgb || old.face != style.face {
-            let [r, g, b] = style.rgb;
-            o.set_fill_color(PdfColor::new(r, g, b, 255))?;
-        }
-        drop(o);
-        p.regenerate_content()?;
-        drop(p);
-        let result = self.checked(d.save_to_bytes()?, d.pages().len())?;
+        self.verify_text_edit(
+            bytes,
+            &result,
+            page,
+            &[index],
+            result_index..result_index + 1,
+        )?;
         let check = self.open(&result)?;
         let p = check.pages().get(page)?;
         if p.objects().len() != count
@@ -745,13 +822,26 @@ impl Engine {
         }
         drop(p);
         drop(check);
-        lines.edited(self, result, page, result_index)
+        let result = lines.edited(self, result, page, result_index)?;
+        let map = (index != result_index).then(|| {
+            (0..count)
+                .map(|i| {
+                    if i == index {
+                        result_index
+                    } else {
+                        i - usize::from(i > index)
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        self.carry_groups(bytes, result, page, map.as_deref())
     }
 }
 
 /// Coordinate in punti PDF. Una posizione per carattere, più il punto d'inserimento finale.
 pub struct LineGeometry {
     pub marks: [bool; 3],
+    pub highlight_rgb: [u8; 3],
     pub bounds: [f32; 4],
     pub anchor: [f32; 2],
     pub stops: Vec<f32>,
@@ -764,6 +854,7 @@ impl LineGeometry {
             anchor: [x, y],
             stops: vec![x],
             marks: [false; 3],
+            highlight_rgb: HIGHLIGHT_RGB,
         }
     }
 }
@@ -808,8 +899,10 @@ impl Engine {
                 .map(|k| bounds[0] + (bounds[2] - bounds[0]) * k as f32 / length.max(1) as f32)
                 .collect();
         }
+        let (marks, highlight_rgb) = self.line_marks(bytes, page, &p, index)?;
         Ok(LineGeometry {
-            marks: self.line_marks(bytes, page, &p, index)?,
+            marks,
+            highlight_rgb,
             bounds,
             anchor,
             stops,

@@ -46,6 +46,8 @@ fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::Imag
 }
 impl Studio {
     pub(super) fn reset_page(&mut self) {
+        self.ui.mix.clear();
+        self.ui.explicit_multi = false;
         self.ui.graphic = None;
         self.ui.zoom_anchor = None;
         self.ui.image_edit = None;
@@ -172,6 +174,9 @@ impl Studio {
         self.ui.dialog = Some(Dialog::new(code, title, default));
     }
     pub(super) fn begin(&mut self, cmd: &'static str) {
+        self.ui.mix.clear();
+        self.ui.graphic = None;
+        self.ui.explicit_multi = false;
         self.selected = None;
         self.ui.points.clear();
         self.ui.draw = cmd;
@@ -502,6 +507,8 @@ impl Studio {
             "snapshot" | "select" => {
                 self.ui.angle = 0;
                 self.ui.draw = c;
+                self.ui.mix.clear();
+                self.ui.graphic = None;
                 self.selected = None;
                 self.status = catalog::help(c).into();
             }
@@ -513,65 +520,41 @@ impl Studio {
                 self.ui.style = self.engine.style_at(&bytes, page, sel.indices()[0])?;
                 self.begin("text");
             }
-            "group-objects" | "ungroup-objects" | "order-front" | "order-forward"
-            | "order-backward" | "order-back" => {
+            "group-objects" | "ungroup-objects" => {
+                return self.set_group(ctx, c == "group-objects")
+            }
+            "order-front" | "order-forward" | "order-backward" | "order-back" => {
                 if view_only || !self.modify {
                     return Err("Pagina in sola lettura.".into());
                 }
                 let sel = self.selected.as_ref().ok_or("Seleziona gli oggetti.")?;
-                let first = sel.indices()[0];
-                if matches!(c, "group-objects" | "ungroup-objects") {
-                    let join = c == "group-objects";
-                    let next = self.engine.group_objects(&bytes, sel, join)?;
-                    let selected = if join {
-                        Some(
-                            self.engine
-                                .expand_groups(self.engine.select_item(&next, page, first)?)?,
-                        )
-                    } else {
-                        None
-                    };
-                    let locks = self.ui.image_editors.clone();
-                    self.change(
-                        ctx,
-                        next,
-                        if join {
-                            "Oggetti raggruppati."
+                use studio_pdf::LayerOrder;
+                let order = match c {
+                    "order-front" => LayerOrder::Front,
+                    "order-forward" => LayerOrder::Forward,
+                    "order-backward" => LayerOrder::Backward,
+                    _ => LayerOrder::Back,
+                };
+                let result = self.engine.order_objects(&bytes, sel, order)?;
+                let doc = self.current().id;
+                let editors = self
+                    .ui
+                    .image_editors
+                    .clone()
+                    .into_iter()
+                    .filter_map(|((id, p, i), mut editor)| {
+                        let j = if (id, p) == (doc, page) {
+                            *result.positions.get(i)?
                         } else {
-                            "Oggetti separati."
-                        },
-                    )?;
-                    self.selected = selected;
-                    self.ui.image_editors = locks;
-                } else {
-                    use studio_pdf::LayerOrder;
-                    let order = match c {
-                        "order-front" => LayerOrder::Front,
-                        "order-forward" => LayerOrder::Forward,
-                        "order-backward" => LayerOrder::Backward,
-                        _ => LayerOrder::Back,
-                    };
-                    let result = self.engine.order_objects(&bytes, sel, order)?;
-                    let doc = self.current().id;
-                    let editors = self
-                        .ui
-                        .image_editors
-                        .clone()
-                        .into_iter()
-                        .filter_map(|((id, p, i), mut editor)| {
-                            let j = if (id, p) == (doc, page) {
-                                *result.positions.get(i)?
-                            } else {
-                                i
-                            };
-                            editor.object = j;
-                            Some(((id, p, j), editor))
-                        })
-                        .collect();
-                    self.change(ctx, result.snapshot, "Ordine degli oggetti aggiornato.")?;
-                    self.selected = Some(result.selection);
-                    self.ui.image_editors = editors;
-                }
+                            i
+                        };
+                        editor.object = j;
+                        Some(((id, p, j), editor))
+                    })
+                    .collect();
+                self.change(ctx, result.snapshot, "Ordine degli oggetti aggiornato.")?;
+                self.selected = Some(result.selection);
+                self.ui.image_editors = editors;
             }
             "delete" | "cut" => {
                 let sel = self
@@ -822,6 +805,9 @@ impl Studio {
                 ));
                 return Ok(());
             }
+            "highlight" => self
+                .engine
+                .highlight(&bytes, page, r, self.ui.highlight_rgb)?,
             "white" => self.engine.cover(&bytes, page, r)?,
             "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
             | "radio" | "button" | "stamp" => {
@@ -856,7 +842,6 @@ impl Studio {
                     "ink" | "signature" => Mark::Ink,
                     "strike" => Mark::Strike,
                     "underline" => Mark::Underline,
-                    "highlight" => Mark::Highlight,
                     _ => return Err("Strumento non disponibile.".into()),
                 };
                 self.engine

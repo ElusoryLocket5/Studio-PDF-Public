@@ -89,7 +89,7 @@ pub const BARS: [&[Entry]; 10] = [
     ],
     &[
         entry(31, "Testo", "text", "free", false),
-        entry(117, "Evidenzia", "marker", "highlight", false),
+        entry(117, "Evidenzia", "marker", "highlight", true),
         entry(178, "Barra", "strike", "strike", false),
         entry(240, "Sottolinea", "underline", "underline", false),
         entry(349, "Nota adesiva", "note", "note", false),

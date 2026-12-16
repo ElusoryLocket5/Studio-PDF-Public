@@ -92,6 +92,8 @@ pub(super) struct SavedEdit {
     pub(super) style: SavedStyle,
     pub(super) marks: [bool; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) highlight_rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) paragraph: Option<studio_pdf::Paragraph>,
 }
 

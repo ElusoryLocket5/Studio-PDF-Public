@@ -20,48 +20,176 @@ pub struct OrderedObjects {
 }
 
 const KEY: &[u8] = b"StudioObjectGroups";
+const MAX_GROUP_BYTES: usize = 256 * 1024;
+const INVALID: &str = "Indici dei gruppi incoerenti.";
+const MISSING: &str = "Un elemento del gruppo non è disponibile.";
+const PARTIAL: &str = "Seleziona il gruppo completo.";
+
+type Sets = Vec<Vec<Element>>;
+
 #[derive(Serialize, Deserialize)]
 struct Groups {
     content: [u8; 32],
+    // Keep the 2.0.6 representation for item-only groups.
     sets: Vec<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mixed: Sets,
 }
 
-// Group membership references the exact ordered content streams. Ignore it
-// after an unrelated external rewrite rather than selecting the wrong objects.
-fn fingerprint(doc: &Document, page: ObjectId) -> Result<[u8; 32]> {
+fn ordered<T: Ord>(members: &[T]) -> bool {
+    members.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+fn indices(element: &Element) -> &[usize] {
+    match element {
+        Element::Item(i) => std::slice::from_ref(i),
+        Element::Graphic { indices, .. } => indices,
+    }
+}
+
+// Two logos may have the same parent Form. A child can be claimed only once,
+// and no group may also contain its parent or part of another selected mark.
+fn check_members<'a>(sets: impl IntoIterator<Item = &'a [Element]>) -> Result<()> {
+    let mut objects = BTreeSet::new();
+    let mut children = BTreeSet::new();
+    for group in sets {
+        if group.len() < 2 || !ordered(group) {
+            return Err(INVALID.into());
+        }
+        for element in group {
+            let ids = indices(element);
+            if ids.is_empty() || !ordered(ids) {
+                return Err(INVALID.into());
+            }
+            if let Element::Graphic {
+                children: parts, ..
+            } = element
+            {
+                if !parts.is_empty() {
+                    if ids.len() != 1
+                        || !ordered(parts)
+                        || parts.iter().any(|&c| !children.insert((ids[0], c)))
+                    {
+                        return Err(INVALID.into());
+                    }
+                    continue;
+                }
+            }
+            if ids.iter().any(|&i| !objects.insert(i)) {
+                return Err(INVALID.into());
+            }
+        }
+    }
+    if children.iter().any(|(i, _)| objects.contains(i)) {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+// Compare the logical members first. Then test disjointness with every
+// untouched group to catch aliases such as an individual path of a badge.
+pub(super) fn validate_complete_groups(
+    groups: &[Vec<Element>],
+    elements: &[Element],
+) -> Result<()> {
+    let mut selected = elements.to_vec();
+    selected.sort_unstable();
+    let mut untouched = vec![selected.as_slice()];
+    for group in groups {
+        let hits = group
+            .iter()
+            .filter(|e| selected.binary_search(e).is_ok())
+            .count();
+        if hits == 0 {
+            untouched.push(group.as_slice());
+        } else if hits != group.len() {
+            return Err(PARTIAL.into());
+        }
+    }
+    check_members(untouched)
+}
+
+// The page stream can stay unchanged when another editor rewrites just the
+// children of a Form. Include its named streams for these groups only.
+fn fingerprint(doc: &Document, page: ObjectId, mixed: &[Vec<Element>]) -> Result<[u8; 32]> {
     let mut sha = Sha256::new();
     for stream in doc.get_page_contents(page) {
         let bytes = &doc.get_object(stream)?.as_stream()?.content;
         sha.update((bytes.len() as u64).to_le_bytes());
         sha.update(bytes);
     }
+    if mixed
+        .iter()
+        .flatten()
+        .any(|member| matches!(member, Element::Graphic { children,.. } if !children.is_empty()))
+    {
+        let resources = overlays::resources(doc, page)?;
+        let table = doc.dereference(resources.get(b"XObject")?)?.1.as_dict()?;
+        let mut forms = std::collections::BTreeMap::new();
+        for (name, value) in table.iter() {
+            let stream = doc.dereference(value)?.1.as_stream()?;
+            if stream.dict.get(b"Subtype")?.as_name()? == b"Form" {
+                forms.insert(name, &stream.content);
+            }
+        }
+        for (name, bytes) in forms {
+            sha.update((name.len() as u64).to_le_bytes());
+            sha.update(name);
+            sha.update((bytes.len() as u64).to_le_bytes());
+            sha.update(bytes);
+        }
+    }
     Ok(sha.finalize().into())
 }
 
-fn groups(bytes: &[u8], page: i32) -> Result<Vec<Vec<usize>>> {
+fn groups(bytes: &[u8], page: i32) -> Result<Sets> {
     if !bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY)) {
         return Ok(vec![]);
     }
     let doc = Document::load_mem(bytes)?;
+    if doc.is_encrypted() {
+        return Ok(vec![]);
+    }
     let id = structure::page_id(&doc, page)?;
     let Ok(data) = doc.get_dictionary(id)?.get(KEY) else {
         return Ok(vec![]);
     };
     let raw = data.as_str()?;
-    if raw.len() > 256 * 1024 {
+    if raw.len() > MAX_GROUP_BYTES {
         return Err("Dati dei gruppi troppo grandi.".into());
     }
     let saved: Groups = serde_json::from_slice(raw)?;
-    if saved.content != fingerprint(&doc, id)? {
+    if saved.content != fingerprint(&doc, id, &saved.mixed)? {
         return Ok(vec![]);
     }
-    let mut seen = BTreeSet::new();
-    if saved.sets.iter().any(|g| {
-        g.len() < 2 || !g.windows(2).all(|p| p[0] < p[1]) || g.iter().any(|i| !seen.insert(*i))
-    }) {
-        return Err("Indici dei gruppi incoerenti.".into());
+    let mut result = saved.mixed;
+    result.extend(
+        saved
+            .sets
+            .into_iter()
+            .map(|g| g.into_iter().map(Element::Item).collect()),
+    );
+    check_members(result.iter().map(Vec::as_slice))?;
+    result.sort_unstable();
+    Ok(result)
+}
+
+fn remap(sets: &mut Sets, map: impl Fn(usize) -> Result<usize>) -> Result<()> {
+    for group in sets {
+        for element in group.iter_mut() {
+            match element {
+                Element::Item(i) => *i = map(*i)?,
+                Element::Graphic { indices, .. } => {
+                    for i in indices.iter_mut() {
+                        *i = map(*i)?;
+                    }
+                    indices.sort_unstable();
+                }
+            }
+        }
+        group.sort_unstable();
     }
-    Ok(saved.sets)
+    Ok(())
 }
 
 impl Selection {
@@ -71,19 +199,31 @@ impl Selection {
 }
 
 impl Engine {
-    fn save_groups(&self, bytes: &[u8], page: i32, sets: Vec<Vec<usize>>) -> Result<Snapshot> {
+    fn save_groups(&self, bytes: &[u8], page: i32, mut sets: Sets) -> Result<Snapshot> {
+        check_members(sets.iter().map(Vec::as_slice))?;
+        sets.sort_unstable();
         let mut doc = Document::load_mem(bytes)?;
         let id = structure::page_id(&doc, page)?;
         let count = self.page_count(bytes)?;
         if sets.is_empty() {
             doc.get_dictionary_mut(id)?.remove(KEY);
         } else {
+            let mut plain = Vec::new();
+            let mut mixed = Vec::new();
+            for group in &sets {
+                if group.iter().all(|e| matches!(e, Element::Item(_))) {
+                    plain.push(group.iter().map(|e| indices(e)[0]).collect());
+                } else {
+                    mixed.push(group.clone());
+                }
+            }
             let data = Groups {
-                content: fingerprint(&doc, id)?,
-                sets,
+                content: fingerprint(&doc, id, &mixed)?,
+                sets: plain,
+                mixed,
             };
             let encoded = serde_json::to_vec(&data)?;
-            if encoded.len() > 256 * 1024 {
+            if encoded.len() > MAX_GROUP_BYTES {
                 return Err("Troppi gruppi nella pagina.".into());
             }
             doc.get_dictionary_mut(id)?.set(
@@ -91,80 +231,147 @@ impl Engine {
                 Object::String(encoded, lopdf::StringFormat::Hexadecimal),
             );
         }
-        self.write_structured(doc, count)
+        let result = self.write_structured(doc, count)?;
+        if groups(&result, page)? != sets {
+            return Err("Il gruppo non è stato conservato.".into());
+        }
+        Ok(result)
+    }
+
+    /// The caller can match the returned members against a current preview
+    /// without rendering the page a second time.
+    pub fn element_groups(&self, bytes: &[u8], page: i32) -> Result<Vec<Vec<Element>>> {
+        groups(bytes, page)
+    }
+
+    pub fn group_elements(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        selection: &[Element],
+        join: bool,
+    ) -> Result<Snapshot> {
+        if selection.len() < 2 {
+            return Err("Seleziona almeno due elementi nella pagina.".into());
+        }
+        let mut target = selection.to_vec();
+        target.sort_unstable();
+        let mut sets = groups(bytes, page)?;
+        validate_complete_groups(&sets, &target)?;
+        let doc = self.open(bytes)?;
+        if !doc.permissions().can_extract_text_and_graphics()? {
+            return Err("Il documento non consente la copia.".into());
+        }
+        let preview = Self::preview_page(&doc, page)?;
+        if preview.read_only {
+            return Err("Questa pagina non consente modifiche.".into());
+        }
+        let graphics: BTreeSet<_> = preview.graphics.iter().map(Graphic::element).collect();
+        let source = doc.pages().get(page)?;
+        for element in target.iter().chain(sets.iter().flatten()) {
+            let exists = match element {
+                Element::Item(i) => {
+                    preview
+                        .items
+                        .get(*i)
+                        .is_some_and(|item| !matches!(item.kind, Kind::Other))
+                        && source.objects().get(*i)?.is_active()?
+                }
+                Element::Graphic { .. } => graphics.contains(element),
+            };
+            if !exists {
+                return Err(MISSING.into());
+            }
+        }
+        drop(source);
+        drop(doc);
+        drop(preview);
+        if join {
+            if sets.contains(&target) {
+                return Err("Gli elementi sono già raggruppati.".into());
+            }
+            sets.retain(|group| target.binary_search(&group[0]).is_err());
+            sets.push(target);
+        } else {
+            let index = sets
+                .iter()
+                .position(|g| *g == target)
+                .ok_or("Seleziona un gruppo intero.")?;
+            sets.remove(index);
+        }
+        self.save_groups(bytes, page, sets)
+    }
+
+    pub fn group_objects(&self, bytes: &[u8], sel: &Selection, join: bool) -> Result<Snapshot> {
+        if bytes != sel.snapshot.as_ref() {
+            return Err("Selezione scaduta.".into());
+        }
+        let elements: Vec<_> = sel.indices.iter().copied().map(Element::Item).collect();
+        self.group_elements(bytes, sel.page, &elements, join)
+    }
+
+    pub fn select_items(
+        &self,
+        snapshot: &Snapshot,
+        page: i32,
+        indices: &[usize],
+    ) -> Result<Selection> {
+        if indices.is_empty() || !ordered(indices) || page < 0 {
+            return Err("Selezione non valida.".into());
+        }
+        let selection = Selection {
+            snapshot: snapshot.clone(),
+            page,
+            indices: indices.to_vec(),
+            grouped: false,
+        };
+        let expanded = self.expand_groups(selection)?;
+        if expanded.indices != indices {
+            return Err(PARTIAL.into());
+        }
+        Ok(expanded)
     }
 
     pub fn expand_groups(&self, mut selection: Selection) -> Result<Selection> {
         let sets = groups(&selection.snapshot, selection.page)?;
-        if sets.is_empty() {
-            return Ok(selection);
-        }
         let mut all: BTreeSet<_> = selection.indices.iter().copied().collect();
+        let mut matched = None;
         for group in &sets {
-            if group.iter().any(|n| all.contains(n)) {
-                all.extend(group);
+            if !group.iter().flat_map(indices).any(|i| all.contains(i)) {
+                continue;
             }
+            if group.iter().any(|e| matches!(e, Element::Graphic { .. })) {
+                return Err("Seleziona il gruppo misto completo prima di modificarlo.".into());
+            }
+            all.extend(group.iter().flat_map(indices));
+            matched = Some(group.len());
         }
         let doc = self.open(&selection.snapshot)?;
+        if !doc.permissions().can_extract_text_and_graphics()? {
+            return Err("Il documento non consente la copia.".into());
+        }
         let page = doc.pages().get(selection.page)?;
         for &idx in &all {
+            if idx >= page.objects().len() {
+                return Err(MISSING.into());
+            }
             let object = page.objects().get(idx)?;
             let selectable = matches!(
                 object.object_type(),
                 PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
-            ) || (all.len() == 1 && photo_form(&object));
-            if !selectable || object.as_text_object().is_some_and(|t| !t.is_visible()) {
-                return Err("Un oggetto del gruppo non è disponibile.".into());
+            ) || photo_form(&object);
+            if !selectable
+                || !object.is_active()?
+                || object.as_text_object().is_some_and(|t| !t.is_visible())
+            {
+                return Err(MISSING.into());
             }
         }
         drop(page);
         drop(doc);
         selection.indices = all.into_iter().collect();
-        selection.grouped = sets.contains(&selection.indices);
+        selection.grouped = matched == Some(selection.indices.len());
         Ok(selection)
-    }
-
-    pub fn group_objects(&self, bytes: &[u8], sel: &Selection, join: bool) -> Result<Snapshot> {
-        if bytes != sel.snapshot.as_ref() || sel.count() < 2 {
-            return Err("Seleziona almeno due oggetti nella pagina.".into());
-        }
-        let doc = self.editable(bytes)?;
-        let page = doc.pages().get(sel.page)?;
-        for &i in &sel.indices {
-            if page
-                .objects()
-                .get(i)?
-                .as_text_object()
-                .is_some_and(|t| !t.is_visible())
-            {
-                return Err("Il gruppo comprende un livello di testo invisibile.".into());
-            }
-        }
-        let mut sets = groups(bytes, sel.page)?;
-        if join {
-            if sets.contains(&sel.indices) {
-                return Err("Gli oggetti sono già raggruppati.".into());
-            }
-            if sets.iter().any(|g| {
-                g.iter().any(|n| sel.indices.contains(n))
-                    && !g.iter().all(|n| sel.indices.contains(n))
-            }) {
-                return Err("Seleziona il gruppo completo.".into());
-            }
-            sets.retain(|g| !g.iter().any(|n| sel.indices.contains(n)));
-            sets.push(sel.indices.clone());
-        } else {
-            let index = sets
-                .iter()
-                .position(|g| *g == sel.indices)
-                .ok_or("Seleziona un gruppo intero.")?;
-            sets.remove(index);
-        }
-        let result = self.save_groups(bytes, sel.page, sets.clone())?;
-        if groups(&result, sel.page)? != sets {
-            return Err("Il gruppo non è stato conservato.".into());
-        }
-        Ok(result)
     }
 
     pub(super) fn carry_groups(
@@ -182,12 +389,9 @@ impl Engine {
             return Err("Il numero di oggetti è cambiato. Modifica annullata.".into());
         }
         if let Some(map) = map {
-            for group in &mut sets {
-                for n in group.iter_mut() {
-                    *n = *map.get(*n).ok_or("Gruppo non valido.")?;
-                }
-                group.sort_unstable();
-            }
+            remap(&mut sets, |i| {
+                map.get(i).copied().ok_or_else(|| INVALID.into())
+            })?;
         }
         self.save_groups(&after, page, sets)
     }
@@ -202,7 +406,7 @@ impl Engine {
     ) -> Result<Snapshot> {
         let mut sets = groups(before, page)?;
         if sel.is_group() {
-            sets.push((start..start + sel.count()).collect());
+            sets.push((start..start + sel.count()).map(Element::Item).collect());
         }
         if sets.is_empty() {
             return Ok(after);
@@ -220,13 +424,23 @@ impl Engine {
         if sets.is_empty() {
             return Ok(after);
         }
-        sets.retain_mut(|group| {
-            group.retain(|i| sel.indices.binary_search(i).is_err());
-            for n in group.iter_mut() {
-                *n -= sel.indices.partition_point(|i| i < n);
+        for group in &mut sets {
+            let touches = |i: &usize| sel.indices.binary_search(i).is_ok();
+            if group.iter().flat_map(indices).any(touches) {
+                if !group
+                    .iter()
+                    .all(|e| matches!(e,Element::Item(i) if touches(i)))
+                {
+                    return Err(PARTIAL.into());
+                }
+                group.clear();
             }
-            group.len() > 1
-        });
+        }
+        sets.retain(|group| !group.is_empty());
+        remap(&mut sets, |n| {
+            n.checked_sub(sel.indices.partition_point(|&i| i < n))
+                .ok_or_else(|| INVALID.into())
+        })?;
         self.save_groups(&after, sel.page, sets)
     }
 
@@ -238,6 +452,9 @@ impl Engine {
     ) -> Result<OrderedObjects> {
         if bytes != sel.snapshot.as_ref() {
             return Err("Selezione scaduta.".into());
+        }
+        if self.expand_groups(sel.clone())?.indices != sel.indices {
+            return Err(PARTIAL.into());
         }
         // A page may contain several separate streams, each with a fixed
         // draw position. Reordering objects across streams requires one shared

@@ -230,6 +230,29 @@ impl Engine {
         text: &str,
         points: &[[f32; 2]],
     ) -> Result<Snapshot> {
+        self.annotate_with_style(bytes, page, (kind, None), rect, text, points)
+    }
+
+    /// Evidenziazione libera della scheda Commento, indipendente dalle righe.
+    pub fn highlight(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        rect: [f32; 4],
+        rgb: [u8; 3],
+    ) -> Result<Snapshot> {
+        self.annotate_with_style(bytes, page, (Mark::Highlight, Some(rgb)), rect, "", &[])
+    }
+
+    fn annotate_with_style(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        (kind, highlight_rgb): (Mark, Option<[u8; 3]>),
+        rect: [f32; 4],
+        text: &str,
+        points: &[[f32; 2]],
+    ) -> Result<Snapshot> {
         let orig = self.editable(bytes)?;
         let mut d = Document::load_mem(bytes)?;
         let id = page_id(&d, page)?;
@@ -249,7 +272,10 @@ impl Engine {
                 "Text"
             }
             Mark::Highlight | Mark::Strike | Mark::Underline => {
-                line_marks::format_mark(&mut item, kind, rect)
+                if highlight_rgb.is_some() {
+                    item.set("StudioArea", true);
+                }
+                line_marks::format_mark(&mut item, kind, rect, highlight_rgb)
             }
             Mark::Line | Mark::Circle | Mark::Ink => {
                 item.set("C", array_rgb([0.82, 0.07, 0.14]));

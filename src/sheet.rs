@@ -107,6 +107,17 @@ fn handles(r: Rect) -> [Pos2; 8] {
     ]
 }
 
+// Con poco zoom i raggi di presa si sovrappongono sulle righe sottili.
+fn handle_at(r: Rect, pos: Pos2) -> Option<usize> {
+    handles(r.expand(3.))
+        .into_iter()
+        .enumerate()
+        .map(|(i, point)| (i, point.distance_sq(pos)))
+        .filter(|&(_, d)| d < 8. * 8.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 // La selezione rettangolare resta disponibile partendo dallo spazio vuoto.
 // Il gesto su una foto ne conserva l'indice, anche attraversando altri oggetti.
 enum DragTarget {
@@ -115,6 +126,7 @@ enum DragTarget {
     Photo(usize),
     Graphic(usize),
     Moving(Selection, Rect),
+    Together(Vec<Element>, Rect),
 }
 
 pub(super) struct PagePress {
@@ -122,6 +134,8 @@ pub(super) struct PagePress {
     sheet: Rect,
     tool: &'static str,
     target: DragTarget,
+    guides: Option<guides::Guides>,
+    lifted_at: Option<f64>,
 }
 
 impl PagePress {
@@ -131,8 +145,58 @@ impl PagePress {
             sheet,
             tool,
             target: DragTarget::Area,
+            guides: None,
+            lifted_at: None,
         }
     }
+
+    fn lift(&mut self, ctx: &Context) -> Option<f32> {
+        if !appearance::can_animate(ctx) {
+            return None;
+        }
+        let now = ctx.input(|i| i.time);
+        let t = ((now - *self.lifted_at.get_or_insert(now)) / 0.13).clamp(0., 1.) as f32;
+        if t < 1. {
+            ctx.request_repaint();
+        }
+        Some(1. - (1. - t).powi(3))
+    }
+}
+
+// La texture del foglio include sfondi, annotazioni e campi. Un ritaglio
+// trascinerebbe anche quelli nell'anteprima. Si anima solo la sagoma,
+// senza interpolare la posizione del puntatore o rileggere il PDF.
+fn drag_outline(p: &Painter, r: Rect, lift: Option<f32>) {
+    let Some(t) = lift else {
+        p.rect_stroke(r, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+        return;
+    };
+    let radius = (4. + t * 7.).min(r.width().min(r.height()) * 0.25);
+    let corner = CornerRadius::same(radius.round() as u8);
+    let dark = appearance::dark(p.ctx());
+    p.add(
+        epaint::Shadow {
+            offset: [0, (1. + 4. * t) as i8],
+            blur: (3. + 11. * t) as u8,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(55, 33, 20, (8. + 20. * t) as u8),
+        }
+        .as_shape(r, corner),
+    );
+    let tint = Color32::from_rgba_unmultiplied(255, 158, 85, (12. + t * 21.) as u8);
+    let edge = if dark {
+        Color32::from_rgb(240, 128, 57)
+    } else {
+        appearance::primary(p.ctx())
+    };
+    p.rect(
+        r,
+        corner,
+        tint,
+        Stroke::new(1.5_f32, edge),
+        StrokeKind::Outside,
+    );
+    appearance::glass_edge(p, r, radius);
 }
 
 fn object_bounds(s: &Selection, view: &View, canvas: &Canvas) -> Rect {
@@ -199,18 +263,15 @@ fn drag_to(
     r: Rect,
     start: Pos2,
     end: Pos2,
-    image_ratio: Option<f32>,
+    aspect_ratio: Option<f32>,
     locked: bool,
 ) -> Option<Rect> {
-    if let Some(i) = handles(r.expand(3.))
-        .iter()
-        .position(|v| v.distance(start) < 8.)
-    {
+    if let Some(i) = handle_at(r, start) {
         if locked {
             return Some(r);
         }
         let end = handles(r)[i] + (end - start);
-        if let Some(ratio) = image_ratio {
+        if let Some(ratio) = aspect_ratio {
             let bounds = [r.left(), -r.bottom(), r.right(), -r.top()];
             return studio_pdf::image_layout::constrained_resize(bounds, i, [end.x, -end.y], ratio)
                 .map(|[l, b, r, t]| Rect::from_min_max(pos2(l, -t), pos2(r, -b)))
@@ -410,16 +471,26 @@ impl Studio {
             .as_ref()
             .map(|g| g.index)
             .filter(|&i| i < view.graphics.len());
+        let mix = &self.ui.mix;
+        let multi_bounds = |items: &[Element]| {
+            items
+                .iter()
+                .filter_map(|e| view.element_rect(e, &canvas))
+                .reduce(Rect::union)
+        };
         let sel = self
             .selected
             .as_ref()
             .map(|sel| object_bounds(sel, view, &canvas))
-            .or_else(|| graphic_index.map(|i| canvas.screen(view.graphics[i].bounds)));
-        let image_selection = graphic_index.is_some()
+            .or_else(|| graphic_index.map(|i| canvas.screen(view.graphics[i].bounds)))
+            .or_else(|| multi_bounds(mix));
+        // Le maniglie conservano sempre la forma della selezione. Lo sblocco
+        // delle misure nel pannello agisce solo sui valori inseriti lì.
+        let keep_ratio = graphic_index.is_some()
             || self.selected.as_ref().is_some_and(|s| {
                 s.indices()
                     .iter()
-                    .any(|&i| matches!(view.items[i].kind, Kind::Image))
+                    .any(|&i| matches!(view.items[i].kind, Kind::Image | Kind::Text(_)))
             });
         let size_locked = self.selected.as_ref().is_some_and(|s| {
             s.indices().iter().any(|&i| {
@@ -447,9 +518,14 @@ impl Studio {
                     );
                 }
             }
+            for element in mix {
+                if let Some(bounds) = view.element_rect(element, &canvas) {
+                    p.rect_stroke(bounds, 1, Stroke::new(1_f32, SLATE), StrokeKind::Outside);
+                }
+            }
             let border = r.expand(3.);
             p.rect_stroke(border, 1, Stroke::new(1_f32, BLUE), StrokeKind::Outside);
-            if !size_locked {
+            if !size_locked && mix.is_empty() {
                 for xy in handles(border) {
                     p.circle(xy, 3., WHITE, Stroke::new(1_f32, BLUE));
                 }
@@ -538,6 +614,46 @@ impl Studio {
                 .max_by_key(|(_, g)| g.indices.last().copied())
                 .map(|(i, _)| i)
         };
+        let element_at = |pos: Pos2| {
+            graphic_at(pos)
+                .map(|i| view.graphics[i].element())
+                .or_else(|| hit(pos).map(Element::Item))
+        };
+        let (additive, free_drag) = ui.input(|i| {
+            let modifiers = i
+                .events
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Event::PointerButton {
+                        button: PointerButton::Primary,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(i.modifiers);
+            (
+                modifiers.shift || modifiers.command || modifiers.mac_cmd,
+                modifiers.alt || i.modifiers.alt,
+            )
+        });
+        let explicit = if !mix.is_empty()
+            || self.ui.explicit_multi
+            || self.selected.as_ref().is_some_and(Selection::is_group)
+        {
+            self.elements()
+        } else {
+            vec![]
+        };
+        let together_at = |pos: Pos2| {
+            let e = element_at(pos)?;
+            if explicit.len() > 1 && explicit.contains(&e) {
+                Some(explicit.clone())
+            } else {
+                view.group_of(&e).cloned()
+            }
+        };
         let under = |pos: Pos2| {
             view.fields
                 .iter()
@@ -552,11 +668,10 @@ impl Studio {
                 });
             } else if under(pos).is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            } else if let Some(j) = sel.and_then(|r| {
-                handles(r.expand(3.))
-                    .iter()
-                    .position(|a| pos.distance(*a) < 8.)
-            }) {
+            } else if let Some(j) = sel
+                .filter(|_| mix.is_empty())
+                .and_then(|r| handle_at(r, pos))
+            {
                 ui.ctx().set_cursor_icon(if size_locked {
                     CursorIcon::NotAllowed
                 } else {
@@ -606,7 +721,9 @@ impl Studio {
                         if let Some(i) = under(pos) {
                             Some(Action::Form(i))
                         } else if self.modify && !view.read_only {
-                            if let Some(i) = graphic_at(pos) {
+                            if additive {
+                                element_at(pos).map(Action::ToggleElement)
+                            } else if let Some(i) = graphic_at(pos) {
                                 Some(Action::GraphicPick(i, res.double_clicked()))
                             } else {
                                 Some(hit(pos).map_or(Action::Clear, |i| {
@@ -636,10 +753,15 @@ impl Studio {
                         return press;
                     }
                     // Solo le maniglie già visibili possono iniziare un ridimensionamento.
-                    if sel.is_some_and(|r| handles(r.expand(3.)).iter().any(|h| h.distance(a) < 8.))
-                    {
+                    if mix.is_empty() && sel.is_some_and(|r| handle_at(r, a).is_some()) {
                         press.target = DragTarget::Selected;
                         return press;
+                    }
+                    if let Some(elements) = together_at(a) {
+                        if let Some(bounds) = multi_bounds(&elements) {
+                            press.target = DragTarget::Together(elements, bounds);
+                            return press;
+                        }
                     }
                     if graphic_index.is_some() && sel.is_some_and(|r| r.contains(a)) {
                         press.target = DragTarget::Selected;
@@ -743,16 +865,74 @@ impl Studio {
                             }
                         }
                     }
-                    if let DragTarget::Graphic(i) = press.target {
+                    // Un'unica traslazione per anteprima e rilascio, anche
+                    // nelle selezioni miste. Niente aggancio sulle maniglie.
+                    let moving = match &press.target {
+                        DragTarget::Together(_, r) | DragTarget::Moving(_, r) => Some(*r),
+                        DragTarget::Graphic(i) => Some(canvas.screen(view.graphics[*i].bounds)),
+                        DragTarget::Selected => sel.filter(|r| handle_at(*r, a).is_none()),
+                        _ => None,
+                    };
+                    let moving = moving.filter(|_| a.distance(end) > threshold);
+                    let lift = if moving.is_some() && (!done || press.lifted_at.is_some()) {
+                        press.lift(ui.ctx())
+                    } else {
+                        None
+                    };
+                    let end = if let Some(bounds) = moving.filter(|_| !free_drag) {
+                        let refs = press.guides.get_or_insert_with(|| {
+                            let items = |s: &Selection| {
+                                s.indices()
+                                    .iter()
+                                    .copied()
+                                    .map(Element::Item)
+                                    .collect::<Vec<_>>()
+                            };
+                            let elements = match &press.target {
+                                DragTarget::Together(group, _) => group.clone(),
+                                DragTarget::Moving(s, _) => items(s),
+                                DragTarget::Graphic(i) => vec![view.graphics[*i].element()],
+                                _ => match graphic_index {
+                                    Some(i) => vec![view.graphics[i].element()],
+                                    None => self.selected.as_ref().map_or_else(Vec::new, items),
+                                },
+                            };
+                            guides::Guides::capture(view, &canvas, elements)
+                        });
+                        a + refs.snap(&p, rect, bounds, end - a, !done)
+                    } else {
+                        end
+                    };
+                    if let DragTarget::Together(elements, bounds) = &press.target {
+                        let shift = end - a;
+                        let to = bounds.translate(shift);
+                        for element in elements {
+                            if let Some(r) = view.element_rect(element, &canvas) {
+                                p.rect_stroke(
+                                    r.translate(shift),
+                                    1,
+                                    Stroke::new(1_f32, SLATE),
+                                    StrokeKind::Outside,
+                                );
+                            }
+                        }
+                        drag_outline(&p, to, lift);
+                        if done && to != *bounds && rect.expand(1.).contains_rect(to) {
+                            *action = Some(Action::MoveTogether(
+                                elements.clone(),
+                                [shift.x / canvas.scale, -shift.y / canvas.scale],
+                            ));
+                        }
+                    } else if let DragTarget::Graphic(i) = press.target {
                         let r = canvas.screen(view.graphics[i].bounds);
                         let to = r.translate(end - a);
-                        p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                        drag_outline(&p, to, lift);
                         if done && to != r && rect.expand(1.).contains_rect(to) {
                             *action = Some(Action::GraphicMove(i, canvas.pdf(to)));
                         }
                     } else if let DragTarget::Moving(target, r) = &press.target {
                         let to = r.translate(end - a);
-                        p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                        drag_outline(&p, to, lift);
                         if done && to != *r && rect.expand(1.).contains_rect(to) {
                             *action = Some(Action::MovePhoto(
                                 target.clone(),
@@ -764,10 +944,16 @@ impl Studio {
                         .filter(|_| matches!(press.target, DragTarget::Selected))
                         .and_then(|r| {
                             {
-                                let ratio = image_selection.then(|| {
+                                let ratio = keep_ratio.then(|| {
                                     self.selected
                                         .as_ref()
-                                        .filter(|s| s.count() == 1)
+                                        .filter(|s| {
+                                            s.count() == 1
+                                                && matches!(
+                                                    view.items[s.indices()[0]].kind,
+                                                    Kind::Image
+                                                )
+                                        })
                                         .and_then(|s| {
                                             self.ui.image_edit.as_ref().filter(|e| {
                                                 e.object == s.indices()[0] && e.proportions
@@ -784,7 +970,7 @@ impl Studio {
                         })
                     {
                         if to.is_positive() {
-                            p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                            drag_outline(&p, to, lift);
                             if done && to != r && rect.expand(1.).contains_rect(to) {
                                 *action = Some(if let Some(i) = graphic_index {
                                     Action::GraphicMove(i, canvas.pdf(to))
@@ -823,12 +1009,33 @@ impl Studio {
                         if done && area.width() > 1. && area.height() > 1. {
                             let region = canvas.pdf(area);
                             *action = Some(match tool {
-                                "" => graphic_at(area.center())
-                                    .filter(|&i| {
-                                        let bounds = canvas.screen(view.graphics[i].bounds);
-                                        bounds.expand(9.).contains_rect(area)
-                                    })
-                                    .map_or(Action::Box(region), |i| Action::GraphicPick(i, false)),
+                                "" => {
+                                    let mut enclosed = view.enclosed(area.expand(0.5), &canvas);
+                                    if additive {
+                                        enclosed.extend(self.elements());
+                                    }
+                                    if !additive
+                                        && view.graphics.is_empty()
+                                        && !view.items.iter().any(|item| {
+                                            item.photo_form || matches!(item.kind, Kind::Other)
+                                        })
+                                    {
+                                        Action::Box(region)
+                                    } else if !enclosed.is_empty() {
+                                        Action::SelectElements(enclosed)
+                                    } else {
+                                        graphic_at(area.center())
+                                            .filter(|&i| {
+                                                canvas
+                                                    .screen(view.graphics[i].bounds)
+                                                    .expand(9.)
+                                                    .contains_rect(area)
+                                            })
+                                            .map_or(Action::Box(region), |i| {
+                                                Action::GraphicPick(i, false)
+                                            })
+                                    }
+                                }
                                 "text" => Action::AddText([region[0], region[1]]),
                                 _ => Action::Paint(tool, region),
                             });
@@ -850,6 +1057,14 @@ impl Studio {
         #[cfg(target_os = "macos")]
         if context_click(&res) && !cfg!(test) {
             if self.edit.is_none() && self.modify && !view.read_only {
+                if let Some(elements) = res.interact_pointer_pos().and_then(together_at) {
+                    if let Err(e) = self.select_elements(ui.ctx(), elements) {
+                        self.status = e.to_string();
+                        return;
+                    }
+                    self.native_object_menu();
+                    return;
+                }
                 if let Some(i) = res.interact_pointer_pos().and_then(graphic_at) {
                     if let Err(e) = self.pick_graphic(ui.ctx(), i, false) {
                         self.status = e.to_string();
@@ -860,6 +1075,7 @@ impl Studio {
                 }
                 self.ui.graphic = None;
                 if let Some(index) = res.interact_pointer_pos().and_then(hit) {
+                    self.ui.mix.clear();
                     if self
                         .selected
                         .as_ref()
@@ -881,6 +1097,14 @@ impl Studio {
         }
         if !cfg!(target_os = "macos") || cfg!(test) {
             res.context_menu(|ui| {
+                if !self.ui.mix.is_empty() {
+                    self.group_button(ui, action);
+                    if ui.button("Deseleziona").clicked() {
+                        *action = Some(Action::Clear);
+                        ui.close();
+                    }
+                    return;
+                }
                 let selected = self.selected.is_some();
                 for (txt, ok, cmd) in [
                     ("Taglia", selected, Action::Cmd("cut")),
@@ -932,6 +1156,57 @@ impl Studio {
                 }
             });
         }
+    }
+}
+
+#[test]
+fn il_sollevamento_cambia_solo_la_sagoma_e_rispetta_riduci_movimento() {
+    let ctx = Context::default();
+    let to = Rect::from_min_size(pos2(40., 70.), vec2(160., 45.));
+    let mut press = PagePress::area(to.center(), to, "");
+    let mut sample = |time, mode, motion| {
+        let mut lift = None;
+        let output = ctx.run(
+            RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                appearance::apply(ctx, mode, &Visuals::light(), false);
+                appearance::motion(ctx, motion);
+                lift = press.lift(ctx);
+                drag_outline(&ctx.layer_painter(LayerId::background()), to, lift);
+            },
+        );
+        assert!(output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == to)));
+        assert!(!output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Mesh(_))));
+        lift
+    };
+    use appearance::ThemeMode::{Classic, Glass};
+    assert_eq!(sample(0., Classic, true), None);
+    assert_eq!(sample(0.1, Glass, false), None);
+    assert_eq!(sample(0.2, Glass, true), Some(0.));
+    assert!((sample(0.265, Glass, true).unwrap() - 0.875).abs() < 0.001);
+    assert_eq!(sample(0.4, Glass, true), Some(1.));
+}
+
+#[test]
+fn maniglie_di_una_riga_lunga_conservano_forma_e_ancoraggio() {
+    let row = Rect::from_min_size(pos2(40., 70.), vec2(360., 12.));
+    for (i, start) in handles(row.expand(3.)).into_iter().enumerate() {
+        let dx = if start.x < row.center().x { -51. } else { 51. };
+        let dy = if start.y < row.center().y { -8. } else { 8. };
+        let to = drag_to(row, start, start + vec2(dx, dy), Some(30.), false).unwrap();
+        assert!(to.width() > row.width() && to.height() > row.height());
+        assert!((to.width() / to.height() - 30.).abs() < 0.0001);
+        let fixed = (i + 4) % 8;
+        assert!(handles(to)[fixed].distance(handles(row)[fixed]) < 0.001);
     }
 }
 

@@ -58,6 +58,33 @@ fn quick_lens(r: Rect) -> Rect {
 }
 
 const DOCUMENT_BAR_BOTTOM: f32 = 178.;
+const TAB_LEFT: f32 = 10.;
+const TAB_RIGHT: f32 = 28.;
+
+// Keep the same 38 pt of horizontal padding on every tab. The last 28 pt
+// always belong to the close button, even before the pointer reveals it.
+fn document_tab_parts(r: Rect) -> (Rect, Rect) {
+    let title = Rect::from_min_max(r.min + vec2(TAB_LEFT, 0.), r.max - vec2(TAB_RIGHT, 0.));
+    let close = Rect::from_center_size(r.right_center() - vec2(17., 0.), vec2(20., 22.));
+    (title, close)
+}
+
+fn document_title(
+    p: &Painter,
+    name: &str,
+    dirty: bool,
+    width: f32,
+    color: Color32,
+) -> (Arc<text::Galley>, Option<Arc<text::Galley>>) {
+    let font = FontId::proportional(12.5);
+    // The dirty marker is laid out separately so the ellipsis can never hide it.
+    let mark = dirty.then(|| p.layout_no_wrap("*".into(), font.clone(), color));
+    let available = width - mark.as_ref().map_or(0., |g| g.size().x);
+    let mut job = text::LayoutJob::simple_singleline(name.into(), font, color);
+    job.wrap = text::TextWrapping::truncate_at_width(available);
+    (p.layout_job(job), mark)
+}
+
 const LEFT_RAIL_TOP: f32 = DOCUMENT_BAR_BOTTOM + 4.;
 const RIGHT_RAIL_TOP: f32 = 139.;
 const RIBBON_ICON_Y: f32 = 103.;
@@ -164,6 +191,17 @@ fn glass_command(
             colors.hover.gamma_multiply(hover * 0.31),
         );
     }
+    if enabled && hover > 0. && radius >= 6. && r.width() > 14. {
+        let span = (r.width() * 0.24).clamp(5., 29.);
+        let x = r.center().x + (hover - 1.) * r.width() * 0.16;
+        let y = r.top() + 1.5;
+        let light = Color32::WHITE.gamma_multiply(0.42 * hover);
+        p.rect_filled(
+            Rect::from_center_size(pos2(x, y), vec2(span, 1.1)),
+            1,
+            light,
+        );
+    }
     if !enabled && !optical {
         p.rect_stroke(
             r,
@@ -210,10 +248,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
     let side_button = r.top() >= RIGHT_RAIL_TOP
         && r.width() == 39.
         && r.height() == 39.
-        && matches!(
-            tip,
-            "Pagine" | "Segnalibri" | "Cerca" | "Apri file" | "Proprietà"
-        );
+        && matches!(name, "panel" | "bookmark" | "search" | "open" | "sliders");
     let individual = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass
         && ((r.top() >= 0. && r.bottom() <= 138.) || side_button);
     let lens = quick_lens(r);
@@ -565,18 +600,20 @@ impl Studio {
                         let r = box_at(w - tools + 8., 57., 78., 22.);
                         header_pill(&p, r, 11);
                         let caption = if self.modify { "Modifica" } else { "Leggi" };
-                        p.circle_filled(
-                            pos2(
-                                if self.modify {
-                                    r.right() - 11.
-                                } else {
-                                    r.left() + 11.
-                                },
-                                68.,
-                            ),
-                            7.5,
-                            appearance::ui_color(ctx, SLATE),
+                        let center = pos2(
+                            if self.modify {
+                                r.right() - 11.
+                            } else {
+                                r.left() + 11.
+                            },
+                            68.,
                         );
+                        let knob = Rect::from_center_size(center, vec2(15., 15.));
+                        let visible = appearance::travel(ctx, "edit-toggle", knob);
+                        let color = appearance::ui_color(ctx, SLATE);
+                        let alpha =
+                            1. - 0.82 * ((visible.center().x - center.x).abs() / 14.).min(1.);
+                        p.rect_filled(visible, 8, color.gamma_multiply(alpha));
                         label(
                             &p,
                             r.center() + vec2(if self.modify { -7. } else { 8. }, 0.),
@@ -800,6 +837,7 @@ impl Studio {
             );
         }
         let ro = self.view.as_ref().is_none_or(|v| v.read_only);
+        let ribbon_slide = appearance::slide(ui, reveal, vec2(0., -2.));
         for (i, e) in entries.iter().enumerate() {
             let x = e.center + dx;
             let (r, lens) = rects[i];
@@ -955,6 +993,30 @@ impl Studio {
                     col,
                 );
             }
+            if cmd == "highlight" && ok {
+                let rgb = self.ui.highlight_rgb;
+                let mark = Rect::from_center_size(pos2(x, RIBBON_ICON_Y + 9.), vec2(15., 3.));
+                painter.rect_filled(mark, 1, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                let arrow = Rect::from_min_max(pos2(text_x + text_width / 2. - 2., r.top()), r.max)
+                    .intersect(display);
+                if arrow.is_positive() {
+                    let pick = ui
+                        .interact(arrow, hit.id.with("colore"), Sense::click())
+                        .on_hover_text("Colore evidenziatore");
+                    #[cfg(test)]
+                    interaction::record(ui, "comment-color", pick.rect);
+                    Popup::menu(&pick)
+                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            if let Some(rgb) = formatting::highlight_picker(ui, rgb) {
+                                self.ui.highlight_rgb = rgb;
+                                if self.ui.draw != "highlight" {
+                                    *act = Some(Action::Cmd("highlight"));
+                                }
+                            }
+                        });
+                }
+            }
             if hit.clicked() && ok {
                 *act = Some(if self.ui.draw == cmd {
                     Action::Clear
@@ -976,6 +1038,7 @@ impl Studio {
             };
             hit.on_hover_text(hint);
         }
+        drop(ribbon_slide);
         let zoom = if self.zoom == 0. {
             self.ui
                 .sheet_rect
@@ -1075,26 +1138,47 @@ impl Studio {
                 self.ui.tab_start += 1;
             }
         }
-        for (i, d) in self
+        let tabs: Vec<_> = self
             .docs
             .iter()
             .enumerate()
             .skip(self.ui.tab_start)
             .take(visible)
-        {
-            let text = format!("{}{}", d.name, if d.dirty() { "*" } else { "" });
-            let width = (p
-                .layout_no_wrap(text.clone(), FontId::proportional(12.5), INK)
-                .size()
-                .x
-                + 38.)
-                .clamp(93., 220.)
-                .min(tw);
-            let r = box_at(x, 138., width, 40.);
-            let hit = ui.interact(r, ui.id().with(("document", i)), Sense::click());
+            .map(|(i, d)| {
+                let dirty = d.dirty();
+                let text = format!("{}{}", d.name, if dirty { "*" } else { "" });
+                let width = (p
+                    .layout_no_wrap(text.clone(), FontId::proportional(12.5), INK)
+                    .size()
+                    .x
+                    + TAB_LEFT
+                    + TAB_RIGHT)
+                    .clamp(93., 220.)
+                    .min(tw);
+                let r = box_at(x, 138., width, 40.);
+                x = r.right();
+                (i, d, dirty, text, r)
+            })
+            .collect();
+        let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
+        if let Some((_, _, _, _, r)) = tabs.iter().find(|t| t.0 == self.active) {
+            let bounds = r.shrink2(vec2(3., 4.));
+            let lens = appearance::travel(ui.ctx(), "document-tabs", bounds);
+            if glass {
+                let clip = box_at(41., 138., (x - 41.).max(0.), 40.);
+                appearance::glass_surface(&p.with_clip_rect(clip), lens, 16., colors.selected);
+            }
+        }
+        for (i, d, dirty, text, r) in tabs {
+            let (title, close) = document_tab_parts(r);
+            let mut body = r;
+            if self.active == i {
+                body.max.x = title.right();
+            }
+            let hit = ui.interact(body, ui.id().with(("document", d.id)), Sense::click());
             #[cfg(test)]
             appearance::record_layout(ui.ctx(), &text, r);
-            if self.active == i || hit.hovered() {
+            if (self.active == i && !glass) || (self.active != i && hit.hovered()) {
                 let fill =
                     appearance::ui_color(ui.ctx(), if self.active == i { PAPER } else { TINT });
                 if !appearance::glass_surface(
@@ -1111,32 +1195,55 @@ impl Studio {
                 }
             }
             p.vline(r.right(), 138.0..=177., (1_f32, edge));
-            let text_rect = Rect::from_min_max(r.min + vec2(5., 0.), r.max - vec2(24., 0.));
-            p.with_clip_rect(text_rect).text(
-                pos2(x + 6., 157.),
-                Align2::LEFT_CENTER,
-                &text,
-                FontId::proportional(12.5),
-                appearance::color(ui.ctx(), INK, colors.text),
-            );
+            let color = appearance::color(ui.ctx(), INK, colors.text);
+            let (caption, mark) = document_title(&p, &d.name, dirty, title.width(), color);
+            let clipped = p.with_clip_rect(title);
+            let mut left = title.left_center();
+            for galley in [Some(caption), mark].into_iter().flatten() {
+                let area = Align2::LEFT_CENTER.anchor_size(left, galley.size());
+                left.x = area.right();
+                clipped.galley(area.min, galley, color);
+            }
             if hit.clicked() {
                 *act = Some(Action::Switch(i));
             }
-            if i == self.active
-                && ui.rect_contains_pointer(r)
-                && control(
-                    ui,
-                    box_at(r.right() - 22., 146., 20., 22.),
-                    "close",
-                    "Chiudi documento",
-                    true,
-                    false,
-                )
-            {
-                *act = Some(Action::Close);
+            if i == self.active {
+                let button = ui.interact(
+                    close,
+                    ui.id().with(("document-close", d.id)),
+                    Sense::click(),
+                );
+                #[cfg(test)]
+                appearance::record_layout(ui.ctx(), "Chiudi documento", close);
+                button.widget_info(|| {
+                    WidgetInfo::labeled(WidgetType::Button, true, "Chiudi documento")
+                });
+                let hover = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
+                    appearance::hover(ui.ctx(), button.id, button.hovered())
+                } else {
+                    f32::from(button.hovered())
+                };
+                let center = close.center();
+                if ui.rect_contains_pointer(r) || button.has_focus() || hover > 0. {
+                    if hover > 0. {
+                        let alpha = if button.is_pointer_button_down_on() {
+                            0.24
+                        } else {
+                            0.13
+                        };
+                        p.circle_filled(center, 8.5, color.gamma_multiply(hover * alpha));
+                    }
+                    if button.has_focus() {
+                        p.circle_stroke(center, 9., (1.5, appearance::ui_color(ui.ctx(), BLUE)));
+                    }
+                    icon(&p, "close", center, 15., color);
+                }
+                if button.clicked() {
+                    *act = Some(Action::Close);
+                }
+                button.on_hover_text("Chiudi documento");
             }
             hit.on_hover_text(text);
-            x += width;
         }
     }
     pub(super) fn home_ui(&mut self, ui: &mut Ui, act: &mut Option<Action>) {
@@ -1307,6 +1414,7 @@ impl Studio {
     }
 
     pub(super) fn panels(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        self.prepare_text_dimensions();
         let Some(v) = &self.view else { return };
         let (page, n) = (self.current().page, v.pages);
         let left_reveal = appearance::transition(
@@ -1355,6 +1463,7 @@ impl Studio {
                         0.,
                         glass::Role::Sidebar,
                     );
+                    let _slide = appearance::slide(ui, left_reveal, vec2(-9., 0.));
                     ui.multiply_opacity(0.60 + 0.40 * left_reveal);
                     if self.ui.bookmarks_open {
                         ui.heading("Segnalibri");
@@ -1539,6 +1648,7 @@ impl Studio {
                 .show(ctx, |ui| {
                     appearance::glass_edge(ui.painter(), ui.max_rect(), 0.);
                     appearance::record_region(ctx, ui.max_rect(), 0., glass::Role::Sidebar);
+                    let _slide=appearance::slide(ui,right_reveal,vec2(9.,0.));
                     ui.multiply_opacity(0.60 + 0.40 * right_reveal);
                     if self.ui.search_open {
                         ui.horizontal(|ui| {
@@ -1567,7 +1677,12 @@ impl Studio {
                             }
                         });
                         ui.label(format!("{} risultati", self.ui.hits.len()));
-                        ScrollArea::vertical().max_height(380.).show(ui, |ui| {
+                        let result_height = if self.ui.properties {
+                            (ui.available_height() - 260.).clamp(35., 380.)
+                        } else {
+                            380.
+                        };
+                        ScrollArea::vertical().max_height(result_height).show(ui, |ui| {
                             for (i, hit) in self.ui.hits.iter().enumerate() {
                                 if ui
                                     .selectable_label(
@@ -1585,23 +1700,33 @@ impl Studio {
                     if self.ui.properties {
                         ui.heading("Proprietà");
                         ui.separator();
-                        ui.label(format!("{filename}.pdf"));
-                        ui.label(format!("{size} byte"));
-                        ui.label(format!("Pagina {} di {n}", page + 1));
-                        ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
-                        ui.label(format!("{} campi", v.fields.len()));
-                        if v.read_only {
-                            ui.label(if v.pages_editable {
-                                "Pagina ruotata o ritagliata. Restano disponibili le operazioni sulle pagine e i segnalibri."
-                            } else {
-                                "Pagina in sola lettura"
+                        ScrollArea::vertical()
+                            .id_salt(("proprieta-documento", self.ui.text_dimensions.is_some()))
+                            .show(ui, |ui| {
+                                if let Some(dimensions) = &mut self.ui.text_dimensions {
+                                    dimensions.show(ui, v.points, act);
+                                    ui.add_space(6.);
+                                    ui.separator();
+                                    ui.strong("Documento");
+                                }
+                                ui.label(format!("{filename}.pdf"));
+                                ui.label(format!("{size} byte"));
+                                ui.label(format!("Pagina {} di {n}", page + 1));
+                                ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
+                                ui.label(format!("{} campi", v.fields.len()));
+                                if v.read_only {
+                                    ui.label(if v.pages_editable {
+                                        "Pagina ruotata o ritagliata. Restano disponibili le operazioni sulle pagine e i segnalibri."
+                                    } else {
+                                        "Pagina in sola lettura"
+                                    });
+                                }
+                                for (i, f) in v.fields.iter().enumerate() {
+                                    if ui.button(format!("{}   {}", f.name, f.value)).clicked() {
+                                        *act = Some(Action::Form(i));
+                                    }
+                                }
                             });
-                        }
-                        for (i, f) in v.fields.iter().enumerate() {
-                            if ui.button(format!("{}   {}", f.name, f.value)).clicked() {
-                                *act = Some(Action::Form(i));
-                            }
-                        }
                     }
                 });
         }
@@ -1610,6 +1735,11 @@ impl Studio {
         let w = ctx.content_rect().width();
         let h = ctx.content_rect().height();
         if !self.ui.home && !self.ui.empty {
+            let properties_tip = if self.text_size_target().is_some() {
+                "Proprietà · Dimensioni testo"
+            } else {
+                "Proprietà"
+            };
             for (i, buttons) in [
                 vec![
                     ("panel", "Pagine", "sidebar"),
@@ -1618,7 +1748,7 @@ impl Studio {
                 vec![
                     ("search", "Cerca", "search"),
                     ("open", "Apri file", "open"),
-                    ("sliders", "Proprietà", "properties"),
+                    ("sliders", properties_tip, "properties"),
                 ],
             ]
             .iter()
@@ -1760,12 +1890,15 @@ impl Studio {
                         *act = Some(Action::Page(page + 1));
                     }
                 });
-            let prepare_text = self.ui.tab == 3
+            let mixed = !self.ui.mix.is_empty();
+            let prepare_text = !mixed
+                && self.ui.graphic.is_none()
+                && self.ui.tab == 3
                 && self.modify
                 && self.selected.is_none()
                 && matches!(self.ui.draw, "" | "text")
                 && self.view.as_ref().is_some_and(|v| !v.read_only);
-            if self.selected.is_some() || self.edit.is_some() || prepare_text {
+            if mixed || self.selected.is_some() || self.edit.is_some() || prepare_text {
                 let text_selected = self.selected.as_ref().is_some_and(|selection| {
                     selection.count() == 1
                         && self.view.as_ref().is_some_and(|v| {
@@ -1783,8 +1916,10 @@ impl Studio {
                 });
                 let width = if formatting {
                     700.
+                } else if mixed {
+                    310.
                 } else if multi {
-                    622.
+                    702.
                 } else if image {
                     535.
                 } else {
@@ -1829,7 +1964,14 @@ impl Studio {
                                 ui.horizontal(|ui| {
                                     if formatting {
                                         self.formatting_bar(ui, act);
+                                    } else if mixed {
+                                        ui.label(format!("{} elementi", self.ui.mix.len()));
+                                        ui.separator();
+                                        self.group_button(ui, act);
+                                        ui.weak("Trascina per spostare");
                                     } else if multi {
+                                        self.group_button(ui, act);
+                                        ui.separator();
                                         use studio_pdf::Arrangement::*;
                                         let count = self.selected.as_ref().unwrap().count();
                                         for (glyph, name, how) in [
@@ -1930,7 +2072,7 @@ impl Studio {
                                             *act = Some(Action::Paste);
                                         }
                                     }
-                                    if (self.selected.is_some() || self.edit.is_some())
+                                    if (mixed || self.selected.is_some() || self.edit.is_some())
                                         && ui.button("×").on_hover_text("Annulla (Esc)").clicked()
                                     {
                                         *act = Some(Action::Clear);
@@ -2016,6 +2158,7 @@ impl Studio {
             let mut sheet = lens::Sheet::new(ctx, Frame::popup(&ctx.style()));
             let modal = Modal::new(Id::new("dialogo")).frame(sheet.frame).show(ctx, |ui| {
                 sheet.begin(ui);
+                let _slide=appearance::slide(ui,reveal,vec2(0.,5.));
                 ui.multiply_opacity(0.65+0.35*reveal);
                 let width=if matches!(d.cmd,"review_compare"|"review_comments"){(ctx.content_rect().width()-70.).clamp(480.,760.)}else{480.};
                 ui.set_width(width);
@@ -2186,6 +2329,96 @@ impl Studio {
 #[cfg(test)]
 mod separate_capsule_tests {
     use super::*;
+
+    #[test]
+    fn document_tabs_leave_room_for_the_marker_and_the_close_button() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        for scale in [1., 1.5, 2.] {
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    for width in [85., 93., 95.25, 137., 220.] {
+                        let r = box_at(41., 138., width, 40.);
+                        let (title, close) = document_tab_parts(r);
+                        assert!(title.right() < close.left());
+                        assert!(r.shrink2(vec2(3., 4.)).contains_rect(close));
+                        assert_eq!(close.center().y, r.center().y);
+                        // 9 pt focus ring inside the rounded 16 pt cap.
+                        let cap_center = r.right_center() - vec2(19., 0.);
+                        assert!(close.center().distance(cap_center) + 9. <= 12.);
+                        for dirty in [false, true] {
+                            let name = "Scheda di attività e descrizione molto lunga · recuperata";
+                            let (caption, mark) =
+                                document_title(ui.painter(), name, dirty, title.width(), INK);
+                            assert_eq!(caption.rows.len(), 1);
+                            assert!(caption.rows[0].text().ends_with('…'));
+                            assert_eq!(mark.as_ref().map(|g| g.text()), dirty.then_some("*"));
+                            let occupied = caption.size().x + mark.map_or(0., |g| g.size().x);
+                            assert!(
+                                occupied <= title.width() + 0.01,
+                                "{occupied} > {}",
+                                title.width()
+                            );
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn document_tabs_distinguish_close_from_switch() -> Result<()> {
+        let mut studio = Studio::new(Engine::load(&library()?)?, true, None);
+        studio.active = 0;
+        studio.docs[0].name = "Documento di prova con un titolo molto lungo · recuperata".into();
+        studio.docs[0].needs_save = true;
+        for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
+            let ctx = Context::default();
+            setup_fonts(&ctx);
+            let mut draw = |events| {
+                let mut action = None;
+                let _ = ctx.run(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        appearance::apply(ctx, mode, &Visuals::light(), false);
+                        appearance::motion(ctx, false);
+                        CentralPanel::default()
+                            .show(ctx, |ui| studio.document_tabs(ui, 850., &mut action));
+                    },
+                );
+                action
+            };
+            draw(vec![]);
+            let mut click = |pos| {
+                let events = |pressed| {
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                };
+                draw(events(true));
+                draw(events(false))
+            };
+            let (title, close) = document_tab_parts(box_at(41., 138., 220., 40.));
+            assert!(matches!(
+                click(title.right_center() - vec2(2., 0.)),
+                Some(Action::Switch(0))
+            ));
+            assert!(matches!(click(close.center()), Some(Action::Close)));
+            assert!(matches!(click(pos2(278., 158.)), Some(Action::Switch(1))));
+        }
+        Ok(())
+    }
 
     #[test]
     fn ribbon_capsules_contain_the_full_caption_and_stay_separate() {

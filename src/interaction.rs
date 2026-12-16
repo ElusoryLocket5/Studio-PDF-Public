@@ -15,25 +15,35 @@ struct Pilot {
 }
 impl Pilot {
     fn frame(&mut self, events: Vec<Event>) {
+        self.frame_with_modifiers(events, Modifiers::NONE);
+    }
+    fn frame_with_modifiers(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         self.time += 0.035;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 930.))),
             time: Some(self.time),
             events,
+            modifiers,
             ..Default::default()
         };
         let _ = self.ctx.run(input, |ctx| self.studio.draw(ctx));
     }
     fn button(&mut self, point: Pos2, pressed: bool) {
-        self.frame(vec![
-            Event::PointerMoved(point),
-            Event::PointerButton {
-                pos: point,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            },
-        ]);
+        self.button_with_modifiers(point, pressed, Modifiers::NONE);
+    }
+    fn button_with_modifiers(&mut self, point: Pos2, pressed: bool, modifiers: Modifiers) {
+        self.frame_with_modifiers(
+            vec![
+                Event::PointerMoved(point),
+                Event::PointerButton {
+                    pos: point,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
     }
     fn click(&mut self, x: f32, y: f32) {
         self.button(pos2(x, y), true);
@@ -41,10 +51,13 @@ impl Pilot {
         self.frame(vec![]);
     }
     fn drag(&mut self, a: Pos2, b: Pos2) {
+        self.drag_with_modifiers(a, b, Modifiers::NONE);
+    }
+    fn drag_with_modifiers(&mut self, a: Pos2, b: Pos2, modifiers: Modifiers) {
         self.button(a, true);
-        self.frame(vec![Event::PointerMoved(a.lerp(b, 0.5))]);
-        self.frame(vec![Event::PointerMoved(b)]);
-        self.button(b, false);
+        self.frame_with_modifiers(vec![Event::PointerMoved(a.lerp(b, 0.5))], modifiers);
+        self.frame_with_modifiers(vec![Event::PointerMoved(b)], modifiers);
+        self.button_with_modifiers(b, false, modifiers);
         self.frame(vec![]);
     }
     fn shortcut(&mut self, key: Key, mods: Modifiers) {
@@ -873,6 +886,183 @@ fn modifica_live_senza_applica() -> Result<()> {
     Ok(())
 }
 
+fn scegli_colore(t: &mut Pilot, picker: &str, swatch: &str) {
+    t.tool(picker);
+    t.frame(vec![]);
+    let cells: Vec<_> = appearance::layout(&t.ctx)
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("swatch-"))
+        .collect();
+    assert_eq!(cells.len(), 56, "{picker}");
+    for (i, (name, rect)) in cells.iter().enumerate() {
+        assert!(
+            t.ctx.content_rect().contains_rect(*rect),
+            "{picker} {name} {rect:?}"
+        );
+        assert!(!cells[..i]
+            .iter()
+            .any(|(label, other)| name == label || rect.intersects(*other)));
+    }
+    assert!(cells.iter().any(|(label, _)| label == swatch));
+    t.tool(swatch);
+    t.ok();
+    assert!(!Popup::is_any_open(&t.ctx), "{picker} {swatch}");
+}
+
+fn salva_e_riapri_colori(t: &mut Pilot) -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "studio-colori-{}-{}.pdf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    saving::write_copy(&path, t.studio.current().history.current())?;
+    let reopened = t.studio.open_path(&t.ctx, path.clone());
+    std::fs::remove_file(path)?;
+    reopened?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert!(!t.studio.current().dirty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn tavolozza_testo_e_evidenziatore_indipendenti_dopo_salvataggio() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::AddText([32., 640.]))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("Prova colori".into())]);
+    t.frame(vec![]);
+    let initial = t.studio.current().history.current().clone();
+    scegli_colore(&mut t, "text-color", "swatch-FFFFFF");
+    assert_eq!(t.studio.ui.style.rgb, [255; 3]);
+    scegli_colore(&mut t, "text-color", "swatch-0069DC");
+    scegli_colore(&mut t, "marker-color", "swatch-52DAB3");
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert_eq!(edit.new, "Prova colori");
+    assert_eq!(edit.highlight_rgb, [82, 218, 179]);
+    assert_eq!(edit.marks, [true, false, false]);
+    assert_eq!(t.studio.ui.style.rgb, [0, 105, 220]);
+    assert!(Arc::ptr_eq(&initial, t.studio.current().history.current()));
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    salva_e_riapri_colori(&mut t)?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert_eq!(t.studio.ui.style.rgb, [0, 105, 220]);
+    assert_eq!(t.studio.ui.highlight_rgb, [82, 218, 179]);
+    assert_eq!(t.studio.ui.next_marks, [true, false, false]);
+    scegli_colore(&mut t, "marker-color", "swatch-FFFFFF");
+    assert_eq!(t.studio.edit.as_ref().unwrap().highlight_rgb, [255; 3]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    let saved = t.studio.current().history.current();
+    assert_eq!(t.studio.engine.style_at(saved, 0, 0)?.rgb, [0, 105, 220]);
+    assert_eq!(
+        t.studio.engine.line_geometry(saved, 0, 0)?.highlight_rgb,
+        [255; 3]
+    );
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    let restored = t.studio.current().history.current();
+    assert_eq!(
+        t.studio.engine.line_geometry(restored, 0, 0)?.highlight_rgb,
+        [82, 218, 179]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn tavolozza_commento_attiva_lo_strumento_e_salva_il_colore_dell_area() -> Result<()> {
+    use appearance::ThemeMode;
+    for (mode, dark) in [(ThemeMode::Classic, false), (ThemeMode::Glass, true)] {
+        let mut t = image_test_pilot()?;
+        t.studio.ui.appearance.set_appearance(mode, dark)?;
+        t.studio.action(&t.ctx, Action::Tab(5))?;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        scegli_colore(&mut t, "comment-color", "swatch-52DAB3");
+        assert_eq!(t.studio.ui.draw, "highlight");
+        assert_eq!(t.studio.ui.highlight_rgb, [82, 218, 179]);
+        assert!(!t.studio.current().history.can_undo());
+        let point = t.studio.ui.sheet_rect.unwrap().center();
+        t.drag(point, point + vec2(120., 21.));
+        t.ok();
+        assert!(t.studio.current().history.can_undo());
+        salva_e_riapri_colori(&mut t)?;
+        let pdf = lopdf::Document::load_mem(t.studio.current().history.current())?;
+        let annots = pdf.get_page_annotations(pdf.get_pages()[&1])?;
+        assert_eq!(annots.len(), 1);
+        assert_eq!(annots[0].get(b"Subtype")?.as_name()?, b"Highlight");
+        let color = annots[0].get(b"C")?.as_array()?;
+        assert_eq!(color.len(), 3);
+        for (c, byte) in color.iter().zip([82, 218, 179]) {
+            assert_eq!((c.as_float()? * 255.).round() as u8, byte);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pannello_dimensioni_testo_sblocca_larghezza_senza_alterare_altezza() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let sample = t.studio.engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [32., 640.],
+        "Misure",
+        TextStylePdf::default(),
+    )?;
+    t.studio.open_doc(&t.ctx, "Dimensioni", sample.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.studio.action(&t.ctx, Action::Cmd("properties"))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.ok();
+    assert!(t.studio.ui.text_dimensions.is_some());
+    let bounds = |pilot: &Pilot| pilot.studio.view.as_ref().unwrap().items[0].bounds;
+    let [l, b, _, top] = bounds(&t);
+    t.tool("Proporzioni testo");
+    t.tool("Larghezza testo");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("120,5".into())]);
+    t.frame(vec![]);
+    assert!(Arc::ptr_eq(&sample, t.studio.current().history.current()));
+    t.tool("Applica testo");
+    t.ok();
+    let first = t.studio.current().history.current().clone();
+    let [left, bottom, right, upper] = bounds(&t);
+    assert!((right - left - 120.5).abs() < 0.01);
+    assert!((left - l).abs() < 0.01);
+    assert!((bottom - b).abs() < 0.01 && (upper - top).abs() < 0.01);
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[0]);
+
+    // Il nuovo riquadro ha di nuovo le misure collegate e il rapporto aggiornato.
+    t.frame(vec![]);
+    t.tool("Altezza testo");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("18".into())]);
+    t.frame(vec![]);
+    assert!(Arc::ptr_eq(&first, t.studio.current().history.current()));
+    t.tool("Applica testo");
+    t.ok();
+    let [l2, b2, r2, t2] = bounds(&t);
+    assert!((t2 - b2 - 18.).abs() < 0.01);
+    assert!((r2 - l2 - 120.5 * 18. / (top - b)).abs() < 0.02);
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert!(Arc::ptr_eq(&first, t.studio.current().history.current()));
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert!(Arc::ptr_eq(&sample, t.studio.current().history.current()));
+    Ok(())
+}
+
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
 fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
@@ -911,7 +1101,8 @@ fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
     t.time += 0.7;
     t.click(at.x, at.y);
     assert_eq!(t.studio.selected.as_ref().unwrap().count(), 1);
-    t.drag(at, at + vec2(180., 156.));
+    // Opzione esclude le guide vicine per verificare lo spostamento esatto.
+    t.drag_with_modifiers(at, at + vec2(180., 156.), Modifiers::ALT);
     t.ok();
     let (moved, there) = row(&t.studio);
     assert!(
@@ -940,10 +1131,12 @@ fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
     t.drag(grip, grip + vec2(92., 46.));
     t.ok();
     let (resized, there) = row(&t.studio);
+    let ratio = |r: [f32; 4]| (r[2] - r[0]) / (r[3] - r[1]);
     assert!(
-        resized[2] - resized[0] > moved[2] - moved[0] + 60.
-            && resized[3] - resized[1] > moved[3] - moved[1] + 30.,
-        "La maniglia deve ridimensionare la riga: {moved:?} -> {resized:?}"
+        resized[2] - resized[0] > moved[2] - moved[0] + 1.
+            && resized[3] - resized[1] > moved[3] - moved[1] + 1.
+            && (ratio(resized) - ratio(moved)).abs() < 0.001,
+        "La maniglia deve ingrandire la riga mantenendo le proporzioni. {moved:?} -> {resized:?}"
     );
     verify_marks(t.studio.current().history.current(), resized)?;
     t.time += 0.7;
@@ -2220,6 +2413,7 @@ fn paragrafo_metriche_pdf_allineamento_stili_e_limiti() -> Result<()> {
                 anchor: [45., 750.],
                 text,
                 style,
+                highlight_rgb: studio_pdf::HIGHLIGHT_RGB,
                 marks: [false, true, true],
             },
         )
@@ -2404,6 +2598,8 @@ fn paragrafo_stile_sulla_parola_e_recupero() -> Result<()> {
     t.frame(vec![]);
     t.tool("B");
     t.tool("underline");
+    scegli_colore(&mut t, "text-color", "swatch-0069DC");
+    scegli_colore(&mut t, "marker-color", "swatch-52DAB3");
     t.frame(vec![]);
     let edit = t.studio.edit.as_ref().unwrap();
     assert!(edit.texture().is_some(), "{:?}", edit.problem());
@@ -2425,7 +2621,19 @@ fn paragrafo_stile_sulla_parola_e_recupero() -> Result<()> {
             engine.style_at(&bytes, 0, i)?.face == Typeface::Bold,
             i == 1
         );
-        assert_eq!(engine.line_geometry(&bytes, 0, i)?.marks[2], i == 1);
+        assert_eq!(
+            engine.style_at(&bytes, 0, i)?.rgb,
+            if i == 1 {
+                [0, 105, 220]
+            } else {
+                TextStylePdf::default().rgb
+            }
+        );
+        let line = engine.line_geometry(&bytes, 0, i)?;
+        assert_eq!(line.marks, [i == 1, false, i == 1]);
+        if i == 1 {
+            assert_eq!(line.highlight_rgb, [82, 218, 179]);
+        }
         if i > 0 {
             assert!(preview.items[i - 1].bounds[2] < preview.items[i].bounds[0]);
         }
@@ -2512,6 +2720,7 @@ fn paragrafo_giustificato_rientri_elenchi() -> Result<()> {
                 original: None,
                 anchor: [45., 720.],
                 style,
+                highlight_rgb: studio_pdf::HIGHLIGHT_RGB,
                 marks: [false; 3],
                 text: "Una bella giornata di sole in cima alla montagna\nSeconda voce",
             },
@@ -2541,6 +2750,7 @@ fn paragrafo_intervalli_unicode_dopo_modifica() -> Result<()> {
             size: 11.,
             rgb: [20, 40, 60],
         },
+        highlight_rgb: studio_pdf::HIGHLIGHT_RGB,
         marks: [false; 3],
     };
     let alt = InlineStyle {
@@ -2549,6 +2759,7 @@ fn paragrafo_intervalli_unicode_dopo_modifica() -> Result<()> {
             size: 17.,
             rgb: [230, 50, 5],
         },
+        highlight_rgb: studio_pdf::HIGHLIGHT_RGB,
         marks: [true, false, true],
     };
     let mut seq = vec![base; 12];
@@ -2589,7 +2800,13 @@ fn photo_drag_page(t: &mut Pilot) -> Result<(Snapshot, Canvas)> {
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
 fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Result<()> {
-    for case in ["diretto", "altra foto", "riquadro", "rapido"] {
+    for case in [
+        "diretto",
+        "altra foto",
+        "riquadro",
+        "rapido",
+        "allineamento",
+    ] {
         let mut t = image_test_pilot()?;
         let (original, canvas) = photo_drag_page(&mut t)?;
         let before = t.studio.engine.preview(&original, 0)?.items;
@@ -2618,7 +2835,7 @@ fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Re
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: Modifiers::NONE,
+                modifiers: Modifiers::ALT,
             };
             t.frame(vec![
                 Event::PointerMoved(start),
@@ -2628,19 +2845,19 @@ fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Re
                 Event::PointerMoved(start),
             ]);
             t.frame(vec![]);
-        } else {
+        } else if case == "allineamento" {
             t.drag(start, end);
+        } else {
+            t.drag_with_modifiers(start, end, Modifiers::ALT);
         }
         t.ok();
         let saved = t.studio.current().history.current().clone();
         let after = t.studio.engine.preview(&saved, 0)?.items;
         assert_eq!(after.len(), before.len());
+        // Senza Opzione la guida allinea la foto a quella sottostante, a 2 pt.
+        let dy = if case == "allineamento" { 22. } else { 24. };
         for (i, (old, new)) in before.iter().zip(&after).enumerate() {
-            let delta = if i == 2 {
-                [60., 24., 60., 24.]
-            } else {
-                [0.; 4]
-            };
+            let delta = if i == 2 { [60., dy, 60., dy] } else { [0.; 4] };
             for ((a, b), d) in old.bounds.into_iter().zip(new.bounds).zip(delta) {
                 assert!(
                     (b - a - d).abs() < 0.01,
@@ -2658,6 +2875,174 @@ fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Re
         t.shortcut(Key::Y, Modifiers::COMMAND);
         t.ok();
         assert!(Arc::ptr_eq(&saved, t.studio.current().history.current()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn frecce_spostano_solo_la_selezione_e_la_mantengono_tra_due_pressioni() -> Result<()> {
+    use Element::Item;
+    let mut t = image_test_pilot()?;
+    let text = t.studio.engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [72., 540.],
+        "Titolo",
+        TextStylePdf::default(),
+    )?;
+    let image =
+        t.studio
+            .engine
+            .add_image(&text, 0, [180., 330., 340., 410.], &image_test_picture())?;
+    let mut doc = lopdf::Document::load_mem(&image)?;
+    let page = doc.get_pages()[&1];
+    let mut content = doc.get_page_content(page)?;
+    content.extend_from_slice(
+        b"\nq 0 0 1 rg 360 200 50 50 re f 1 g 370 210 8 8 re f 388 230 8 8 re f Q",
+    );
+    let stream = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), content));
+    doc.get_dictionary_mut(page)?.set("Contents", stream);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes)?;
+    let original: Snapshot = bytes.into();
+    let before = t.studio.engine.preview(&original, 0)?;
+    let badge = before.graphics[0].element();
+    assert_eq!(before.items.len(), 5);
+    for (selected, group) in [
+        (vec![Item(0)], false),
+        (vec![Item(1)], false),
+        (vec![badge.clone()], false),
+        (vec![Item(0), Item(1)], false),
+        (vec![Item(1), badge.clone()], true),
+    ] {
+        t.studio.open_doc(&t.ctx, "Spostamento", original.clone())?;
+        t.studio.action(&t.ctx, Action::Tab(3))?;
+        t.studio
+            .action(&t.ctx, Action::SelectElements(selected.clone()))?;
+        if group {
+            t.studio.action(&t.ctx, Action::Cmd("group-objects"))?;
+        }
+        t.frame(vec![]);
+        t.frame(vec![]);
+        for (key, modifiers, dy) in [
+            (Key::ArrowRight, Modifiers::NONE, 0.),
+            (Key::ArrowDown, Modifiers::SHIFT, -10.),
+        ] {
+            t.shortcut(key, modifiers);
+            t.ok();
+            assert_eq!(t.studio.current().page, 0);
+            assert_eq!(t.studio.elements(), selected);
+            assert_eq!(t.studio.group_selected(), group);
+            let after = &t.studio.view.as_ref().unwrap().items;
+            assert_eq!(after.len(), before.items.len());
+            for (i, (a, b)) in before.items.iter().zip(after).enumerate() {
+                let element = if i < 2 { Item(i) } else { badge.clone() };
+                let delta = if selected.contains(&element) {
+                    [1., dy, 1., dy]
+                } else {
+                    [0.; 4]
+                };
+                for ((x, y), d) in a.bounds.into_iter().zip(b.bounds).zip(delta) {
+                    assert!(
+                        (y - x - d).abs() < 0.01,
+                        "{selected:?} {key:?} {i} {x} {y} {d}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn frecce_rispettano_editor_tavolozza_e_campi_delle_proprieta() -> Result<()> {
+    for context in ["scrittura", "tavolozza", "misure"] {
+        let mut t = image_test_pilot()?;
+        let original = t.studio.engine.insert_text(
+            t.studio.current().history.current(),
+            0,
+            [72., 540.],
+            "Prova",
+            TextStylePdf::default(),
+        )?;
+        t.studio.open_doc(&t.ctx, "Controlli", original.clone())?;
+        t.studio.action(&t.ctx, Action::Tab(3))?;
+        t.studio
+            .action(&t.ctx, Action::Pick(0, context == "scrittura"))?;
+        if context == "misure" {
+            t.studio.action(&t.ctx, Action::Cmd("properties"))?;
+        }
+        t.frame(vec![]);
+        t.frame(vec![]);
+        match context {
+            "tavolozza" => {
+                t.tool("text-color");
+                assert!(Popup::is_any_open(&t.ctx));
+            }
+            "misure" => {
+                t.tool("Larghezza testo");
+                assert!(t.ctx.wants_keyboard_input());
+            }
+            _ => assert!(t.studio.edit.is_some()),
+        }
+        t.shortcut(Key::ArrowLeft, Modifiers::NONE);
+        t.ok();
+        assert!(
+            Arc::ptr_eq(&original, t.studio.current().history.current()),
+            "{context}"
+        );
+        assert_eq!(t.studio.elements(), [Element::Item(0)], "{context}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn guide_dinamiche_allineano_un_solo_asse_e_opzione_lascia_libero_il_trascinamento() -> Result<()> {
+    for (selected, dx, modifiers, expected_x) in [
+        (false, 2., Modifiers::NONE, 0.),
+        (true, -2., Modifiers::NONE, 0.),
+        (true, -2., Modifiers::ALT, -2.),
+        (false, 9., Modifiers::NONE, 9.),
+    ] {
+        let mut t = image_test_pilot()?;
+        let original = t.studio.engine.add_image(
+            t.studio.current().history.current(),
+            0,
+            [90., 460., 210., 520.],
+            &image_test_picture(),
+        )?;
+        t.studio.open_doc(&t.ctx, "Guide", original.clone())?;
+        if selected {
+            t.studio.action(&t.ctx, Action::Pick(0, false))?;
+        }
+        t.frame(vec![]);
+        t.frame(vec![]);
+        let rect = t.studio.ui.sheet_rect.unwrap();
+        let view = t.studio.view.as_ref().unwrap();
+        let canvas = Canvas {
+            rect,
+            scale: rect.width() / view.points.x,
+        };
+        let source = canvas.screen(view.items[0].bounds);
+        let start = source.center();
+        let end = rect.center() + vec2(dx, 86.);
+        t.drag_with_modifiers(start, end, modifiers);
+        t.ok();
+        // Il pannello foto può aprirsi dopo il rilascio, quindi il confronto
+        // usa l'origine e la scala al momento del trascinamento.
+        let target = canvas.screen(selected_image_bounds(&t));
+        let offset = target.center() - rect.center();
+        assert!(
+            (offset.x - expected_x).abs() < 0.01,
+            "{selected} {dx} {modifiers:?} {offset:?}"
+        );
+        assert!((offset.y - 86.).abs() < 0.01);
+        assert!((source.size() - target.size()).length() < 0.01);
+        t.shortcut(Key::Z, Modifiers::COMMAND);
+        assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
     }
     Ok(())
 }
@@ -2731,5 +3116,67 @@ fn trascinamento_della_foto_con_didascalia_lascia_fermo_il_testo() -> Result<()>
     t.click(start.x, start.y);
     t.ok();
     assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[1]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn selezione_con_modificatori_trascina_in_blocco_e_separa() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let (src, _) = photo_drag_page(&mut t)?;
+    let spot = |t: &Pilot, x: f32| {
+        let rect = t.studio.ui.sheet_rect.unwrap();
+        let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+        Canvas { rect, scale }
+            .screen([x, 401., x + 1., 402.])
+            .center()
+    };
+    let click = |t: &mut Pilot, x, modifiers| {
+        let pos = spot(t, x);
+        for pressed in [true, false] {
+            t.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ]);
+        }
+        for _ in 0..5 {
+            t.frame(vec![]);
+        }
+        t.ok();
+    };
+    click(&mut t, 155., Modifiers::NONE);
+    click(&mut t, 320., Modifiers::SHIFT);
+    assert_eq!(t.studio.elements(), [Element::Item(1), Element::Item(2)]);
+    click(&mut t, 320., Modifiers::COMMAND);
+    assert_eq!(t.studio.elements(), [Element::Item(2)]);
+    click(&mut t, 320., Modifiers::COMMAND);
+    let xy = spot(&t, 155.);
+    t.drag(xy, xy + vec2(16., 12.));
+    t.ok();
+    let before = t.studio.engine.preview(&src, 0)?;
+    let after = t.studio.view.as_ref().unwrap();
+    assert_eq!(before.items[0].bounds, after.items[0].bounds);
+    let delta = |i: usize| after.items[i].bounds[0] - before.items[i].bounds[0];
+    assert!(delta(1) > 1. && (delta(1) - delta(2)).abs() < 0.01);
+    assert!(!t.studio.group_selected());
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert!(Arc::ptr_eq(&src, t.studio.current().history.current()));
+    click(&mut t, 155., Modifiers::NONE);
+    click(&mut t, 320., Modifiers::COMMAND);
+    t.shortcut(Key::G, Modifiers::COMMAND);
+    t.ok();
+    assert!(t.studio.group_selected());
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    click(&mut t, 320., Modifiers::NONE);
+    assert!(t.studio.group_selected());
+    t.shortcut(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
+    t.ok();
+    click(&mut t, 320., Modifiers::NONE);
+    assert_eq!(t.studio.elements(), [Element::Item(1)]);
     Ok(())
 }

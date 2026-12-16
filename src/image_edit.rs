@@ -1,4 +1,4 @@
-//! Misure dell'immagine: si cambia la geometria PDF, senza ricampionare i pixel.
+//! Misure nel PDF. Immagini e testo usano le stesse unità fisiche.
 use super::*;
 use studio_pdf::image_layout::Unit;
 
@@ -149,7 +149,153 @@ fn dimension_field(ui: &mut Ui, label: &str, value: &mut String) -> Response {
     response
 }
 
+// Il rapporto è quello del testo visibile, compresi eventuali adattamenti
+// già presenti nel PDF. Le modifiche restano una bozza fino ad Applica.
+pub(super) struct TextDimensions {
+    target: (u64, i32, usize),
+    bounds: [f32; 4],
+    values: [String; 2],
+    unit: Unit,
+    linked: bool,
+}
+
+impl TextDimensions {
+    fn new(target: (u64, i32, usize), bounds: [f32; 4], unit: Unit) -> Self {
+        let [l, b, r, t] = bounds;
+        Self {
+            target,
+            bounds,
+            values: [r - l, t - b].map(|n| number(unit.from_points(n, 72.))),
+            unit,
+            linked: true,
+        }
+    }
+
+    fn link(&mut self, axis: usize) {
+        if self.linked {
+            if let Some(value) = measure(&self.values[axis]) {
+                let [l, b, r, t] = self.bounds;
+                let size = [r - l, t - b];
+                self.values[1 - axis] = number(value * size[1 - axis] / size[axis]);
+            }
+        }
+    }
+
+    fn destination(&self, page: Vec2) -> Option<[f32; 4]> {
+        let [l, b, r, t] = self.bounds;
+        let width = self.unit.to_points(measure(&self.values[0])?, 72.);
+        let height = self.unit.to_points(measure(&self.values[1])?, 72.);
+        if ![width / (r - l), height / (t - b)]
+            .iter()
+            .all(|scale| (0.01..=100.).contains(scale))
+            || width > page.x
+            || height > page.y
+        {
+            return None;
+        }
+        // Come per la foto, conserva l'angolo superiore sinistro e sposta il
+        // riquadro del minimo indispensabile per non tagliare il testo.
+        let left = l.clamp(0., page.x - width);
+        let bottom = (t - height).clamp(0., page.y - height);
+        Some([left, bottom, left + width, bottom + height])
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, page: Vec2, act: &mut Option<Action>) {
+        ui.horizontal(|ui| {
+            ui.strong("Dimensioni testo");
+            let old = self.unit;
+            ui.selectable_value(&mut self.unit, Unit::Points, "pt");
+            ui.selectable_value(&mut self.unit, Unit::Centimetres, "cm");
+            if self.unit != old {
+                for field in &mut self.values {
+                    if let Some(value) = measure(field) {
+                        *field = number(self.unit.from_points(old.to_points(value, 72.), 72.));
+                    }
+                }
+            }
+        });
+        ui.add_space(5.);
+        Grid::new("dimensioni-testo")
+            .spacing(vec2(12., 9.))
+            .show(ui, |ui| {
+                for (i, label) in ["Larghezza", "Altezza"].into_iter().enumerate() {
+                    let field = dimension_field(ui, label, &mut self.values[i]);
+                    #[cfg(test)]
+                    interaction::record(
+                        ui,
+                        if i == 0 {
+                            "Larghezza testo"
+                        } else {
+                            "Altezza testo"
+                        },
+                        field.rect,
+                    );
+                    if field.changed() {
+                        self.link(i);
+                    }
+                }
+            });
+        ui.add_space(4.);
+        let keep = ui.checkbox(&mut self.linked, "Mantieni proporzioni");
+        #[cfg(test)]
+        interaction::record(ui, "Proporzioni testo", keep.rect);
+        if keep.changed() && self.linked {
+            self.link(0);
+        }
+        ui.small("Le maniglie sul foglio mantengono sempre le proporzioni.");
+        let to = self.destination(page);
+        if to.is_none() {
+            ui.colored_label(
+                appearance::ui_color(ui.ctx(), RED),
+                "Verifica le misure e i limiti della pagina.",
+            );
+        }
+        let changed = to.is_some_and(|dest| {
+            dest.iter()
+                .zip(self.bounds)
+                .any(|(x, y)| (x - y).abs() > 0.001)
+        });
+        let apply = ui.add_enabled(changed, Button::new("Applica").min_size(vec2(100., 29.)));
+        #[cfg(test)]
+        interaction::record(ui, "Applica testo", apply.rect);
+        if apply.clicked() {
+            if let Some(dest) = to {
+                *act = Some(Action::Transform(self.bounds, dest));
+            }
+        }
+    }
+}
+
 impl Studio {
+    pub(super) fn text_size_target(&self) -> Option<(u64, i32, usize)> {
+        let view = self.view.as_ref()?;
+        let selection = self.selected.as_ref()?;
+        if !self.modify || self.edit.is_some() || view.read_only || selection.count() != 1 {
+            return None;
+        }
+        let index = selection.indices()[0];
+        let item = view.items.get(index)?;
+        let [l, b, r, t] = item.bounds;
+        (matches!(item.kind, Kind::Text(_)) && r > l && t > b)
+            .then(|| (self.current().id, self.current().page, index))
+    }
+
+    pub(super) fn prepare_text_dimensions(&mut self) {
+        let Some(target) = self.text_size_target().filter(|_| self.ui.properties) else {
+            self.ui.text_dimensions = None;
+            return;
+        };
+        let bounds = self.view.as_ref().unwrap().items[target.2].bounds;
+        let state = &mut self.ui.text_dimensions;
+        if state
+            .as_ref()
+            .is_none_or(|s| s.target != target || s.bounds != bounds)
+        {
+            let unit = state.as_ref().map_or(Unit::Points, |s| s.unit);
+            *state = Some(TextDimensions::new(target, bounds, unit));
+        }
+    }
+
     pub(super) fn image_panel(&mut self, ctx: &Context, act: &mut Option<Action>) {
         if self.ui.graphic.is_some() {
             self.graphic_panel(ctx, act);
@@ -210,6 +356,7 @@ impl Studio {
                     }),
             )
             .show(ctx, |ui| {
+                let _slide=appearance::slide(ui,reveal,vec2(9.,0.));
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.horizontal(|ui| {
@@ -237,6 +384,11 @@ impl Studio {
                     if let Some(command)=background {
                         let bg=ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|v|v.read_only),Button::new("Modifica sfondo"));
                         #[cfg(test)] interaction::record(ui,"Modifica sfondo",bg.rect);
+                        if let Action::GraphicPick(i,_)=command {
+                            let pair=ui.button("Seleziona foto e sfondo");
+                            #[cfg(test)] interaction::record(ui,"Seleziona foto e sfondo",pair.rect);
+                            if pair.clicked(){*act=Some(Action::ToggleElement(self.view.as_ref().unwrap().graphics[i].element()));}
+                        }
                         if bg.clicked(){ *act=Some(command); }
                     }
                     ui.add_space(8.);
@@ -373,6 +525,41 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testo_libero_solo_dopo_aver_scollegato_le_due_misure() {
+        let from = [30., 80., 174., 92.];
+        let mut size = TextDimensions::new((1, 0, 0), from, Unit::Centimetres);
+        let page = vec2(600., 800.);
+        assert!(size.linked);
+        size.values[0] = "7,62".into();
+        size.link(0);
+        let [l, b, r, t] = size.destination(page).unwrap();
+        assert_eq!((l, t), (30., 92.));
+        assert!((r - l - 216.).abs() < 0.001 && (t - b - 18.).abs() < 0.001);
+        size.linked = false;
+        size.values[1] = "1,27".into();
+        size.link(1);
+        let [_, b, r, t] = size.destination(page).unwrap();
+        assert!((r - l - 216.).abs() < 0.001 && (t - b - 36.).abs() < 0.001);
+        size.linked = true;
+        size.link(1);
+        let [_, _, r, _] = size.destination(page).unwrap();
+        assert!((r - l - 432.).abs() < 0.001);
+    }
+
+    #[test]
+    fn testo_nel_foglio_senza_tagli_o_misure_non_valide() {
+        let mut size = TextDimensions::new((1, 0, 0), [480., 1., 580., 11.], Unit::Points);
+        let page = vec2(600., 800.);
+        size.values[0] = "200".into();
+        size.link(0);
+        assert_eq!(size.destination(page), Some([400., 0., 600., 20.]));
+        for value in ["", "-4", "0", "NaN", "inf", "601", "0.001"] {
+            size.values[0] = value.into();
+            assert!(size.destination(page).is_none());
+        }
+    }
 
     #[test]
     fn switching_units_does_not_make_unchanged_dimensions_dirty() {

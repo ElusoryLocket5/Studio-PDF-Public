@@ -424,7 +424,24 @@ fn sum(bytes: &[u8]) -> u32 {
     })
 }
 
+/// Nei tre intervalli Unicode a uso privato lo stesso codice può indicare
+/// disegni diversi a seconda del font, anche se entrambi contengono il glifo.
+pub fn has_private_symbols(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}'
+        )
+    })
+}
+
+pub const PRIVATE_SYMBOL_MESSAGE: &str =
+    "Questo simbolo richiede il font originale. Per cambiare carattere, seleziona solo il testo accanto al simbolo.";
+
 pub fn font_bytes(id: u32, text: &str) -> Result<Vec<u8>> {
+    if has_private_symbols(text) {
+        return Err(PRIVATE_SYMBOL_MESSAGE.into());
+    }
     let font = get(id).ok_or("Font non disponibile.")?;
     if let Some(reason) = font.unavailable {
         return Err(reason.into());
@@ -456,6 +473,41 @@ pub fn font_bytes(id: u32, text: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distingue_i_simboli_privati_dai_normali_caratteri_unicode() {
+        for c in [
+            '\u{E000}',
+            '\u{F058}',
+            '\u{F8FF}',
+            '\u{F0000}',
+            '\u{FFFFD}',
+            '\u{100000}',
+            '\u{10FFFD}',
+        ] {
+            assert!(has_private_symbols(&format!("A{c}B")));
+        }
+        assert!(!has_private_symbols(""));
+        assert!(!has_private_symbols("È già un’altra città • ✓ € 日本語 🌈"));
+        assert!(!has_private_symbols(
+            "\u{D7FF}\u{F900}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}"
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn evita_di_sostituire_una_spunta_privata_con_un_altro_glifo() {
+        let arial = installed()
+            .iter()
+            .find(|f| f.unavailable.is_none() && f.family == "Arial")
+            .expect("Arial di macOS");
+        assert_eq!(
+            font_bytes(arial.id, "\u{F058}").unwrap_err().to_string(),
+            PRIVATE_SYMBOL_MESSAGE
+        );
+        assert!(font_bytes(arial.id, "Città di Forlì").is_ok());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn incorporazione_rifiuta_font_restritti_e_solo_stampa() {

@@ -25,6 +25,10 @@ fn overlap([x, y, r, t]: Bounds, [l, b, u, h]: Bounds) -> f32 {
 pub(super) fn shadow(page: &PdfPage<'_>, index: usize, bounds: Bounds) -> Option<usize> {
     let previous = index.checked_sub(1)?;
     let object = page.objects().get(previous).ok()?;
+    (overlap(bounds, shadow_bounds(&object)?) > 0.92).then_some(previous)
+}
+
+fn shadow_bounds(object: &PdfPageObject<'_>) -> Option<Bounds> {
     let form = object.as_x_object_form_object()?;
     if form.len() != 1 || !object.is_active().ok()? {
         return None;
@@ -36,8 +40,7 @@ pub(super) fn shadow(page: &PdfPage<'_>, index: usize, bounds: Bounds) -> Option
     {
         return None;
     }
-    let area = page_bounds(&path, object.matrix().ok()?).ok()?;
-    (overlap(bounds, area) > 0.92).then_some(previous)
+    page_bounds(&path, object.matrix().ok()?).ok()
 }
 
 type Point = (PdfPathSegmentType, f32, f32);
@@ -158,6 +161,113 @@ fn badge_len(items: &[Item], page_side: f32) -> Option<usize> {
     (n >= 2).then_some(1 + n)
 }
 
+// Un bollino può avere un'ombra, due tracciati coincidenti (fondo e bordo),
+// una piccola illustrazione sporgente e più righe di testo inclinate.
+fn callout_extent(items: &[Item], side: f32) -> Option<(usize, Bounds)> {
+    let [shadow, fill, rim, ..] = items else {
+        return None;
+    };
+    if !matches!(
+        (&shadow.kind, &fill.kind, &rim.kind),
+        (Kind::Other, Kind::Path, Kind::Path)
+    ) {
+        return None;
+    }
+    let circle = fill.bounds;
+    let (w, h) = size(circle);
+    if !operations::inside(circle)
+        || !operations::inside(rim.bounds)
+        || w.min(h) < 6.
+        || w.max(h) > side * 0.25
+        || w.max(h) > 1.15 * w.min(h)
+        || overlap(circle, rim.bounds) < 0.995
+        || overlap(circle, shadow.bounds) < 0.80
+        || union(shadow.bounds, circle) != shadow.bounds
+    {
+        return None;
+    }
+    let mut bounds = union(shadow.bounds, rim.bounds);
+    let mut n = 3;
+    if let Some(Item {
+        kind: Kind::Image,
+        bounds: image,
+        ..
+    }) = items.get(n)
+    {
+        if !operations::inside(*image) || overlap(circle, *image) < 0.5 {
+            return None;
+        }
+        bounds = union(bounds, *image);
+        n += 1;
+    }
+    // Anche gli spazi a larghezza nulla e la seconda passata del testo
+    // contornato appartengono alla sequenza di disegno del bollino.
+    // Se viene spostato sopra un'altra didascalia, non inglobarla.
+    let style = &items.get(n)?.font;
+    let mut labels = 0;
+    while let Some(Item {
+        kind: Kind::Text(text),
+        bounds: r,
+        font,
+        ..
+    }) = items.get(n)
+    {
+        if style != font
+            || r[0] < circle[0]
+            || r[1] < circle[1]
+            || r[2] > circle[2]
+            || r[3] > circle[3]
+        {
+            break;
+        }
+        if n >= 32 || !r.iter().all(|v| v.is_finite()) || text.trim().chars().nth(48).is_some() {
+            return None;
+        }
+        if !text.trim().is_empty() && operations::inside(*r) {
+            labels += 1;
+        }
+        n += 1;
+    }
+    (labels >= 2).then_some((n, bounds))
+}
+
+fn callout(
+    page: &PdfPage<'_>,
+    index: usize,
+    shadow: &PdfPageObject<'_>,
+    items: &[Item],
+    side: f32,
+) -> Option<Graphic> {
+    let (n, bounds) = callout_extent(&items[index..], side)?;
+    if overlap(items[index].bounds, shadow_bounds(shadow)?) < 0.99 {
+        return None;
+    }
+    for i in [index + 1, index + 2] {
+        let object = page.objects().get(i).ok()?;
+        let path = object.as_path_object()?;
+        let rim = i == index + 2;
+        let segments = path.segments();
+        if !object.is_active().ok()?
+            || path.is_stroked().ok()? != rim
+            || (rim && path.fill_mode().ok()? != PdfPathFillMode::None)
+            || (!rim && !filled(&object))
+            || segments.len() != 13
+            || !segments
+                .iter()
+                .skip(1)
+                .all(|s| s.segment_type() == PdfPathSegmentType::BezierTo)
+        {
+            return None;
+        }
+    }
+    Some(Graphic {
+        kind: GraphicKind::Badge,
+        bounds,
+        indices: (index..index + n).collect(),
+        children: Vec::new(),
+    })
+}
+
 fn union(a: Bounds, b: Bounds) -> Bounds {
     [
         a[0].min(b[0]),
@@ -269,6 +379,7 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
     let (width, height) = (page.width().value, page.height().value);
     let side = width.min(height);
     let mut out = vec![];
+    let mut callouts = vec![];
     let mut budget = 4096;
     let mut skip = 0;
     for (i, item) in items.iter().enumerate() {
@@ -278,7 +389,10 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
         match &item.kind {
             Kind::Other if budget > 0 => {
                 let object = page.objects().get(i)?;
-                if let Ok(components) = logos(&object, i, side, &mut budget) {
+                if let Some(group) = callout(page, i, &object, items, side) {
+                    skip = i + group.indices.len();
+                    callouts.push(group);
+                } else if let Ok(components) = logos(&object, i, side, &mut budget) {
                     out.extend(components);
                 }
             }
@@ -335,6 +449,7 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
             children: vec![],
         });
     }
+    out.extend(callouts);
     Ok(out)
 }
 
@@ -395,6 +510,47 @@ mod tests {
         assert_eq!(badge_len(&items, 200.), None);
         items[2].kind = Kind::Image;
         assert_eq!(badge_len(&items, 200.), None);
+    }
+
+    #[test]
+    fn callout_includes_spaces_and_outline_passes_but_not_adjacent_caption() {
+        let circle = [10., 10., 60., 60.];
+        let shade = [8., 8., 62., 62.];
+        let mut items = [
+            item(Kind::Other, shade),
+            item(Kind::Path, circle),
+            item(Kind::Path, circle),
+            item(Kind::Text("Prima".into()), [24., 38., 46., 47.]),
+            item(Kind::Text(String::new()), [46., 47., 46., 47.]),
+            item(Kind::Text("Seconda".into()), [18., 25., 52., 34.]),
+            item(Kind::Text(String::new()), [18., 25., 52., 34.]),
+            item(Kind::Text("Fuori".into()), [22., 2., 42., 9.]),
+        ];
+        assert_eq!(callout_extent(&items, 300.), Some((7, shade)));
+        items[7].bounds = [22., 15., 42., 21.];
+        items[7].font = Some(("Altro".into(), 6.));
+        assert_eq!(callout_extent(&items, 300.), Some((7, shade)));
+        assert_eq!(callout_extent(&items[..5], 300.), None);
+        items[2].bounds[0] += 3.;
+        assert_eq!(callout_extent(&items, 300.), None);
+    }
+
+    #[test]
+    fn callout_includes_only_its_overlapping_illustration() {
+        let circle = [10., 10., 60., 60.];
+        let mut items = [
+            item(Kind::Other, [8., 8., 62., 62.]),
+            item(Kind::Path, circle),
+            item(Kind::Path, circle),
+            item(Kind::Image, [1., 11., 58., 72.]),
+            item(Kind::Text("Prima".into()), [24., 38., 46., 47.]),
+            item(Kind::Text("Seconda".into()), [18., 25., 52., 34.]),
+        ];
+        assert_eq!(callout_extent(&items, 300.), Some((6, [1., 8., 62., 72.])));
+        items[3].bounds = [0., 0., 200., 200.];
+        assert_eq!(callout_extent(&items, 300.), None);
+        items[3].bounds = [70., 10., 120., 60.];
+        assert_eq!(callout_extent(&items, 300.), None);
     }
 
     #[test]
