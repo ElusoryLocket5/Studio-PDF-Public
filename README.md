@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.9/Studio-PDF-2.0.9-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.9 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.10/Studio-PDF-2.0.10-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.10 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -40,7 +40,7 @@
 
 <sub>Schermate di Studio PDF 2.0.8 su documenti di esempio. Fai clic sulle immagini per ingrandirle.</sub>
 
-- **Liquid Glass** · La selezione scorre tra le schede e i pannelli si aprono dal lato dei comandi. Durante il trascinamento il contorno segue il puntatore. Per disattivare questi movimenti usa **Riduci movimento** in macOS o scegli **Classico**.
+- **Liquid Glass** · Nella barra **Isole** ogni gruppo di strumenti condivide un unico sfondo in vetro. Il selettore scorre tra le categorie e i pannelli si aprono dal lato dei comandi. Durante il trascinamento il contorno segue il puntatore. Per disattivare questi movimenti usa **Riduci movimento** in macOS o scegli **Classico**.
 - **Colori** · Scegli **A** per il testo o la freccia accanto ad **ab** per l’evidenziatore. Ogni tavolozza offre 56 colori e **Altri colori…** per una tinta personalizzata. Per le evidenziazioni a mano libera usa la freccia accanto a **Commento → Evidenzia**.
 - **Dimensioni del testo** · Trascina un angolo per mantenere le proporzioni. Per impostare separatamente larghezza e altezza, seleziona la riga con un clic, apri **Proprietà → Dimensioni testo** sulla destra e disattiva **Mantieni proporzioni**.
 - **Allineamento** · Mentre sposti un elemento, le guide indicano bordi, centri e spazi uguali. Tieni premuto **⌥** per ignorarle. Le guide scompaiono al rilascio e restano fuori dal PDF.
@@ -104,6 +104,18 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.10
+
+La barra Isole di Liquid Glass riunisce i comandi affini. Le etichette restano visibili e l’ordine delle categorie è invariato. Il selettore scorre fra le categorie e segue l’opzione Riduci movimento di macOS.
+
+Le frecce di navigazione sono circolari e i bordi del vetro sono più uniformi anche sugli schermi a densità standard. I riflessi della barra seguono il colore scelto fra Ambra, Blu e Giada. L’icona del Dock segue l’aspetto scelto in macOS.
+
+Nell’editor foto ingrandisci fino a 16× i dettagli con due dita sul trackpad, con ⌘ o Ctrl e la rotella, oppure con − e +. Tieni premuta la barra spaziatrice e trascina per esplorare la foto. Adatta mostra di nuovo l’immagine intera. Il pennello traccia un segno continuo che resta dentro la foto, senza accumulare intensità durante la stessa passata. «Rimuovi oggetto» riconosce anche lo sfondo trasparente.
+
+Ridimensiona il testo con le maniglie o dal pannello Dimensioni testo. Il corpo del carattere è corretto anche nei testi ruotati. Studio PDF conserva la posizione delle righe vicine e dei frammenti di testo sulla stessa riga. Se la verifica rileva variazioni nel resto della pagina, il documento rimane invariato.
+
+Dalla prossima versione disponibile, Studio PDF può avvisarti anche nel Centro Notifiche del Mac. Al primo avviso puoi scegliere se consentire le notifiche. Restano disponibili la finestra di aggiornamento e il pallino rosso.
 
 ### 2.0.9
 
