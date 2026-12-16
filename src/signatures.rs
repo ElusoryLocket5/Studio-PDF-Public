@@ -1,5 +1,7 @@
 //! Inserimento atomico di un profilo grafico: non produce una firma crittografica.
 use super::*;
+#[path = "signature_ink.rs"]
+mod ink;
 use crate::esign::Profile;
 use image::ImageReader;
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
@@ -195,12 +197,14 @@ fn add_ink(pdf: &mut Document, page: i32, rect: [f32; 4], profile: &Profile) -> 
     );
     ap.compress()?;
     let appearance = pdf.add_object(ap);
+    let symbol = profile.aspect == 1. && matches!(profile.name.as_str(), "Spunta" | "Croce");
     let ink = pdf.add_object(dictionary! {
         "Type"=>"Annot", "Subtype"=>"Ink", "P"=>page_id, "F"=>4,
         "Rect"=>rect.map(Object::Real).to_vec(), "InkList"=>list,
         "C"=>[red,green,blue].map(Object::Real).to_vec(),
         "BS"=>dictionary!{"S"=>"S","W"=>pen}, "AP"=>dictionary!{"N"=>appearance},
-        "Contents"=>structure::string("Firma grafica")
+        "StudioPDFSignature"=>!symbol,
+        "Contents"=>structure::string(if symbol {&profile.name} else {"Firma grafica"})
     });
     // L'array indiretto può essere condiviso da più pagine.
     let p = pdf.get_dictionary(page_id)?;
@@ -409,6 +413,177 @@ mod tests {
                     .all(|(a, b)| a.abs_diff(b) <= 1),
                 "{pixel:?}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn ink_moves_scales_and_removes_only_the_selected_strokes() -> Result<()> {
+        use SignatureFieldEdit::*;
+        let e = engine()?;
+        let source = e.annotate(
+            &base()?,
+            0,
+            Mark::Ink,
+            [1., 1., 90., 80.],
+            "Firma grafica",
+            &[[10., 10.], [80., 70.]],
+        )?;
+        let source = e.place_signature_profile(&source, 0, [102., 80., 165., 125.], &ink())?;
+        let signed = e.place_signature_profile(&source, 0, RECT, &ink())?;
+        let list = e.ink_signatures(&signed, 0)?;
+        assert_eq!(list.len(), 2);
+        let f = &list[1];
+        assert!(f.ink_signature && !f.empty_signature && !f.editable && f.movable_signature());
+        assert_eq!(f.name, "Firma grafica");
+        assert_eq!(f.value, f.name);
+        let id = f.id;
+        let old = Document::load_mem(&signed)?;
+        let ap = old
+            .get_dictionary(id)?
+            .get(b"AP")?
+            .as_dict()?
+            .get(b"N")?
+            .as_reference()?;
+        let moved = e.edit_ink_signature(&signed, 0, id, Place([30., 20., 190., 126.]))?;
+        assert_eq!(e.ink_signatures(&moved, 0)?[1].rect, [30., 20., 190., 126.]);
+        let resized = e.edit_ink_signature(&moved, 0, id, Place([10., 60., 90., 121.]))?;
+        let fs = e.ink_signatures(&resized, 0)?;
+        assert_eq!(fs[0].rect, list[0].rect);
+        assert_eq!(fs[1].id, id);
+        assert_eq!(fs[1].rect, [10., 64., 90., 117.]);
+        let d = Document::load_mem(&resized)?;
+        let a = d.get_dictionary(id)?;
+        assert_eq!(a.get(b"BS")?.as_dict()?.get(b"W")?.as_float()?, 2.);
+        let first = a.get(b"InkList")?.as_array()?[0].as_array()?;
+        assert_eq!([first[0].as_float()?, first[1].as_float()?], [11., 77.5]);
+        assert_eq!(a.get(b"AP")?.as_dict()?.get(b"N")?.as_reference()?, ap);
+        assert_eq!(d.get_object(ap)?, old.get_object(ap)?);
+        assert_eq!(d.get_object(list[0].id)?, old.get_object(list[0].id)?);
+        assert_eq!(at(&e.preview(&resized, 0)?, 50., 90.5), ink().color);
+        assert!(e.draft_bitmap(&source, 1)? == e.draft_bitmap(&resized, 1)?);
+        let removed = e.edit_ink_signature(&resized, 0, id, Remove)?;
+        assert_eq!(e.ink_signatures(&removed, 0)?.len(), 1);
+        assert!(e.draft_bitmap(&source, 0)? == e.draft_bitmap(&removed, 0)?);
+        assert!(e.draft_bitmap(&source, 1)? == e.draft_bitmap(&removed, 1)?);
+        for edit in [
+            Rename("no"),
+            Place([0., 0., 201., 120.]),
+            Place([0., 0., f32::NAN, 12.]),
+        ] {
+            assert!(e.edit_ink_signature(&signed, 0, id, edit).is_err());
+        }
+        assert!(e.edit_ink_signature(&signed, 1, id, Remove).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn ink_legacy_with_and_without_appearance_excludes_quick_symbols() -> Result<()> {
+        let e = engine()?;
+        for with_ap in [false, true] {
+            for (name, strokes) in [
+                ("Firma", ink().strokes),
+                (
+                    "Spunta",
+                    vec![vec![[0.08, 0.46], [0.39, 0.15], [0.93, 0.89]]],
+                ),
+                (
+                    "Croce",
+                    vec![vec![[0.1, 0.1], [0.9, 0.9]], vec![[0.1, 0.9], [0.9, 0.1]]],
+                ),
+            ] {
+                let profile = Profile {
+                    mode: 1,
+                    name: name.into(),
+                    aspect: if with_ap { 1. } else { 0. },
+                    strokes,
+                    ..Default::default()
+                };
+                let signed =
+                    e.place_signature_profile(&base()?, 0, [10., 10., 110., 110.], &profile)?;
+                if with_ap {
+                    assert_eq!(
+                        e.ink_signatures(&signed, 0)?.len(),
+                        usize::from(name == "Firma")
+                    );
+                }
+                let mut d = Document::load_mem(&signed)?;
+                let id = d
+                    .get_dictionary(d.get_pages()[&1])?
+                    .get(b"Annots")?
+                    .as_array()?[0]
+                    .as_reference()?;
+                let a = d.get_dictionary_mut(id)?;
+                a.remove(b"StudioPDFSignature");
+                a.set("Contents", structure::string("Firma grafica"));
+                if !with_ap {
+                    a.remove(b"AP");
+                    a.set("BS", dictionary! {"S"=>"S","W"=>2});
+                }
+                let legacy = e.write_structured(d, 2)?;
+                assert_eq!(
+                    e.ink_signatures(&legacy, 0)?.len(),
+                    usize::from(name == "Firma")
+                );
+                if name == "Firma" {
+                    let placed = e.edit_ink_signature(
+                        &legacy,
+                        0,
+                        id,
+                        SignatureFieldEdit::Place([20., 20., 130., 130.]),
+                    )?;
+                    assert_eq!(
+                        e.ink_signatures(&placed, 0)?[0].rect,
+                        [20., 20., 130., 130.]
+                    );
+                    assert!(Document::load_mem(&placed)?.get_dictionary(id)?.has(b"AP"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn ink_rejects_shared_locked_threaded_and_signed_objects() -> Result<()> {
+        let e = engine()?;
+        let signed = e.place_signature_profile(&base()?, 0, RECT, &ink())?;
+        let id = e.ink_signatures(&signed, 0)?[0].id;
+        for variant in 0..5 {
+            let mut d = Document::load_mem(&signed)?;
+            let p = d.get_pages()[&1];
+            let other = d.get_pages()[&2];
+            let list = vec![Object::Reference(id)];
+            match variant {
+                0 => d.get_dictionary_mut(other)?.set("Annots", list),
+                1 => {
+                    let shared = d.add_object(Object::Array(list));
+                    for page in [p, other] {
+                        d.get_dictionary_mut(page)?.set("Annots", shared);
+                    }
+                }
+                2 => d.get_dictionary_mut(id)?.set("F", 132),
+                3 => {
+                    let reply =
+                        d.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Text","IRT"=>id});
+                    d.get_dictionary_mut(other)?
+                        .set("Annots", vec![Object::Reference(reply)]);
+                }
+                _ => {
+                    d.add_object(dictionary! {"Type"=>"Sig","ByteRange"=>vec![Object::Integer(0)]});
+                }
+            }
+            let mut bytes = Vec::new();
+            d.save_to(&mut bytes)?;
+            assert!(e.ink_signatures(&bytes, 0).unwrap_or_default().is_empty());
+            assert!(e
+                .edit_ink_signature(&bytes, 0, id, SignatureFieldEdit::Remove)
+                .is_err());
+            assert!(e
+                .edit_ink_signature(&bytes, 0, id, SignatureFieldEdit::Place(RECT))
+                .is_err());
         }
         Ok(())
     }

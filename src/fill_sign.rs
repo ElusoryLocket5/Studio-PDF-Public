@@ -239,6 +239,7 @@ impl Studio {
             rect[1] = rect[3] - size;
         }
         let doc = self.current();
+        let ink = p.mode == 1 && c == "quick-place";
         let out = self
             .engine
             .place_signature_profile(doc.history.current(), doc.page, rect, p)?;
@@ -249,7 +250,20 @@ impl Studio {
         )?;
         self.ui.signature = None;
         self.ui.draw = "";
+        if ink {
+            self.select_last_ink();
+        }
         Ok(())
+    }
+
+    pub(super) fn select_last_ink(&mut self) {
+        if let Some(i) = self
+            .view
+            .as_ref()
+            .and_then(|v| v.fields.iter().rposition(|f| f.ink_signature))
+        {
+            let _ = self.select_signature_field(i);
+        }
     }
 
     pub(super) fn submit_form(&mut self, ctx: &Context) -> Result<()> {
@@ -363,6 +377,38 @@ mod tests {
         assert_ne!(s.current().history.current(), &original);
         assert!(s.ui.draw.is_empty());
         assert_eq!(esign::Store::load(&path.0)?.profile.name, "Mario Rossi");
+        Ok(())
+    }
+    #[test]
+    fn esign_profile_reuse_ink_and_long_address() -> Result<()> {
+        let (mut s, ctx, path) = studio()?;
+        s.action(&ctx, Action::Tab(8))?;
+        let mut store = esign::Store::default();
+        let email = "indirizzo.della.persona.che.firma@example.invalid";
+        store.profile = Profile {
+            name: "Prova".into(),
+            mode: 1,
+            aspect: 3.,
+            email: email.into(),
+            strokes: vec![vec![[0.1, 0.2], [0.2, 0.8], [0.9, 0.3]]],
+            ..Default::default()
+        };
+        store.save(&path.0)?;
+        s.action(&ctx, Action::Cmd("esignsign"))?;
+        s.action(&ctx, Action::Submit)?;
+        s.action(&ctx, Action::Paint("esignplace", [100., 300., 250., 350.]))?;
+        let i = s.ui.signature_widget.expect("tratto selezionabile");
+        assert!(s.view.as_ref().unwrap().fields[i].ink_signature);
+        s.action(&ctx, Action::Cmd("ink-shrink"))?;
+        s.action(&ctx, Action::Cmd("esignsign"))?;
+        s.ui.dialog.as_mut().unwrap().extra.choice = 3;
+        s.action(&ctx, Action::Submit)?;
+        let p = s.ui.signature.as_ref().unwrap();
+        p.validate()?;
+        assert_eq!(p.name, email);
+        assert!(p.initials.is_empty());
+        s.action(&ctx, Action::Paint("esignplace", [40., 420., 540., 450.]))?;
+        assert_eq!(esign::Store::load(&path.0)?.profile.mode, 1);
         Ok(())
     }
     #[test]

@@ -12,6 +12,7 @@ use std::time::Duration;
 use studio_pdf::OcrLine;
 
 mod options;
+mod review;
 mod scan;
 pub(crate) use options::{Options, Output, PendingArea, Preferences};
 use scan::{validate_area, Scan};
@@ -116,6 +117,7 @@ pub(super) struct Job {
     sample: Vec<Vec<String>>,
     rx: Option<Receiver<LinesResult>>,
     observations: Vec<Vec<OcrLine>>,
+    review: Option<review::Review>,
     pub output: Option<Snapshot>,
     pub message: String,
     failed: bool,
@@ -148,6 +150,7 @@ impl Job {
             total: total as usize,
             rx: None,
             observations: Vec::new(),
+            review: None,
             output: None,
             message: String::new(),
             failed: false,
@@ -220,24 +223,14 @@ impl Job {
             };
             file
         } else {
-            let mut out = String::new();
-            for (i, page) in self.observations.iter().enumerate() {
-                if i > 0 {
-                    out.push('\x0c')
-                }
-                for line in page {
-                    out.push_str(&line.text);
-                    out.push('\n');
-                }
-            }
-            if out.trim().is_empty() {
+            let review =
+                review::Review::new(self.pages.start, std::mem::take(&mut self.observations));
+            let text = review.export();
+            if text.is_empty() {
                 return Err("Nessun testo riconosciuto.".into());
             }
-            self.message = format!(
-                "Pagine elaborate: {}. Il testo è pronto per il salvataggio.",
-                self.pages.len()
-            );
-            out.into_bytes().into()
+            self.review = Some(review);
+            text
         };
         self.output = Some(result);
         self.observations.clear();
@@ -280,23 +273,19 @@ impl Job {
                             });
                     });
             }
-            if self.format == Output::Text {
-                if let Some(text) = self
-                    .output
-                    .as_deref()
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                {
-                    ui.small("Anteprima del testo");
-                    let mut chars = text.chars();
-                    let mut preview = chars.by_ref().take(400).collect::<String>();
-                    if chars.next().is_some() {
-                        preview.push('…');
-                    }
-                    ui.label(preview);
-                    if ui.button("Copia tutto il testo").clicked() {
-                        ui.ctx().copy_text(text.to_owned());
+            if let Some(review) = &mut self.review {
+                if review.draw(ui) {
+                    self.output = Some(review.export());
+                }
+                if let Some(bytes) = self.output.as_deref() {
+                    if bytes.is_empty() {
+                        ui.label("Testo vuoto. Ripristina almeno una riga per salvare.");
+                    } else if ui.button("Copia tutto il testo").clicked() {
+                        ui.ctx()
+                            .copy_text(String::from_utf8_lossy(bytes).into_owned());
                     }
                 }
+                return;
             }
             ui.label(&self.message);
             ui.small("Salva una nuova copia. Verifica nomi e numeri dopo il riconoscimento.");

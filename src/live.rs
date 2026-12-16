@@ -3,6 +3,9 @@
 use super::*;
 use studio_pdf::{Alignment, InlineStyle, LineGeometry, ListKind, Paragraph, ParagraphEdit};
 
+#[path = "live_navigation.rs"]
+pub(super) mod navigation;
+
 pub(super) fn editor_id() -> Id {
     Id::new("riga-in-modifica")
 }
@@ -355,7 +358,11 @@ impl Edit {
         let mut input_rect = rect.expand2(vec2(0., 2.));
         input_rect.max.x += 14.;
         let id = editor_id();
+        let navigate = self.tab_allowed();
         if self.focus {
+            if navigate {
+                ui.scroll_to_rect(rect.expand2(vec2(12., 56.)), None);
+            }
             egui::text_edit::TextEditState::default().store(ui.ctx(), id);
         }
         let font = FontId::proportional((style.size * canvas.scale).clamp(7., 256.));
@@ -387,6 +394,7 @@ impl Edit {
             .scope_builder(UiBuilder::new().max_rect(input_rect), |ui| {
                 ui.set_opacity(0.);
                 TextEdit::singleline(&mut self.new)
+                    .lock_focus(navigate)
                     .id(id)
                     .layouter(&mut layouter)
                     .font(font.clone())

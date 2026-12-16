@@ -57,11 +57,18 @@ pub struct Field {
     pub editable: bool,
     /// Campo firma vuoto modificabile come widget, mai come valore testuale.
     pub empty_signature: bool,
+    /// Tratto grafico autonomo. Non è un widget PDF né una firma digitale.
+    pub ink_signature: bool,
     pub multiline: bool,
     pub max_len: Option<usize>,
     pub(crate) owner: lopdf::ObjectId,
     pub choices: Vec<String>,
     pub radio: Option<(lopdf::ObjectId, String)>,
+}
+impl Field {
+    pub fn movable_signature(&self) -> bool {
+        self.empty_signature || self.ink_signature
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Found {

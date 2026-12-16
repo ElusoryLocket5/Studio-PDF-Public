@@ -344,7 +344,17 @@ pub(super) fn placement(
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_stroke(rect, 3, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
     match p.mode {
-        1 => ink_preview(&painter, rect, p, pen(p) * scale),
+        1 => {
+            let width = pen(p) * scale;
+            let area = if p.aspect > 0. {
+                rect.shrink(width / 2.)
+            } else {
+                rect
+            };
+            if area.is_positive() {
+                ink_preview(&painter, area, p, width);
+            }
+        }
         2 => {
             if let Some(texture) = image {
                 image_preview(&painter, rect, texture);
@@ -392,11 +402,21 @@ fn draw_pad(ui: &mut Ui, p: &mut Profile, state: &mut State) {
     let (frame, response) = ui.allocate_exact_size(vec2(ui.available_width(), 136.), Sense::drag());
     let r = fit(frame.shrink(5.), 3.);
     let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
-    painter.rect(frame, 8, WHITE, (1., EDGE), StrokeKind::Inside);
+    let [red, green, blue] = p.color.map(|v| f32::from(v) / 255.);
+    let light = 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.72;
+    let paper = if light { Color32::from_gray(33) } else { WHITE };
+    painter.rect(frame, 8, paper, (1., EDGE), StrokeKind::Inside);
     painter.hline(
         r.x_range(),
         r.top() + r.height() * 0.72,
-        Stroke::new(1_f32, Color32::from_rgb(221, 227, 233)),
+        Stroke::new(
+            1_f32,
+            if light {
+                Color32::from_gray(88)
+            } else {
+                Color32::from_rgb(221, 227, 233)
+            },
+        ),
     );
     #[cfg(test)]
     interaction::record(ui, "Riquadro della firma", r);

@@ -402,7 +402,9 @@ impl View {
         p: studio_pdf::Preview,
     ) -> Self {
         let fields = if !p.read_only && p.may_have_fields {
-            engine.fields(bytes, page).unwrap_or_default()
+            let mut fields = engine.fields(bytes, page).unwrap_or_default();
+            fields.extend(engine.ink_signatures(bytes, page).unwrap_or_default());
+            fields
         } else {
             vec![]
         };
@@ -907,6 +909,9 @@ impl Studio {
             );
         }
         use Action::*;
+        if let Cmd(cmd @ ("text-next" | "text-prev")) = &action {
+            return self.step_text(ctx, *cmd == "text-prev");
+        }
         if self.edit.is_some()
             && !matches!(
                 &action,
@@ -1218,7 +1223,7 @@ impl Studio {
                             }
                         }
                         self.status =
-                            "Clic fuori o Invio per finire. Esc annulla le modifiche alla riga."
+                            "Tab passa al testo successivo, Maiusc+Tab al precedente. Invio conferma, Esc annulla."
                                 .into();
                     }
                     Kind::Text(_) => {
@@ -1482,6 +1487,15 @@ impl Studio {
             return None;
         }
         let overlay = ctx.memory(|m| m.top_modal_layer().is_some());
+        if !overlay
+            && self.ui.dialog.is_none()
+            && self.edit.as_ref().is_some_and(Edit::tab_allowed)
+            && ctx.memory(|m| m.focused() == Some(live::editor_id()))
+        {
+            if let Some(action) = live::navigation::tab_key(ctx) {
+                return Some(action);
+            }
+        }
         let mut exit_full = false;
         let result = ctx.input(|i| {
             if self.ui.dialog.is_some() {

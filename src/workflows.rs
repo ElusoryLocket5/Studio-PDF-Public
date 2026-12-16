@@ -395,7 +395,11 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             }
             let show_ok = d.cmd != "insert";
             #[cfg(target_os = "macos")]
-            let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
+            let show_ok = show_ok
+                && d.extra
+                    .ocr
+                    .as_ref()
+                    .is_none_or(|job| job.output.as_ref().is_some_and(|bytes| !bytes.is_empty()));
             let title = match d.cmd {
                 "quick-signature" | "quick-text" => "Posiziona",
                 "my_signature" => "Salva",
@@ -420,6 +424,13 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                     .clicked();
             let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text" | "my_signature")
                 && !d.field.as_ref().is_some_and(|f| f.multiline);
+            #[cfg(target_os = "macos")]
+            let allow_enter = allow_enter
+                && !d
+                    .extra
+                    .ocr
+                    .as_ref()
+                    .is_some_and(|job| job.format == crate::vision::Output::Text);
             if show_ok && (accepted || (allow_enter && ui.input(|i| i.key_pressed(Key::Enter)))) {
                 *action = Some(Action::Submit);
             }
@@ -1087,18 +1098,22 @@ impl Studio {
                 let mut profile = d.extra.store.profile.clone();
                 profile.validate()?;
                 let choice = d.extra.choice;
-                profile.initials = match choice {
-                    1 => profile.initials.clone(),
-                    2 => profile.name.clone(),
-                    3 => profile.email.clone(),
-                    _ => String::new(),
-                };
                 if choice != 0 {
-                    profile.mode = 0;
-                    if profile.initials.trim().is_empty() {
+                    let name = match choice {
+                        1 => profile.initials,
+                        2 => profile.name,
+                        3 => profile.email,
+                        _ => String::new(),
+                    };
+                    if name.trim().is_empty() {
                         return Err("Completa il profilo della firma.".into());
                     }
-                    profile.name = profile.initials.clone();
+                    profile = esign::Profile {
+                        name,
+                        color: profile.color,
+                        ..Default::default()
+                    };
+                    profile.validate()?;
                 }
                 self.ui.signature_preview = d.extra.preview.clone().filter(|_| profile.mode == 2);
                 self.ui.signature = Some(profile);
@@ -1226,6 +1241,7 @@ impl Studio {
             .signature
             .as_ref()
             .ok_or("Configura La mia firma.")?;
+        let ink = profile.mode == 1;
         let out = self
             .engine
             .place_signature_profile(&bytes, page, rect, profile)?;
@@ -1234,6 +1250,9 @@ impl Studio {
             out,
             "Firma grafica inserita. Salva una copia per terminare.",
         )?;
+        if ink {
+            self.select_last_ink();
+        }
         Ok(true)
     }
 }

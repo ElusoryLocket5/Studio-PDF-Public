@@ -203,8 +203,31 @@ impl Studio {
         if let Some(i) = self.ui.signature_widget {
             match c {
                 "delete" => return self.change_signature_field(ctx, SignatureFieldEdit::Remove),
+                "ink-grow" | "ink-shrink" => {
+                    let field = self.signature_field(i)?;
+                    if !field.ink_signature {
+                        return Err("Seleziona la firma grafica.".into());
+                    }
+                    let bounds = self.view.as_ref().unwrap().points;
+                    let [l, b, r, t] = field.rect;
+                    let scale = if c == "ink-grow" { 1.1 } else { 1. / 1.1 };
+                    let w = (r - l) * scale;
+                    let h = (t - b) * scale;
+                    if w > bounds.x || h > bounds.y {
+                        return Err("La firma supererebbe i bordi della pagina.".into());
+                    }
+                    let x = ((l + r - w) * 0.5).clamp(0., bounds.x - w);
+                    let y = ((b + t - h) * 0.5).clamp(0., bounds.y - h);
+                    return self.change_signature_field(
+                        ctx,
+                        SignatureFieldEdit::Place([x, y, x + w, y + h]),
+                    );
+                }
                 "rename-sigfield" => {
                     let field = self.signature_field(i)?;
+                    if !field.empty_signature {
+                        return Err("Solo i campi firma vuoti possono essere rinominati.".into());
+                    }
                     let mut dialog = Dialog::new(c, "Rinomina campo firma", &field.name);
                     dialog.field = Some(field.clone());
                     self.ui.dialog = Some(dialog);
@@ -714,19 +737,23 @@ impl Studio {
             .as_ref()
             .filter(|v| self.modify && !v.read_only && self.ui.angle == 0)
             .and_then(|v| v.fields.get(index))
-            .filter(|f| f.empty_signature)
+            .filter(|f| f.movable_signature())
             .ok_or_else(|| "Scegli Modifica o Modulistica e seleziona un campo firma vuoto.".into())
     }
 
     pub(super) fn select_signature_field(&mut self, index: usize) -> Result<()> {
-        self.signature_field(index)?;
+        let ink = self.signature_field(index)?.ink_signature;
         self.ui.signature_widget = Some(index);
         self.ui.draw = "";
         self.ui.graphic = None;
         self.ui.mix.clear();
         self.ui.explicit_multi = false;
         self.selected = None;
-        self.status = "Campo firma vuoto. Trascina per spostare, usa le maniglie per ridimensionare o fai doppio clic per rinominare.".into();
+        self.status = if ink {
+            "Firma grafica. Trascina o usa le frecce per spostarla. Le maniglie conservano le proporzioni."
+        } else {
+            "Campo firma vuoto. Trascina per spostare, usa le maniglie per ridimensionare o fai doppio clic per rinominare."
+        }.into();
         Ok(())
     }
 
@@ -739,16 +766,26 @@ impl Studio {
             .ui
             .signature_widget
             .ok_or("Seleziona un campo firma vuoto.")?;
-        let id = self.signature_field(i)?.id;
+        let field = self.signature_field(i)?;
+        let id = field.id;
+        let ink = field.ink_signature;
         let doc = self.current();
         let remove = matches!(edit, SignatureFieldEdit::Remove);
-        let next = self
-            .engine
-            .edit_signature_field(doc.history.current(), doc.page, id, edit)?;
+        let next = if ink {
+            self.engine
+                .edit_ink_signature(doc.history.current(), doc.page, id, edit)?
+        } else {
+            self.engine
+                .edit_signature_field(doc.history.current(), doc.page, id, edit)?
+        };
         self.change(
             ctx,
             next,
-            if remove {
+            if ink && remove {
+                "Firma grafica eliminata."
+            } else if ink {
+                "Firma grafica aggiornata."
+            } else if remove {
                 "Campo firma eliminato."
             } else {
                 "Campo firma aggiornato."
@@ -758,7 +795,7 @@ impl Studio {
             self.ui.signature_widget = self.view.as_ref().and_then(|v| {
                 v.fields
                     .iter()
-                    .position(|f| f.id == id && f.empty_signature)
+                    .position(|f| f.id == id && f.movable_signature())
             });
         }
         Ok(())
@@ -771,7 +808,7 @@ impl Studio {
             .as_ref()
             .and_then(|v| v.fields.get(index))
             .ok_or("Campo assente.")?;
-        if f.empty_signature {
+        if f.movable_signature() {
             return self.select_signature_field(index);
         }
         if !f.editable {
@@ -1176,7 +1213,7 @@ impl Studio {
             if let Some(i) = self
                 .view
                 .as_ref()
-                .and_then(|v| v.fields.len().checked_sub(1))
+                .and_then(|v| v.fields.iter().rposition(|f| f.empty_signature))
             {
                 if self.signature_field(i).is_ok() {
                     self.select_signature_field(i)?;

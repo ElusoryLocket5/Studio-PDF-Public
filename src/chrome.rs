@@ -1957,7 +1957,7 @@ impl Studio {
                                 ui.label(format!("{size} byte"));
                                 ui.label(format!("Pagina {} di {n}", page + 1));
                                 ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
-                                ui.label(format!("{} campi", v.fields.len()));
+                                ui.label(format!("{} campi", v.fields.iter().filter(|f| !f.ink_signature).count()));
                                 if v.read_only {
                                     ui.label(if v.pages_editable {
                                         "Pagina ruotata o ritagliata. Restano disponibili le operazioni sulle pagine e i segnalibri."
@@ -1965,7 +1965,7 @@ impl Studio {
                                         "Pagina in sola lettura"
                                     });
                                 }
-                                for (i, f) in v.fields.iter().enumerate() {
+                                for (i, f) in v.fields.iter().enumerate().filter(|(_,field)| !field.ink_signature) {
                                     if ui.button(format!("{}   {}", f.name, f.value)).clicked() {
                                         *act = Some(Action::Form(i));
                                     }
@@ -2180,9 +2180,27 @@ impl Studio {
                                     if formatting {
                                         self.formatting_bar(ui, act);
                                     } else if signature {
-                                        ui.label("Campo firma vuoto");
+                                        let ink = self
+                                            .ui
+                                            .signature_widget
+                                            .and_then(|i| self.view.as_ref()?.fields.get(i))
+                                            .is_some_and(|f| f.ink_signature);
+                                        ui.label(if ink {
+                                            "Firma grafica"
+                                        } else {
+                                            "Campo firma vuoto"
+                                        });
                                         ui.separator();
-                                        if ui.button("Rinomina…").clicked() {
+                                        if ink {
+                                            for (label, cmd) in [
+                                                ("Riduci", "ink-shrink"),
+                                                ("Ingrandisci", "ink-grow"),
+                                            ] {
+                                                if ui.button(label).clicked() {
+                                                    *act = Some(Action::Cmd(cmd));
+                                                }
+                                            }
+                                        } else if ui.button("Rinomina…").clicked() {
                                             *act = Some(Action::Cmd("rename-sigfield"));
                                         }
                                         if ui.button("Elimina").clicked() {

@@ -448,7 +448,8 @@ impl Engine {
             }
         }
         // The form editor needs the raw dictionaries, but only Widget
-        // annotations can be fields. Avoid parsing every byte of a many-page
+        // annotations can be fields. Ink signatures share the same selection UI.
+        // Avoid parsing every byte of a many-page
         // PDF with lopdf just to discover that a page has none. If PDFium
         // cannot classify an annotation, fall back to the full parser.
         let annotations = p.annotations();
@@ -459,6 +460,7 @@ impl Engine {
                         matches!(
                             annotation.annotation_type(),
                             PdfPageAnnotationType::Widget
+                                | PdfPageAnnotationType::Ink
                                 | PdfPageAnnotationType::XfaWidget
                                 | PdfPageAnnotationType::Unknown
                         )

@@ -3484,3 +3484,86 @@ fn firma_disegno_anteprima_annulla_ripeti_posiziona() -> Result<()> {
     assert_eq!(t.studio.current().history.current(), &original);
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn firma_trackpad_riaperta_si_sposta_si_ridimensiona_e_si_elimina() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(2))?;
+    let original = t.studio.current().history.current().clone();
+    let profile = studio_pdf::esign::Profile {
+        name: "Firma di prova".into(),
+        mode: 1,
+        aspect: 3.,
+        pen_width: 2.,
+        strokes: vec![
+            vec![[0.0, 0.2], [0.2, 0.8], [0.4, 0.1], [0.9, 0.25]],
+            vec![[0.5, 0.7], [1.0, 0.6]],
+        ],
+        ..Default::default()
+    };
+    t.studio.ui.signature = Some(profile);
+    t.studio.action(
+        &t.ctx,
+        Action::Paint("quick-place", [100., 420., 280., 480.]),
+    )?;
+    t.frame(vec![]);
+    let rect = |t: &Pilot| {
+        let v = t.studio.view.as_ref().unwrap();
+        let f = &v.fields[t.studio.ui.signature_widget.expect("firma selezionata")];
+        assert!(f.ink_signature && !f.editable && !f.empty_signature);
+        f.rect
+    };
+    let canvas = |t: &Pilot| {
+        let rect = t.studio.ui.sheet_rect.unwrap();
+        Canvas {
+            rect,
+            scale: rect.width() / t.studio.view.as_ref().unwrap().points.x,
+        }
+    };
+    let assert_ratio = |t: &Pilot| {
+        t.ok();
+        let [l, b, r, top] = rect(t);
+        assert!((((r - l) / (top - b)) - 3.).abs() < 0.001);
+        r - l
+    };
+    assert_eq!(rect(&t), [100., 420., 280., 480.]);
+    let saved = t.studio.current().history.current().to_vec();
+    t.studio.open_doc(&t.ctx, "Copia sintetica", saved.into())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Zoom(0.6))?;
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    assert!(t.studio.ui.signature_widget.is_none());
+    let c = canvas(&t);
+    let at = c.screen([100., 420., 280., 480.]).center();
+    t.click(at.x, at.y);
+    assert_eq!(rect(&t), [100., 420., 280., 480.]);
+    t.drag_with_modifiers(at, at + vec2(34., -18.) * c.scale, Modifiers::ALT);
+    assert!((rect(&t)[0] - 134.).abs() < 0.02);
+    let corner = c.screen(rect(&t)).expand(3.).right_bottom();
+    t.drag(corner, corner + vec2(45., 9.) * c.scale);
+    let w = assert_ratio(&t);
+    assert!(w > 181.);
+    t.studio.action(&t.ctx, Action::Cmd("ink-shrink"))?;
+    assert!(assert_ratio(&t) < w);
+    t.studio.action(&t.ctx, Action::Cmd("ink-grow"))?;
+    assert!((assert_ratio(&t) - w).abs() < 0.01);
+    let x = rect(&t)[0];
+    t.shortcut(Key::ArrowRight, Modifiers::NONE);
+    assert!((rect(&t)[0] - x - 1.).abs() < 0.01);
+    let before_delete = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::Cmd("delete"))?;
+    assert!(t.studio.view.as_ref().unwrap().fields.is_empty());
+    assert_eq!(
+        t.studio.engine.preview(&original, 0)?.rgba,
+        t.studio
+            .engine
+            .preview(t.studio.current().history.current(), 0)?
+            .rgba
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &before_delete);
+    Ok(())
+}

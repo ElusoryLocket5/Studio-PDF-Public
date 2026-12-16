@@ -462,7 +462,7 @@ impl Studio {
             );
         }
         if self.ui.fields || self.ui.tab == 7 {
-            for field in &view.fields {
+            for field in view.fields.iter().filter(|f| !f.ink_signature) {
                 let rr = canvas.screen(field.rect);
                 p.rect_filled(rr, 0, Color32::from_rgba_unmultiplied(100, 145, 228, 48));
                 p.rect_stroke(rr, 1, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
@@ -484,7 +484,7 @@ impl Studio {
         let signature = self.ui.signature_widget.and_then(|i| {
             view.fields
                 .get(i)
-                .filter(|f| f.empty_signature)
+                .filter(|f| f.movable_signature())
                 .map(|f| (i, canvas.screen(f.rect)))
         });
         let sel = self
@@ -689,9 +689,19 @@ impl Studio {
             }
         };
         let under = |pos: Pos2| {
-            view.fields
-                .iter()
-                .rposition(|f| canvas.screen(f.rect).contains(pos))
+            // In Modulistica si può compilare anche sotto il margine vuoto di un tratto.
+            if self.ui.tab == 7 && signature.is_none() {
+                if let Some(i) = view
+                    .fields
+                    .iter()
+                    .rposition(|f| !f.ink_signature && canvas.screen(f.rect).contains(pos))
+                {
+                    return Some(i);
+                }
+            }
+            view.fields.iter().rposition(|f| {
+                (!f.ink_signature || self.modify) && canvas.screen(f.rect).contains(pos)
+            })
         };
         if let Some(pos) = res.hover_pos() {
             if !tool.is_empty() {
@@ -718,7 +728,7 @@ impl Studio {
                 });
             } else if let Some(i) = under(pos) {
                 ui.ctx()
-                    .set_cursor_icon(if self.modify && view.fields[i].empty_signature {
+                    .set_cursor_icon(if self.modify && view.fields[i].movable_signature() {
                         CursorIcon::Grab
                     } else {
                         CursorIcon::PointingHand
@@ -803,7 +813,7 @@ impl Studio {
                         return press;
                     }
                     if let Some(i) = under(a) {
-                        if view.fields[i].empty_signature {
+                        if view.fields[i].movable_signature() {
                             press.target =
                                 DragTarget::Signature(i, canvas.screen(view.fields[i].rect), false);
                         }
@@ -964,7 +974,9 @@ impl Studio {
                     };
                     if let DragTarget::Signature(i, r, resize) = press.target {
                         let to = if resize {
-                            drag_to(r, a, end, None, false).unwrap_or(r)
+                            let ratio =
+                                view.fields[i].ink_signature.then(|| r.width() / r.height());
+                            drag_to(r, a, end, ratio, false).unwrap_or(r)
                         } else {
                             r.translate(end - a)
                         };
@@ -1140,9 +1152,22 @@ impl Studio {
                 if let Some(i) = res
                     .interact_pointer_pos()
                     .and_then(under)
-                    .filter(|&i| view.fields[i].empty_signature)
+                    .filter(|&i| view.fields[i].movable_signature())
                 {
+                    let ink = view.fields[i].ink_signature;
                     if self.select_signature_field(i).is_ok() {
+                        if ink {
+                            native_menu::popup_at_cursor(&[
+                                native_menu::MenuEntry::item("Ingrandisci firma", "ink-grow", true),
+                                native_menu::MenuEntry::item("Riduci firma", "ink-shrink", true),
+                                native_menu::MenuEntry::item(
+                                    "Elimina firma grafica",
+                                    "delete",
+                                    true,
+                                ),
+                            ]);
+                            return;
+                        }
                         native_menu::popup_at_cursor(&[
                             native_menu::MenuEntry::item(
                                 "Rinomina campo firma…",
