@@ -652,7 +652,7 @@ fn certificate_output(signer: &std::path::Path) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn unsigned_document(bytes: &[u8]) -> Result<Document> {
+pub(crate) fn unsigned_document(bytes: &[u8]) -> Result<Document> {
     let doc = Document::load_mem(bytes)?;
     if doc.is_encrypted() || doc.encryption_state.is_some() {
         return Err("Apri una copia non protetta prima di applicare questa operazione.".into());

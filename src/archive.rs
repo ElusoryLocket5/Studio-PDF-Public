@@ -60,7 +60,7 @@ impl Engine {
             return Err("Risoluzione non supportata.".into());
         }
         let input = self.open(bytes)?;
-        if !input.signatures().is_empty() || !self.allows_replacement(bytes)? {
+        if !Self::unprotected(&input, bytes) {
             return Err(
                 "Per conservare firme e permessi, usa un originale non firmato e non protetto."
                     .into(),

@@ -311,7 +311,7 @@ impl Engine {
         }
         let original = self.open(bytes)?;
         let mut p = original.pages().get(page)?;
-        let view = Self::preview_page(&original, page)?;
+        let view = Self::preview_page(&original, bytes, page)?;
         if view.read_only || !view.graphics.contains(g) {
             return Err("Seleziona di nuovo la grafica.".into());
         }
@@ -490,7 +490,7 @@ impl Engine {
         }
         let original = self.open(bytes)?;
         let mut p = original.pages().get(page)?;
-        let view = Self::preview_page(&original, page)?;
+        let view = Self::preview_page(&original, bytes, page)?;
         let unique = elements.iter().collect::<BTreeSet<_>>();
         if view.read_only
             || unique.len() != elements.len()
@@ -628,7 +628,7 @@ impl Engine {
         }
         let check = self.open(&next)?;
         let mut saved = check.pages().get(page)?;
-        let after = Self::preview_page(&check, page)?;
+        let after = Self::preview_page(&check, &next, page)?;
         if view.items.len() != after.items.len() {
             return Err(ERROR.into());
         }

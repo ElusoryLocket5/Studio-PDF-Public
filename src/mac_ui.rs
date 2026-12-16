@@ -54,6 +54,7 @@ impl Studio {
                 && self.modify
                 && self.view.as_ref().is_some_and(|v| !v.read_only),
             selected: self.selected.is_some(),
+            signature_field: self.ui.signature_widget.is_some(),
             clipboard: self.clip.is_some(),
             can_undo: self.current().history.can_undo(),
             can_redo: self.current().history.can_redo(),

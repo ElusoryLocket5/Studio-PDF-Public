@@ -25,6 +25,7 @@ pub(super) struct State {
     pub has_document: bool,
     pub editable: bool,
     pub selected: bool,
+    pub signature_field: bool,
     pub clipboard: bool,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -54,7 +55,10 @@ impl State {
             "undo" => self.text_input || (self.editable && self.can_undo),
             "redo" => self.text_input || (self.editable && self.can_redo),
             "copy" => self.text_input || self.selected,
-            "cut" | "delete" => self.text_input || (self.editable && self.selected),
+            "cut" => self.text_input || (self.editable && self.selected),
+            "delete" => {
+                self.text_input || (self.editable && (self.selected || self.signature_field))
+            }
             "paste" => self.text_input || (self.editable && self.clipboard),
             "selectall" => self.text_input || self.has_document,
             "character" => self.editable,

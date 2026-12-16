@@ -452,6 +452,8 @@ enum Action {
     Choose(usize),
     Submit,
     Form(usize),
+    SignatureRename(usize),
+    SignaturePlace(usize, [f32; 4]),
     Search,
     ScrollHit(i32),
     Paint(&'static str, [f32; 4]),
@@ -578,6 +580,7 @@ struct UiState {
     hits: Vec<Found>,
     hit_index: Option<usize>,
     fields: bool,
+    signature_widget: Option<usize>,
     menu: bool,
     zoom_menu: bool,
     tip: Option<f64>,
@@ -941,6 +944,10 @@ impl Studio {
             self.ui.graphic = None;
             self.ui.mix.clear();
             self.ui.explicit_multi = false;
+            self.ui.signature_widget = None;
+        }
+        if matches!(&action, Tab(_) | ToggleElement(_) | SelectElements(_)) {
+            self.ui.signature_widget = None;
         }
         if writable {
             let view = self.view.as_ref().unwrap();
@@ -1025,6 +1032,14 @@ impl Studio {
             }
             Submit => self.submit(ctx)?,
             Form(n) => self.edit_field(ctx, n)?,
+            SignatureRename(i) if writable => {
+                self.select_signature_field(i)?;
+                self.command(ctx, "rename-sigfield")?;
+            }
+            SignaturePlace(i, rect) if writable => {
+                self.select_signature_field(i)?;
+                self.change_signature_field(ctx, studio_pdf::SignatureFieldEdit::Place(rect))?;
+            }
             Search => self.search(ctx)?,
             ScrollHit(d) => self.goto_hit(ctx, d)?,
             Paint(kind, area) => self.paint(ctx, kind, area)?,

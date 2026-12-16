@@ -3308,3 +3308,125 @@ fn impostazioni_e_divisione_isolano_scelte_e_tastiera() -> Result<()> {
     t.ok();
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn campo_firma_vuoto_si_sposta_si_rinomina_e_si_elimina_senza_perdere_altri_campi() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(7))?;
+    for (name, y) in [("Firma del cliente", 515.), ("Firma del tecnico", 260.)] {
+        t.studio.action(&t.ctx, Action::Cmd("sigfield"))?;
+        t.studio
+            .action(&t.ctx, Action::Paint("sigfield", [100., y, 270., y + 40.]))?;
+        t.studio.ui.dialog.as_mut().unwrap().text = name.into();
+        t.studio.action(&t.ctx, Action::Submit)?;
+        assert!(!t.studio.view.as_ref().unwrap().read_only);
+        t.frame(vec![]);
+    }
+    assert_eq!(t.studio.ui.signature_widget, Some(1));
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+    let canvas = Canvas { rect, scale };
+    let fields = |t: &Pilot| t.studio.view.as_ref().unwrap().fields.clone();
+    let check = |t: &Pilot, expected: [f32; 4]| {
+        t.ok();
+        let f = fields(t);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[1].rect, [100., 260., 270., 300.]);
+        assert_eq!(f[1].name, "Firma del tecnico");
+        assert_eq!(t.studio.ui.signature_widget, Some(0));
+        for (x, y) in f[0].rect.into_iter().zip(expected) {
+            assert!((x - y).abs() < 0.01, "{x} vs {y}");
+        }
+    };
+    let a = canvas.screen(fields(&t)[0].rect).center();
+    t.drag_with_modifiers(a, a + vec2(48., -30.) * scale, Modifiers::ALT);
+    check(&t, [148., 545., 318., 585.]);
+    let corner = canvas.screen(fields(&t)[0].rect).expand(3.).right_bottom();
+    t.drag(corner, corner + vec2(15., 10.) * scale);
+    check(&t, [148., 535., 333., 585.]);
+    t.shortcut(Key::ArrowUp, Modifiers::NONE);
+    t.shortcut(Key::ArrowRight, Modifiers::SHIFT);
+    check(&t, [158., 536., 343., 586.]);
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert_eq!(t.studio.ui.signature_widget, None);
+    let center = canvas.screen(fields(&t)[0].rect).center();
+    t.click(center.x, center.y);
+    check(&t, [158., 536., 343., 586.]);
+    t.click(center.x, center.y);
+    let dialog = t.studio.ui.dialog.as_mut().expect("Rinomina campo firma");
+    assert_eq!(dialog.text, "Firma del cliente");
+    dialog.text = "Firma della proprietà".into();
+    t.studio.action(&t.ctx, Action::Submit)?;
+    assert_eq!(fields(&t)[0].name, "Firma della proprietà");
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.shortcut(Key::Backspace, Modifiers::NONE);
+    t.ok();
+    assert_eq!(fields(&t).len(), 1);
+    assert_eq!(fields(&t)[0].name, "Firma del tecnico");
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert_eq!(fields(&t)[0].name, "Firma della proprietà");
+    assert_eq!(fields(&t)[1].name, "Firma del tecnico");
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn doppio_clic_su_blocco_testo_condiviso_e_annulla() -> Result<()> {
+    use lopdf::{dictionary, Stream};
+    let mut t = image_test_pilot()?;
+    let mut doc = lopdf::Document::load_mem(t.studio.current().history.current())?;
+    let page = doc.get_pages()[&1];
+    let font =
+        doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let block = doc.add_object(Stream::new(
+        dictionary! {
+        "Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),180.into(),24.into()],
+        "Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font}}},
+        b"BT /F 14 Tf 0 6 Td (Dati) Tj ET".to_vec(),
+    ));
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 1 0 0 1 80 620 cm /Box Do Q q 1 0 0 1 250 620 cm /Box Do Q".to_vec(),
+    ));
+    let p = doc.get_dictionary_mut(page)?;
+    p.set(
+        "Resources",
+        dictionary! {"XObject"=>dictionary!{"Box"=>block}},
+    );
+    p.set("Contents", content);
+    let mut pdf = vec![];
+    doc.save_to(&mut pdf)?;
+    let source: Snapshot = pdf.into();
+    t.studio.open_doc(&t.ctx, "Modulo", source.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let v = t.studio.view.as_ref().unwrap();
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let canvas = Canvas {
+        rect,
+        scale: rect.width() / v.points.x,
+    };
+    let at = canvas.screen(v.items[1].bounds).center();
+    t.click(at.x, at.y);
+    t.click(at.x, at.y);
+    t.ok();
+    assert_eq!(t.studio.edit.as_ref().unwrap().new, "Dati");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("Correzione".into())]);
+    t.frame(vec![]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    let after = t.studio.view.as_ref().unwrap();
+    assert!(matches!(&after.items[0].kind,Kind::Text(s) if s=="Dati"));
+    assert!(matches!(&after.items[1].kind,Kind::Text(s) if s=="Correzione"));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(
+        t.studio.current().history.current().as_ref(),
+        source.as_ref()
+    );
+    Ok(())
+}

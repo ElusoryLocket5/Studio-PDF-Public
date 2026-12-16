@@ -1,7 +1,7 @@
 use super::*;
 pub(super) mod batch;
 use std::io::{Cursor, Write};
-use studio_pdf::PageOp as Op;
+use studio_pdf::{PageOp as Op, SignatureFieldEdit};
 pub(super) fn store(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = fs::OpenOptions::new()
         .create_new(true)
@@ -52,6 +52,7 @@ impl Studio {
         self.ui.zoom_anchor = None;
         self.ui.image_edit = None;
         self.ui.img_info = None;
+        self.ui.signature_widget = None;
         self.selected = None;
         self.edit = None;
         self.drag_start = None;
@@ -177,6 +178,7 @@ impl Studio {
         self.ui.mix.clear();
         self.ui.graphic = None;
         self.ui.explicit_multi = false;
+        self.ui.signature_widget = None;
         self.selected = None;
         self.ui.points.clear();
         self.ui.draw = cmd;
@@ -187,6 +189,19 @@ impl Studio {
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
         if self.ui.empty && !Action::Cmd(c).available_on_empty_home() {
             return Ok(());
+        }
+        if let Some(i) = self.ui.signature_widget {
+            match c {
+                "delete" => return self.change_signature_field(ctx, SignatureFieldEdit::Remove),
+                "rename-sigfield" => {
+                    let field = self.signature_field(i)?;
+                    let mut dialog = Dialog::new(c, "Rinomina campo firma", &field.name);
+                    dialog.field = Some(field.clone());
+                    self.ui.dialog = Some(dialog);
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         if let Some(panel) = &self.ui.graphic {
             match c {
@@ -469,6 +484,7 @@ impl Studio {
             }
             "rotate" => {
                 self.ui.angle = (self.ui.angle + 1) % 4;
+                self.ui.signature_widget = None;
                 self.selected = None;
                 self.ui.draw = "";
             }
@@ -493,6 +509,7 @@ impl Studio {
                 self.ui.draw = c;
                 self.ui.mix.clear();
                 self.ui.graphic = None;
+                self.ui.signature_widget = None;
                 self.selected = None;
                 self.status = catalog::help(c).into();
             }
@@ -679,6 +696,61 @@ impl Studio {
         }
         Ok(())
     }
+    fn signature_field(&self, index: usize) -> Result<&Field> {
+        self.view
+            .as_ref()
+            .filter(|v| self.modify && !v.read_only && self.ui.angle == 0)
+            .and_then(|v| v.fields.get(index))
+            .filter(|f| f.empty_signature)
+            .ok_or_else(|| "Scegli Modifica o Modulistica e seleziona un campo firma vuoto.".into())
+    }
+
+    pub(super) fn select_signature_field(&mut self, index: usize) -> Result<()> {
+        self.signature_field(index)?;
+        self.ui.signature_widget = Some(index);
+        self.ui.draw = "";
+        self.ui.graphic = None;
+        self.ui.mix.clear();
+        self.ui.explicit_multi = false;
+        self.selected = None;
+        self.status = "Campo firma vuoto. Trascina per spostare, usa le maniglie per ridimensionare o fai doppio clic per rinominare.".into();
+        Ok(())
+    }
+
+    pub(super) fn change_signature_field(
+        &mut self,
+        ctx: &Context,
+        edit: SignatureFieldEdit<'_>,
+    ) -> Result<()> {
+        let i = self
+            .ui
+            .signature_widget
+            .ok_or("Seleziona un campo firma vuoto.")?;
+        let id = self.signature_field(i)?.id;
+        let doc = self.current();
+        let remove = matches!(edit, SignatureFieldEdit::Remove);
+        let next = self
+            .engine
+            .edit_signature_field(doc.history.current(), doc.page, id, edit)?;
+        self.change(
+            ctx,
+            next,
+            if remove {
+                "Campo firma eliminato."
+            } else {
+                "Campo firma aggiornato."
+            },
+        )?;
+        if !remove {
+            self.ui.signature_widget = self.view.as_ref().and_then(|v| {
+                v.fields
+                    .iter()
+                    .position(|f| f.id == id && f.empty_signature)
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_field(&mut self, ctx: &Context, index: usize) -> Result<()> {
         let d = self.current();
         let f = self
@@ -686,6 +758,9 @@ impl Studio {
             .as_ref()
             .and_then(|v| v.fields.get(index))
             .ok_or("Campo assente.")?;
+        if f.empty_signature {
+            return self.select_signature_field(index);
+        }
         if !f.editable {
             return Err("Campo complesso o di sola lettura.".into());
         }
@@ -836,6 +911,24 @@ impl Studio {
         self.change(ctx, data, "Modifica applicata.")
     }
     pub(super) fn submit(&mut self, ctx: &Context) -> Result<()> {
+        if let Some(dialog) = self
+            .ui
+            .dialog
+            .as_ref()
+            .filter(|d| d.cmd == "rename-sigfield")
+        {
+            let index = self
+                .ui
+                .signature_widget
+                .ok_or("Seleziona il campo da rinominare.")?;
+            if dialog.field.as_ref().map(|f| f.id) != Some(self.signature_field(index)?.id) {
+                return Err("Il campo è cambiato. Selezionalo di nuovo.".into());
+            }
+            let name = dialog.text.clone();
+            self.change_signature_field(ctx, SignatureFieldEdit::Rename(&name))?;
+            self.ui.dialog = None;
+            return Ok(());
+        }
         if self.ui.dialog.as_ref().is_some_and(|d| d.cmd == "fill") {
             return self.submit_form(ctx);
         }
@@ -1055,8 +1148,20 @@ impl Studio {
                 return Ok(());
             }
         };
+        let created_signature = ask.cmd == "sigfield";
         self.change(ctx, result, "Modifica applicata.")?;
         self.ui.dialog = None;
+        if created_signature {
+            if let Some(i) = self
+                .view
+                .as_ref()
+                .and_then(|v| v.fields.len().checked_sub(1))
+            {
+                if self.signature_field(i).is_ok() {
+                    self.select_signature_field(i)?;
+                }
+            }
+        }
         Ok(())
     }
 }

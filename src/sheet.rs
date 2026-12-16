@@ -131,6 +131,7 @@ enum DragTarget {
     Area,
     Selected,
     Photo(usize),
+    Signature(usize, Rect, bool),
     Graphic(usize),
     Moving(Selection, Rect),
     Together(Vec<Element>, Rect),
@@ -480,12 +481,19 @@ impl Studio {
                 .filter_map(|e| view.element_rect(e, &canvas))
                 .reduce(Rect::union)
         };
+        let signature = self.ui.signature_widget.and_then(|i| {
+            view.fields
+                .get(i)
+                .filter(|f| f.empty_signature)
+                .map(|f| (i, canvas.screen(f.rect)))
+        });
         let sel = self
             .selected
             .as_ref()
             .map(|sel| object_bounds(sel, view, &canvas))
             .or_else(|| graphic_index.map(|i| canvas.screen(view.graphics[i].bounds)))
-            .or_else(|| multi_bounds(mix));
+            .or_else(|| multi_bounds(mix))
+            .or_else(|| signature.map(|(_, r)| r));
         // Le maniglie conservano sempre la forma della selezione. Lo sblocco
         // delle misure nel pannello agisce solo sui valori inseriti lì.
         // Anche un singolo tracciato o un gruppo di soli tracciati conserva
@@ -664,7 +672,7 @@ impl Studio {
         let under = |pos: Pos2| {
             view.fields
                 .iter()
-                .position(|f| canvas.screen(f.rect).contains(pos))
+                .rposition(|f| canvas.screen(f.rect).contains(pos))
         };
         if let Some(pos) = res.hover_pos() {
             if !tool.is_empty() {
@@ -673,10 +681,10 @@ impl Studio {
                 } else {
                     CursorIcon::Crosshair
                 });
-            } else if under(pos).is_some() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             } else if let Some(j) = sel
-                .filter(|_| mix.is_empty() && !partial)
+                .filter(|_| {
+                    mix.is_empty() && !partial && (signature.is_some() || under(pos).is_none())
+                })
                 .and_then(|r| handle_at(r, pos))
             {
                 ui.ctx().set_cursor_icon(if size_locked {
@@ -689,6 +697,13 @@ impl Studio {
                         _ => CursorIcon::ResizeNeSw,
                     }
                 });
+            } else if let Some(i) = under(pos) {
+                ui.ctx()
+                    .set_cursor_icon(if self.modify && view.fields[i].empty_signature {
+                        CursorIcon::Grab
+                    } else {
+                        CursorIcon::PointingHand
+                    });
             } else if self.modify && (hit(pos).is_some() || graphic_at(pos).is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
@@ -726,7 +741,12 @@ impl Studio {
                     }),
                     "" => {
                         if let Some(i) = under(pos) {
-                            Some(Action::Form(i))
+                            if self.modify && view.fields[i].empty_signature && res.double_clicked()
+                            {
+                                Some(Action::SignatureRename(i))
+                            } else {
+                                Some(Action::Form(i))
+                            }
                         } else if self.modify && !view.read_only {
                             if additive {
                                 element_at(pos).map(Action::ToggleElement)
@@ -756,7 +776,18 @@ impl Studio {
                 &mut start,
                 |a| {
                     let mut press = PagePress::area(a, rect, tool);
-                    if !tool.is_empty() || under(a).is_some() {
+                    if !tool.is_empty() {
+                        return press;
+                    }
+                    if let Some((i, r)) = signature.filter(|(_, r)| handle_at(*r, a).is_some()) {
+                        press.target = DragTarget::Signature(i, r, true);
+                        return press;
+                    }
+                    if let Some(i) = under(a) {
+                        if view.fields[i].empty_signature {
+                            press.target =
+                                DragTarget::Signature(i, canvas.screen(view.fields[i].rect), false);
+                        }
                         return press;
                     }
                     // Solo le maniglie già visibili possono iniziare un ridimensionamento.
@@ -878,6 +909,7 @@ impl Studio {
                     let moving = match &press.target {
                         DragTarget::Together(_, r) | DragTarget::Moving(_, r) => Some(*r),
                         DragTarget::Graphic(i) => Some(canvas.screen(view.graphics[*i].bounds)),
+                        DragTarget::Signature(_, r, false) => Some(*r),
                         DragTarget::Selected => sel.filter(|r| handle_at(*r, a).is_none()),
                         _ => None,
                     };
@@ -911,7 +943,20 @@ impl Studio {
                     } else {
                         end
                     };
-                    if let DragTarget::Together(elements, bounds) = &press.target {
+                    if let DragTarget::Signature(i, r, resize) = press.target {
+                        let to = if resize {
+                            drag_to(r, a, end, None, false).unwrap_or(r)
+                        } else {
+                            r.translate(end - a)
+                        };
+                        if to.is_positive() {
+                            drag_outline(&p, to, lift);
+                            if done && to != r && rect.expand(0.01).contains_rect(to) {
+                                *action =
+                                    Some(Action::SignaturePlace(i, canvas.pdf(to.intersect(rect))));
+                            }
+                        }
+                    } else if let DragTarget::Together(elements, bounds) = &press.target {
                         let shift = end - a;
                         let to = bounds.translate(shift);
                         for element in elements {
@@ -1065,6 +1110,24 @@ impl Studio {
         #[cfg(target_os = "macos")]
         if context_click(&res) && !cfg!(test) {
             if self.edit.is_none() && self.modify && !view.read_only {
+                if let Some(i) = res
+                    .interact_pointer_pos()
+                    .and_then(under)
+                    .filter(|&i| view.fields[i].empty_signature)
+                {
+                    if self.select_signature_field(i).is_ok() {
+                        native_menu::popup_at_cursor(&[
+                            native_menu::MenuEntry::item(
+                                "Rinomina campo firma…",
+                                "rename-sigfield",
+                                true,
+                            ),
+                            native_menu::MenuEntry::item("Elimina campo firma", "delete", true),
+                        ]);
+                    }
+                    return;
+                }
+                self.ui.signature_widget = None;
                 if let Some(elements) = res.interact_pointer_pos().and_then(together_at) {
                     if let Err(e) = self.select_elements(ui.ctx(), elements) {
                         self.status = e.to_string();

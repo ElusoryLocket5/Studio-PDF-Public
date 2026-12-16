@@ -672,6 +672,68 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
     Ok(dst)
 }
 
+// In alcuni moduli ogni carattere è una sequenza autonoma «Tf (x) Tj ET».
+// Cambia solo i byte dei glifi richiesti. Non ricodificare gli altri numeri,
+// gli spazi di allineamento e le matrici che fissano le colonne del modulo.
+pub(super) fn replace_glyphs(data: &[u8], glyphs: &[Option<u8>], font: &str) -> Result<Vec<u8>> {
+    let (mut i, mut last, mut count) = (0, 0, 0);
+    let mut dst = Vec::new();
+    let mut tokens = Vec::<Range<usize>>::new();
+    while i < data.len() {
+        skip(data, &mut i);
+        if i == data.len() {
+            break;
+        }
+        let start = i;
+        token(data, &mut i, 0)?;
+        if matches!(
+            &data[start..i],
+            b"BI" | b"ID" | b"EI" | b"TJ" | b"'" | b"\""
+        ) {
+            return Err(UNSAFE.into());
+        }
+        if &data[start..i] == b"Tj" {
+            if tokens.len() < 4 {
+                return Err(UNSAFE.into());
+            }
+            let [name, size, tf, operand] = &tokens[tokens.len() - 4..] else {
+                return Err(UNSAFE.into());
+            };
+            let mut end = i;
+            skip(data, &mut end);
+            let stop = end;
+            token(data, &mut end, 0)?;
+            if &data[stop..end] != b"ET"
+                || &data[tf.clone()] != b"Tf"
+                || !matches!(data[operand.start], b'(' | b'<')
+                || data[name.start] != b'/'
+                || !std::str::from_utf8(&data[size.clone()])?
+                    .parse::<f32>()?
+                    .is_finite()
+            {
+                return Err(UNSAFE.into());
+            }
+            if let Some(byte) = glyphs.get(count).ok_or(UNSAFE)? {
+                dst.extend_from_slice(data.get(last..name.start).ok_or(UNSAFE)?);
+                dst.extend_from_slice(format!("/{font} ").as_bytes());
+                dst.extend_from_slice(&data[size.clone()]);
+                dst.extend_from_slice(format!(" Tf <{byte:02X}> Tj").as_bytes());
+                last = i;
+            }
+            count += 1;
+        }
+        if tokens.len() == 4 {
+            tokens.remove(0);
+        }
+        tokens.push(start..i);
+    }
+    if count != glyphs.len() {
+        return Err(UNSAFE.into());
+    }
+    dst.extend_from_slice(&data[last..]);
+    Ok(dst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

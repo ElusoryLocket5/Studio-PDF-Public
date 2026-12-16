@@ -228,7 +228,9 @@ impl Edit {
                 } else {
                     engine.edit_line(source, page, i, &self.new, style)?
                 };
-                let index = if self.original_style.face == style.face {
+                let index = if self.original_style.face == style.face
+                    || engine.is_text_form(source, page, i)?
+                {
                     i
                 } else {
                     engine
@@ -471,7 +473,7 @@ impl Edit {
 
 impl Edit {
     pub(super) fn is_paragraph(&self) -> bool {
-        self.paragraph.is_some()
+        self.paragraph.is_some() || self.old.contains('\n')
     }
 
     pub(super) fn alternative(&self) -> Option<Typeface> {
@@ -644,6 +646,75 @@ impl Edit {
         partial
     }
 
+    // Un blocco già composto conserva le sue righe e le rispettive origini.
+    // Nessuna cattura automatica dei testi stampati nelle celle vicine.
+    fn form_window(&mut self, ctx: &Context, action: &mut Option<Action>) {
+        let bounds = ctx.content_rect();
+        let width = (bounds.width() - 36.).clamp(240., 380.);
+        let frame = preferences::frame(ctx, Frame::window(&ctx.style()));
+        let mut sheet = lens::Sheet::new(ctx, frame);
+        let window = Window::new("Modifica testo")
+            .id(Id::new("editor-blocco"))
+            .title_bar(false)
+            .frame(sheet.frame)
+            .resizable(false)
+            .collapsible(false)
+            .default_pos(pos2((bounds.right() - width - 58.).max(8.), 180.))
+            .show(ctx, |ui| {
+                sheet.begin(ui);
+                ui.set_width(width);
+                preferences::heading(ui, "Modifica testo", false);
+                preferences::hint(ui, "Invio aggiunge una riga. Esc annulla le modifiche.");
+                let response = ScrollArea::vertical()
+                    .id_salt("blocco-testo")
+                    .max_height(210.)
+                    .show(ui, |ui| {
+                        ui.add(
+                            TextEdit::multiline(&mut self.new)
+                                .id(editor_id())
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(6)
+                                .font(FontId::proportional(15.)),
+                        )
+                    })
+                    .inner;
+                if self.focus {
+                    response.request_focus();
+                    self.focus = false;
+                }
+                if response.changed() {
+                    self.new = self
+                        .new
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n")
+                        .replace('\t', "    ");
+                    ctx.request_repaint();
+                }
+                if let Some(message) = self.problem() {
+                    ui.colored_label(RED, message);
+                }
+                ui.separator();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            self.problem().is_none() && !self.new.trim().is_empty(),
+                            Button::new(RichText::new("Applica").color(WHITE))
+                                .fill(appearance::primary(ctx)),
+                        )
+                        .clicked()
+                    {
+                        *action = Some(Action::Replace);
+                    }
+                    if ui.button("Annulla").clicked() {
+                        *action = Some(Action::Clear);
+                    }
+                });
+            });
+        if let Some(shown) = window {
+            sheet.finish(shown.response.rect);
+        }
+    }
+
     pub(super) fn paragraph_window(
         &mut self,
         ctx: &Context,
@@ -651,6 +722,10 @@ impl Edit {
         style: TextStylePdf,
         action: &mut Option<Action>,
     ) {
+        if self.old.contains('\n') && self.paragraph.is_none() {
+            self.form_window(ctx, action);
+            return;
+        }
         let next = self.next_row(view);
         let overlap = self.column_meets_text(view);
         let bounds = ctx.content_rect();

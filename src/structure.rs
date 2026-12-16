@@ -1,6 +1,8 @@
 //! Strutture PDF non appiattite. Modifichiamo copia e dizionari, poi riapriamo con PDFium.
 use super::*;
 mod form_fields;
+mod signature_fields;
+pub(super) use signature_fields::only_blank_signatures;
 pub(crate) mod line_marks;
 use crate::operations::inside;
 use form_fields::fields;
@@ -69,6 +71,14 @@ fn appearance(d: &mut Document, w: f32, h: f32, content: String) -> ObjectId {
     ))
 }
 fn field_appearance(d: &mut Document, rect: [f32; 4], text: &str) -> Result<ObjectId> {
+    Ok(appearance(
+        d,
+        rect[2] - rect[0],
+        rect[3] - rect[1],
+        field_body(rect, text)?,
+    ))
+}
+fn field_body(rect: [f32; 4], text: &str) -> Result<String> {
     let w = rect[2] - rect[0];
     let h = rect[3] - rect[1];
     let hex = form_fields::hex(text)?;
@@ -76,7 +86,7 @@ fn field_appearance(d: &mut Document, rect: [f32; 4], text: &str) -> Result<Obje
         .min(14.)
         .min((w - 6.) / (text.chars().count().max(1) as f32 * 0.58))
         .max(4.);
-    Ok(appearance(d,w,h,format!("q 1 g 0 0 {w} {h} re f 0.4 0.5 0.65 RG 1 w 0 0 {w} {h} re S 0 g BT /Helv {size} Tf 3 {} Td <{hex}> Tj ET Q",(h-size)*0.5+1.)))
+    Ok(format!("q 1 g 0 0 {w} {h} re f 0.4 0.5 0.65 RG 1 w 0 0 {w} {h} re S 0 g BT /Helv {size} Tf 3 {} Td <{hex}> Tj ET Q",(h-size)*0.5+1.))
 }
 
 impl Engine {
@@ -368,10 +378,7 @@ impl Engine {
                 item.set("T", string(text));
                 if kind == Mark::SignatureField {
                     item.set("FT", "Sig");
-                    item.set(
-                        "AP",
-                        dictionary! {"N"=>field_appearance(&mut d,rect,"Firma")?},
-                    );
+                    item.set("AP", dictionary! {"N"=>field_appearance(&mut d,rect,text)?});
                     let flags = form.get(b"SigFlags").and_then(Object::as_i64).unwrap_or(0);
                     form.set("SigFlags", flags | 1);
                 } else if kind == Mark::Button {

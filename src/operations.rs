@@ -41,6 +41,12 @@ pub enum Mark {
     Radio,
     Button,
 }
+pub enum SignatureFieldEdit<'a> {
+    Rename(&'a str),
+    Place([f32; 4]),
+    Remove,
+}
+
 #[derive(Clone, Debug)]
 pub struct Field {
     pub id: (u32, u16),
@@ -49,6 +55,8 @@ pub struct Field {
     pub rect: [f32; 4],
     pub check: bool,
     pub editable: bool,
+    /// Campo firma vuoto modificabile come widget, mai come valore testuale.
+    pub empty_signature: bool,
     pub multiline: bool,
     pub max_len: Option<usize>,
     pub(crate) owner: lopdf::ObjectId,
@@ -96,7 +104,7 @@ impl Default for Style {
     }
 }
 impl Style {
-    fn font(self, doc: &mut PdfDocument<'_>, text: &str) -> Result<PdfFontToken> {
+    pub(super) fn font(self, doc: &mut PdfDocument<'_>, text: &str) -> Result<PdfFontToken> {
         let f = doc.fonts_mut();
         Ok(match self.face {
             Typeface::Regular => f.helvetica(),
@@ -465,9 +473,21 @@ impl Engine {
         }
         let mut pdf = lopdf::Document::load_mem(bytes)?;
         let id = structure::page_id(&pdf, sel.page)?;
+        let removed_form = match sel.indices[..] {
+            [i] if form_text::block(&p, &p.objects().get(i)?).is_some() => {
+                let (n, count) = image_move::draw_index(&p, i);
+                Some(form_text::resource_name(&image_move::PageDraw::locate(
+                    &pdf, id, n, count,
+                )?)?)
+            }
+            _ => None,
+        };
         graphics::edit_streams(&mut pdf, id, |data| {
             graphic_stream::patch(data, &kinds, &sel.indices, None, &[])
         })?;
+        if let Some(name) = removed_form {
+            form_text::drop_unused(&mut pdf, id, &name)?;
+        }
         let saved = self.write_structured(pdf, d.pages().len())?;
         self.verify_selection_backdrop(&mut p, &saved, sel, true)?;
         let next = lines.removed(self, saved, sel.page)?;
@@ -476,7 +496,7 @@ impl Engine {
 
     // Confronta il rendering effettivamente serializzato prima di aggiornare
     // le annotazioni di testo. Nessun rettangolo è escluso dal confronto.
-    fn verify_selection_backdrop(
+    pub(super) fn verify_selection_backdrop(
         &self,
         before: &mut PdfPage<'_>,
         saved: &[u8],
@@ -729,6 +749,9 @@ impl Engine {
         let doc = self.open(bytes)?;
         let p = doc.pages().get(page)?;
         let o = p.objects().get(index)?;
+        if let Some(b) = form_text::block(&p, &o) {
+            return Ok(b.style);
+        }
         let t = o.as_text_object().ok_or("Seleziona un testo.")?;
         let color = o.fill_color()?;
         let face = Typeface::from_name(&t.font().name());
@@ -748,6 +771,18 @@ impl Engine {
         text: &str,
         style: Style,
     ) -> Result<Snapshot> {
+        if page >= 0
+            && self
+                .open(bytes)?
+                .pages()
+                .get(page)?
+                .objects()
+                .get(index)?
+                .as_x_object_form_object()
+                .is_some()
+        {
+            return self.edit_text_form(bytes, page, index, text, style);
+        }
         if page < 0
             || !(4.0..=180.).contains(&style.size)
             || text.is_empty()
@@ -913,6 +948,11 @@ impl Engine {
         let doc = self.open(bytes)?;
         let p = doc.pages().get(page)?;
         let object = p.objects().get(index)?;
+        if let Some(b) = form_text::block(&p, &object) {
+            let mut l = b.layout();
+            (l.marks, l.highlight_rgb) = self.line_marks(bytes, page, &p, index)?;
+            return Ok(l);
+        }
         let row = object.as_text_object().ok_or("Seleziona un testo.")?;
         let matrix = row.matrix()?;
         let r = object.bounds()?.to_rect();

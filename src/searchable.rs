@@ -157,13 +157,7 @@ impl Engine {
         if !doc.permissions().can_extract_text_and_graphics()? {
             return Err("Il documento non consente l’estrazione del testo.".into());
         }
-        if pdf
-            && (!doc.signatures().is_empty()
-                || doc
-                    .permissions()
-                    .security_handler_revision()
-                    .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected))
-        {
+        if pdf && !Self::unprotected(&doc, bytes) {
             return Err(
                 "Il PDF è firmato o protetto. Puoi esportare il testo o le tabelle se consentito."
                     .into(),

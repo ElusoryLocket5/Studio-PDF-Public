@@ -304,7 +304,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "sigfield",
-        "Inserisci un campo firma vuoto. La firma va apposta in un lettore compatibile.",
+        "Inserisci un campo firma vuoto. Trascina il riquadro per spostarlo o fai doppio clic per rinominarlo.",
     ),
     (
         "radio",

@@ -262,7 +262,7 @@ impl Engine {
         if !doc.permissions().can_extract_text_and_graphics()? {
             return Err("Il documento non consente la copia.".into());
         }
-        let preview = Self::preview_page(&doc, page)?;
+        let preview = Self::preview_page(&doc, bytes, page)?;
         if preview.read_only {
             return Err("Questa pagina non consente modifiche.".into());
         }
@@ -359,7 +359,8 @@ impl Engine {
             let selectable = matches!(
                 object.object_type(),
                 PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
-            ) || photo_form(&object);
+            ) || photo_form(&object)
+                || form_text::block(&page, &object).is_some();
             if !selectable
                 || !object.is_active()?
                 || object.as_text_object().is_some_and(|t| !t.is_visible())

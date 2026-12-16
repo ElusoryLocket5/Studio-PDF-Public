@@ -2103,14 +2103,17 @@ impl Studio {
                     }
                 });
             let mixed = !self.ui.mix.is_empty();
+            let signature = self.ui.signature_widget.is_some();
             let prepare_text = !mixed
+                && !signature
                 && self.ui.graphic.is_none()
                 && self.ui.tab == 3
                 && self.modify
                 && self.selected.is_none()
                 && matches!(self.ui.draw, "" | "text")
                 && self.view.as_ref().is_some_and(|v| !v.read_only);
-            if mixed || self.selected.is_some() || self.edit.is_some() || prepare_text {
+            if signature || mixed || self.selected.is_some() || self.edit.is_some() || prepare_text
+            {
                 let text_selected = self.selected.as_ref().is_some_and(|selection| {
                     selection.count() == 1
                         && self.view.as_ref().is_some_and(|v| {
@@ -2176,6 +2179,15 @@ impl Studio {
                                 ui.horizontal(|ui| {
                                     if formatting {
                                         self.formatting_bar(ui, act);
+                                    } else if signature {
+                                        ui.label("Campo firma vuoto");
+                                        ui.separator();
+                                        if ui.button("Rinomina…").clicked() {
+                                            *act = Some(Action::Cmd("rename-sigfield"));
+                                        }
+                                        if ui.button("Elimina").clicked() {
+                                            *act = Some(Action::Cmd("delete"));
+                                        }
                                     } else if mixed {
                                         ui.label(format!("{} elementi", self.ui.mix.len()));
                                         ui.separator();
@@ -2284,7 +2296,10 @@ impl Studio {
                                             *act = Some(Action::Paste);
                                         }
                                     }
-                                    if (mixed || self.selected.is_some() || self.edit.is_some())
+                                    if (signature
+                                        || mixed
+                                        || self.selected.is_some()
+                                        || self.edit.is_some())
                                         && ui.button("×").on_hover_text("Annulla (Esc)").clicked()
                                     {
                                         *act = Some(Action::Clear);
@@ -2479,6 +2494,11 @@ impl Studio {
                             }
                         }
                         "split" => workflows::split_dialog(ui,d,self.view.as_ref().map_or(0,|v| v.pages)),
+                        "sigfield" | "rename-sigfield" => {
+                            workflows::section_title(ui,"Campo firma vuoto");
+                            workflows::focused_field(ui,"Etichetta visibile",&mut d.text,&mut d.focus);
+                            ui.small("L’etichetta identifica il riquadro sul PDF. Il campo resta vuoto finché non viene firmato con uno strumento compatibile.");
+                        }
                         "deletepage" => { ui.label("Potrai annullare la modifica prima del salvataggio."); }
                         "background" => {
                             workflows::section_title(ui, "Colore della pagina");

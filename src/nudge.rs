@@ -16,7 +16,10 @@ impl Studio {
             return None;
         }
         if !self.modify
-            || (self.selected.is_none() && self.ui.graphic.is_none() && self.ui.mix.is_empty())
+            || (self.selected.is_none()
+                && self.ui.graphic.is_none()
+                && self.ui.mix.is_empty()
+                && self.ui.signature_widget.is_none())
         {
             return if input.key_pressed(Key::ArrowRight) {
                 Some(Action::Page(self.current().page + 1))
@@ -61,6 +64,19 @@ impl Studio {
     }
 
     pub(super) fn nudge(&mut self, ctx: &Context, delta: [f32; 2]) -> Result<()> {
+        if let Some(i) = self.ui.signature_widget {
+            let field = self
+                .view
+                .as_ref()
+                .and_then(|v| v.fields.get(i))
+                .ok_or("Campo firma assente.")?;
+            let [l, b, r, t] = field.rect;
+            let [dx, dy] = delta;
+            return self.action(
+                ctx,
+                Action::SignaturePlace(i, [l + dx, b + dy, r + dx, t + dy]),
+            );
+        }
         let elements = self.elements();
         let [element] = elements.as_slice() else {
             // Come per il trascinamento, non spostare oggetti sfiorati da

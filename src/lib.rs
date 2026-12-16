@@ -5,6 +5,7 @@ mod layers;
 pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 pub mod fonts;
+mod form_text;
 mod graphic_detect;
 mod graphic_render;
 mod graphic_stream;
@@ -305,14 +306,28 @@ impl Engine {
         self.1.borrow_mut().remove(&key);
     }
 
+    fn unprotected(doc: &PdfDocument<'_>, bytes: &[u8]) -> bool {
+        if !doc
+            .permissions()
+            .security_handler_revision()
+            .is_ok_and(|r| r == PdfSecurityHandlerRevision::Unprotected)
+        {
+            return false;
+        }
+        // PDFium conta anche i campi firma ancora vuoti. Per distinguerli
+        // controlliamo l’albero originale, senza fidarci del solo aspetto.
+        let signatures = doc.signatures();
+        signatures.is_empty()
+            || (structure::only_blank_signatures(bytes, usize::from(signatures.len()))
+                .unwrap_or(false)
+                && signatures
+                    .as_range()
+                    .all(|i| signatures.get(i).is_ok_and(|s| s.bytes().is_empty())))
+    }
+
     fn editable<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         let doc = self.open(bytes)?;
-        if !doc.signatures().is_empty()
-            || doc
-                .permissions()
-                .security_handler_revision()
-                .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected)
-        {
+        if !Self::unprotected(&doc, bytes) {
             return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
         }
         if let Some(prepared) = font_resources::prepare(bytes)? {
@@ -325,16 +340,12 @@ impl Engine {
 
     pub fn allows_replacement(&self, bytes: &[u8]) -> Result<bool> {
         let doc = self.open(bytes)?;
-        Ok(doc.signatures().is_empty()
-            && doc
-                .permissions()
-                .security_handler_revision()
-                .is_ok_and(|r| r == PdfSecurityHandlerRevision::Unprotected))
+        Ok(Self::unprotected(&doc, bytes))
     }
 
     pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
         let doc = self.open(bytes)?;
-        Self::preview_page(&doc, page)
+        Self::preview_page(&doc, bytes, page)
     }
 
     /// Navigation can cross the end after a page deletion or Undo. Resolve
@@ -342,10 +353,10 @@ impl Engine {
     pub fn navigation_preview(&self, bytes: &[u8], requested: i32) -> Result<(Preview, i32)> {
         let doc = self.open(bytes)?;
         let page = requested.min(doc.pages().len() - 1).max(0);
-        Ok((Self::preview_page(&doc, page)?, page))
+        Ok((Self::preview_page(&doc, bytes, page)?, page))
     }
 
-    fn preview_page(doc: &PdfDocument<'_>, page: i32) -> Result<Preview> {
+    fn preview_page(doc: &PdfDocument<'_>, bytes: &[u8], page: i32) -> Result<Preview> {
         let pages = doc.pages().len();
         if !(0..pages).contains(&page) {
             return Err("Pagina assente.".into());
@@ -362,11 +373,7 @@ impl Engine {
                 && b.bounds.right().value == points[0]
                 && b.bounds.top().value == points[1]
         };
-        let protected = !doc.signatures().is_empty()
-            || doc
-                .permissions()
-                .security_handler_revision()
-                .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected);
+        let protected = !Self::unprotected(doc, bytes);
         // Structural page operations do not use pointer coordinates.
         let read_only = protected
             || p.rotation()? != PdfPageRenderRotation::None
@@ -387,6 +394,9 @@ impl Engine {
                     r.right().value,
                     r.top().value,
                 ];
+                let mut font = o
+                    .as_text_object()
+                    .map(|t| (t.font().name(), operations::effective_font_size(t)));
                 let kind = match o.object_type() {
                     ty if ty == PdfPageObjectType::Image || form => match photo_bounds(&o) {
                         Ok(visible) => {
@@ -411,6 +421,18 @@ impl Engine {
                             Kind::Other
                         }
                     }
+                    PdfPageObjectType::XObjectForm => {
+                        if let Some(b) = page_text
+                            .get_or_init(|| p.text().ok())
+                            .as_ref()
+                            .and_then(|t| form_text::read(&o, t))
+                        {
+                            font = Some((b.name, b.style.size));
+                            Kind::Text(b.text)
+                        } else {
+                            Kind::Other
+                        }
+                    }
                     PdfPageObjectType::Path => Kind::Path,
                     _ => Kind::Other,
                 };
@@ -419,9 +441,7 @@ impl Engine {
                     photo_form: form,
                     photo_clipped: o.as_image_object().is_some()
                         && o.get_clip_path().is_some_and(|p| !p.is_empty()),
-                    font: o
-                        .as_text_object()
-                        .map(|t| (t.font().name(), operations::effective_font_size(t))),
+                    font,
                     bounds,
                 });
             }
@@ -496,6 +516,7 @@ impl Engine {
             object.object_type(),
             PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
         ) && !photo_form(&object)
+            && form_text::block(&source, &object).is_none()
         {
             return Err("Tipo di oggetto non supportato.".into());
         }
@@ -513,16 +534,18 @@ impl Engine {
         }
         let doc = self.editable(bytes)?;
         let target = doc.pages().get(page)?;
-        let mut matches = target
-            .objects()
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.as_text_object().is_some_and(|text| text.text() == from));
+        let mut matches = target.objects().iter().enumerate().filter(|(_, o)| {
+            o.as_text_object().is_some_and(|text| text.text() == from)
+                || form_text::block(&target, o).is_some_and(|b| b.text == from)
+        });
         let (index, object) = matches
             .next()
             .ok_or("Testo non trovato come singolo oggetto.")?;
         if matches.next().is_some() {
             return Err("Esistono più oggetti con lo stesso testo.".into());
+        }
+        if let Some(b) = form_text::block(&target, &object) {
+            return self.edit_text_form(bytes, page, index, to, b.style);
         }
         let text = object.as_text_object().ok_or("Oggetto non testuale.")?;
         if text.font().is_embedded()? && to.chars().any(|c| !c.is_ascii() || !from.contains(c)) {
@@ -553,6 +576,11 @@ impl Engine {
                     PdfPageObjectType::Image
                     | PdfPageObjectType::Text
                     | PdfPageObjectType::Path => indices.push(index),
+                    PdfPageObjectType::XObjectForm
+                        if form_text::block(&source, &object).is_some() =>
+                    {
+                        indices.push(index)
+                    }
                     _ => {
                         return Err("La selezione include un tipo di oggetto non supportato.".into())
                     }
