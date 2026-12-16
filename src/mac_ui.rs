@@ -229,6 +229,14 @@ impl Studio {
         }
         let selected = self.selected.is_some();
         let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
+        if self.ui.graphic.is_some() {
+            native_menu::popup_at_cursor(&[
+                MenuEntry::item("Apri editor foto…", "editgraphic", editable),
+                MenuEntry::Separator,
+                MenuEntry::item("Elimina", "delete", editable),
+            ]);
+            return;
+        }
         let multi = self.selected.as_ref().is_some_and(|s| s.count() > 1) && editable;
         let text = editable
             && self.selected.as_ref().is_some_and(|selection| {

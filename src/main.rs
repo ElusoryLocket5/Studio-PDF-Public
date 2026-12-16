@@ -9,8 +9,8 @@ use std::{
     sync::Arc,
 };
 use studio_pdf::{
-    Engine, Field, Found, History, Item, Kind, Mark, Result, Selection, Snapshot,
-    Style as TextStylePdf, Typeface,
+    Engine, Field, Found, Graphic, GraphicEdit, GraphicKind, History, Item, Kind, Mark, Result,
+    Selection, Snapshot, Style as TextStylePdf, Typeface,
 };
 #[cfg(target_os = "macos")]
 mod acquisition;
@@ -27,6 +27,7 @@ mod font_picker;
 mod formatting;
 mod gestures;
 mod glass;
+mod graphic_ui;
 mod icons;
 mod image_edit;
 #[cfg(unix)]
@@ -360,6 +361,7 @@ struct View {
     points: Vec2,
     pages: i32,
     items: Vec<Item>,
+    graphics: Vec<Graphic>,
     read_only: bool,
     pages_editable: bool,
     fields: Vec<Field>,
@@ -395,6 +397,7 @@ impl View {
             points: p.points.into(),
             pages: p.pages,
             items: p.items,
+            graphics: p.graphics,
             read_only: p.read_only,
             pages_editable: p.pages_editable,
         }
@@ -446,6 +449,9 @@ enum Action {
     MovePhoto(Selection, [f32; 4], [f32; 4]),
     ImageResize([f32; 2]),
     PhotoOpen,
+    GraphicPick(usize, bool),
+    GraphicMove(usize, [f32; 4]),
+    GraphicColor([u8; 3], [u8; 3]),
     Zoom(f32),
     Pick(usize, bool),
     #[cfg(target_os = "macos")]
@@ -462,6 +468,7 @@ enum Action {
 
 #[derive(Default)]
 struct UiState {
+    graphic: Option<graphic_ui::GraphicPanel>,
     appearance: appearance::Preferences,
     classic_visuals: Option<Visuals>,
     settings_open: bool,
@@ -864,6 +871,12 @@ impl Studio {
         }
         let writable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
         self.error = false;
+        if matches!(
+            &action,
+            Clear | Home | Pick(..) | Box(_) | MovePhoto(..) | AddText(_) | Form(_)
+        ) {
+            self.ui.graphic = None;
+        }
         match action {
             Clear => {
                 #[cfg(target_os = "macos")]
@@ -1052,6 +1065,15 @@ impl Studio {
                 let edit = self.edit.as_mut().ok_or("Testo non modificabile.")?;
                 edit.new = replacement;
                 self.status = "Controlla la correzione e premi Invio. Esc la scarta.".into();
+            }
+            GraphicPick(i, double) if writable => self.pick_graphic(ctx, i, double)?,
+            GraphicMove(i, to) if writable => {
+                self.update_graphic(ctx, i, GraphicEdit::Transform(to))?
+            }
+            GraphicColor(original, new) if writable => {
+                if let Some(panel) = &self.ui.graphic {
+                    self.update_graphic(ctx, panel.index, GraphicEdit::Color { original, new })?;
+                }
             }
             Pick(index, double) if writable => {
                 let sel = self.engine.select_item(&data, page, index)?;
@@ -1979,6 +2001,9 @@ impl Studio {
             }
         }
         if !self.ui.home && !self.ui.empty {
+            if self.selected.is_some() || self.edit.is_some() || !self.modify {
+                self.ui.graphic = None;
+            }
             if let Err(e) = self.prepare_image_editor() {
                 self.status = e.to_string();
             }

@@ -151,6 +151,10 @@ fn dimension_field(ui: &mut Ui, label: &str, value: &mut String) -> Response {
 
 impl Studio {
     pub(super) fn image_panel(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        if self.ui.graphic.is_some() {
+            self.graphic_panel(ctx, act);
+            return;
+        }
         // Keep the hidden state in sync so reopening the same photo also fades in.
         let key = self
             .ui
@@ -180,6 +184,7 @@ impl Studio {
             return;
         }
         let page = self.view.as_ref().unwrap().points;
+        let background = self.view.as_ref().and_then(|v| v.background_for(object));
         let Some(state) = self
             .ui
             .image_edit
@@ -229,6 +234,11 @@ impl Studio {
                     let photo = ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|view| view.read_only), Button::new("Apri editor foto…"));
                     #[cfg(test)] interaction::record(ui, "Apri editor foto", photo.rect);
                     if photo.clicked() { *act = Some(Action::PhotoOpen); }
+                    if let Some(command)=background {
+                        let bg=ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|v|v.read_only),Button::new("Modifica sfondo"));
+                        #[cfg(test)] interaction::record(ui,"Modifica sfondo",bg.rect);
+                        if bg.clicked(){ *act=Some(command); }
+                    }
                     ui.add_space(8.);
                     ui.label(RichText::new("Dimensioni nel documento").strong());
                     let locked = ui.checkbox(&mut state.locked, "Blocca dimensioni");

@@ -14,16 +14,25 @@ struct Target {
     revision: u64,
     page: i32,
     object: usize,
+    graphic: bool,
 }
 impl Target {
     fn matches(self, studio: &Studio) -> bool {
         studio.current().id == self.document
             && studio.current().revision == self.revision
             && studio.current().page == self.page
-            && studio
-                .selected
-                .as_ref()
-                .is_some_and(|s| s.count() == 1 && s.indices()[0] == self.object)
+            && if self.graphic {
+                studio
+                    .ui
+                    .graphic
+                    .as_ref()
+                    .is_some_and(|s| s.index == self.object)
+            } else {
+                studio
+                    .selected
+                    .as_ref()
+                    .is_some_and(|s| s.count() == 1 && s.indices()[0] == self.object)
+            }
     }
 }
 
@@ -201,7 +210,7 @@ impl Preview {
 }
 pub(super) struct PhotoEditor {
     target: Target,
-    selection: Selection,
+    selection: Option<Selection>,
     locked: bool,
     working: Option<Editor>,
     receiver: Option<mpsc::Receiver<Completion>>,
@@ -317,7 +326,7 @@ impl PhotoEditor {
     fn open(
         ctx: &Context,
         target: Target,
-        selection: Selection,
+        selection: Option<Selection>,
         locked: bool,
         image: ::image::RgbaImage,
     ) -> Self {
@@ -1379,6 +1388,23 @@ impl Studio {
         if self.edit.is_some() || self.ui.dialog.is_some() || self.ui.settings_open {
             return Err("Completa la modifica aperta prima di aprire l’editor foto.".into());
         }
+        if let Some(panel) = &self.ui.graphic {
+            let g = self.graphic(panel.index)?;
+            let target = Target {
+                document: self.current().id,
+                revision: self.current().revision,
+                page: self.current().page,
+                object: panel.index,
+                graphic: true,
+            };
+            let image =
+                self.engine
+                    .graphic_image(self.current().history.current(), target.page, g)?;
+            self.pause_update_installation();
+            self.ui.photo_editor = Some(PhotoEditor::open(ctx, target, None, false, image));
+            self.status = "Il ritocco riguarda solo l’elemento selezionato.".into();
+            return Ok(());
+        }
         self.prepare_image_editor()?;
         if let Some(panel) = &self.ui.image_edit {
             let bounds = self
@@ -1411,6 +1437,7 @@ impl Studio {
             revision: self.current().revision,
             page: self.current().page,
             object,
+            graphic: false,
         };
         let locked = self
             .ui
@@ -1418,7 +1445,13 @@ impl Studio {
             .as_ref()
             .is_some_and(|state| state.object == object && state.locked);
         self.pause_update_installation();
-        self.ui.photo_editor = Some(PhotoEditor::open(ctx, target, selection, locked, image));
+        self.ui.photo_editor = Some(PhotoEditor::open(
+            ctx,
+            target,
+            Some(selection),
+            locked,
+            image,
+        ));
         self.status =
             "Editor foto aperto: Applica conferma la copia, Annulla conserva il PDF.".into();
         Ok(())
@@ -1437,6 +1470,9 @@ impl Studio {
         if !editor.changed() {
             return Ok(());
         }
+        if state.target.graphic {
+            return self.update_graphic(ctx, state.target.object, GraphicEdit::Photo(editor));
+        }
         let locked = self
             .ui
             .image_edit
@@ -1446,7 +1482,14 @@ impl Studio {
             return Err("Dimensioni bloccate: annulla l’editor e sblocca il pannello per ritagliare o ruotare.".into());
         }
         let data = self.current().history.current().clone();
-        let next = self.engine.replace_photo(&data, &state.selection, editor)?;
+        let next = self.engine.replace_photo(
+            &data,
+            state
+                .selection
+                .as_ref()
+                .ok_or("Immagine non selezionata.")?,
+            editor,
+        )?;
         if next.as_ref() == data.as_ref() {
             return Ok(());
         }

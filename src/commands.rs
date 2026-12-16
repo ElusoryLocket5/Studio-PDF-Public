@@ -46,6 +46,7 @@ fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::Imag
 }
 impl Studio {
     pub(super) fn reset_page(&mut self) {
+        self.ui.graphic = None;
         self.ui.zoom_anchor = None;
         self.ui.image_edit = None;
         self.ui.img_info = None;
@@ -179,6 +180,13 @@ impl Studio {
         self.status = catalog::help(cmd).into();
     }
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
+        if let Some(panel) = &self.ui.graphic {
+            match c {
+                "delete" => return self.update_graphic(ctx, panel.index, GraphicEdit::Remove),
+                "editgraphic" | "imageproperties" => return self.open_photo_editor(ctx),
+                _ => {}
+            }
+        }
         if c == "batch" {
             self.ask("batch", "In lotto", "");
             return Ok(());

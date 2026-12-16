@@ -5,10 +5,16 @@ mod layers;
 pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 pub mod fonts;
+mod graphic_detect;
+mod graphic_render;
+mod graphic_stream;
+mod graphics;
 pub mod image_layout;
 mod image_move;
 mod office;
 mod photo_object;
+pub use graphics::GraphicEdit;
+
 mod searchable;
 pub use searchable::OcrLine;
 mod operations;
@@ -200,7 +206,23 @@ pub(crate) fn photo_bounds(obj: &PdfPageObject<'_>) -> Result<[f32; 4]> {
     Ok(rect)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphicKind {
+    Logo,
+    Badge,
+    Background,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Graphic {
+    pub kind: GraphicKind,
+    pub bounds: [f32; 4],
+    pub indices: Vec<usize>,
+    pub children: Vec<usize>,
+}
+
 pub struct Preview {
+    pub graphics: Vec<Graphic>,
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
     pub points: [f32; 2],
@@ -398,7 +420,13 @@ impl Engine {
                     })
                 }));
         let (size, rgba) = Self::display_bitmap(&p)?;
+        let graphics = if read_only {
+            Vec::new()
+        } else {
+            graphic_detect::detect(&p, &items).unwrap_or_default()
+        };
         Ok(Preview {
+            graphics,
             may_have_fields,
             size,
             rgba,

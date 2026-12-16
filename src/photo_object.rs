@@ -25,7 +25,11 @@ struct Target {
     raster: ObjectId,
 }
 
-fn xobject(pdf: &Document, resources: &Dictionary, call: &[u8]) -> Result<(Vec<u8>, ObjectId)> {
+pub(super) fn xobject(
+    pdf: &Document,
+    resources: &Dictionary,
+    call: &[u8],
+) -> Result<(Vec<u8>, ObjectId)> {
     let c = lopdf::content::Content::decode(call)?;
     let [op] = c.operations.as_slice() else {
         return Err(UNSAFE.into());
@@ -175,7 +179,7 @@ impl Target {
     }
 }
 
-fn pixels(image: &RgbaImage, alpha: bool) -> Stream {
+pub(super) fn pixels(image: &RgbaImage, alpha: bool) -> Stream {
     let (w, h) = image.dimensions();
     let mut bytes = Vec::with_capacity(image.as_raw().len() / 4 * if alpha { 1 } else { 3 });
     for p in image.pixels() {

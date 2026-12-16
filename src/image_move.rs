@@ -205,23 +205,32 @@ impl PageDraw {
     }
 
     pub fn commit(self, pdf: &mut Document, page: ObjectId) -> Result<()> {
-        let mut ids = self.ids;
-        let old_id = ids[self.slot];
-        let mut updated = pdf.get_object(old_id)?.as_stream()?.clone();
-        updated.set_plain_content(self.data);
-        updated.compress()?;
-        ids[self.slot] = pdf.add_object(updated);
-        let contents = if ids.len() == 1 {
-            Object::Reference(ids[0])
-        } else {
-            Object::Array(ids.into_iter().map(Object::Reference).collect())
-        };
-        pdf.get_dictionary_mut(page)?.set("Contents", contents);
-        if !pdf.traverse_objects(|_| {}).contains(&old_id) {
-            pdf.objects.remove(&old_id);
-        }
-        Ok(())
+        commit_stream(pdf, page, self.ids, self.slot, self.data)
     }
+}
+
+pub(super) fn commit_stream(
+    pdf: &mut Document,
+    page: ObjectId,
+    mut ids: Vec<ObjectId>,
+    slot: usize,
+    data: Vec<u8>,
+) -> Result<()> {
+    let old_id = ids[slot];
+    let mut updated = pdf.get_object(old_id)?.as_stream()?.clone();
+    updated.set_plain_content(data);
+    updated.compress()?;
+    ids[slot] = pdf.add_object(updated);
+    let contents = if ids.len() == 1 {
+        Object::Reference(ids[0])
+    } else {
+        Object::Array(ids.into_iter().map(Object::Reference).collect())
+    };
+    pdf.get_dictionary_mut(page)?.set("Contents", contents);
+    if !pdf.traverse_objects(|_| {}).contains(&old_id) {
+        pdf.objects.remove(&old_id);
+    }
+    Ok(())
 }
 
 // M maps the image's unit square into the page. Insert L at the call site,

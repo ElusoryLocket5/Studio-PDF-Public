@@ -113,6 +113,7 @@ enum DragTarget {
     Area,
     Selected,
     Photo(usize),
+    Graphic(usize),
     Moving(Selection, Rect),
 }
 
@@ -403,15 +404,23 @@ impl Studio {
                 p.rect_stroke(rr, 1, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
             }
         }
+        let graphic_index = self
+            .ui
+            .graphic
+            .as_ref()
+            .map(|g| g.index)
+            .filter(|&i| i < view.graphics.len());
         let sel = self
             .selected
             .as_ref()
-            .map(|sel| object_bounds(sel, view, &canvas));
-        let image_selection = self.selected.as_ref().is_some_and(|s| {
-            s.indices()
-                .iter()
-                .any(|&i| matches!(view.items[i].kind, Kind::Image))
-        });
+            .map(|sel| object_bounds(sel, view, &canvas))
+            .or_else(|| graphic_index.map(|i| canvas.screen(view.graphics[i].bounds)));
+        let image_selection = graphic_index.is_some()
+            || self.selected.as_ref().is_some_and(|s| {
+                s.indices()
+                    .iter()
+                    .any(|&i| matches!(view.items[i].kind, Kind::Image))
+            });
         let size_locked = self.selected.as_ref().is_some_and(|s| {
             s.indices().iter().any(|&i| {
                 matches!(view.items[i].kind, Kind::Image)
@@ -516,6 +525,19 @@ impl Studio {
                     && canvas.screen(item.bounds).expand(3.).contains(pos)
             })
         };
+        // Una didascalia inclusa nell’icona è parte dell’icona. Una foto
+        // sopra il fondino conserva la priorità, salvo selezione esplicita.
+        let graphic_at = |pos: Pos2| {
+            let foreground = hit(pos);
+            view.graphics
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| {
+                    canvas.screen(g.bounds).contains(pos) && g.indices.last().copied() >= foreground
+                })
+                .max_by_key(|(_, g)| g.indices.last().copied())
+                .map(|(i, _)| i)
+        };
         let under = |pos: Pos2| {
             view.fields
                 .iter()
@@ -545,7 +567,7 @@ impl Studio {
                         _ => CursorIcon::ResizeNeSw,
                     }
                 });
-            } else if self.modify && hit(pos).is_some() {
+            } else if self.modify && (hit(pos).is_some() || graphic_at(pos).is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         }
@@ -554,46 +576,49 @@ impl Studio {
                 let [x, y] = canvas.point(pos);
                 let default_rect =
                     |w: f32, h: f32| [x, (y - h).max(0.), (x + w).min(view.points.x), y];
-                *action =
-                    match tool {
-                        "text" => Some(Action::AddText([x, y])),
-                        "note" | "check" => Some(Action::Paint(tool, default_rect(20., 20.))),
-                        "esignplace" | "quick-place" => {
-                            Some(Action::Paint(tool, default_rect(180., 50.)))
-                        }
-                        "quick-text-place" => Some(Action::Paint(tool, default_rect(180., 22.))),
-                        "quick-symbol" => Some(Action::Paint(tool, default_rect(16., 16.))),
-                        "radio" => Some(Action::Paint(tool, default_rect(190., 66.))),
-                        "field" | "stamp" | "free" | "sigfield" | "button" | "list" | "combo" => {
-                            Some(Action::Paint(tool, default_rect(155., 25.)))
-                        }
-                        "image" => self.ui.img.as_ref().map(|img| {
-                            let info = self.ui.img_info.unwrap_or_else(|| {
-                                studio_pdf::image_layout::ImageInfo::from_image(img)
-                            });
-                            Action::Paint(
-                                tool,
-                                studio_pdf::image_layout::placement_at(
-                                    info,
-                                    view.points.into(),
-                                    [x, y],
-                                )
-                                .unwrap_or([0.; 4]),
+                *action = match tool {
+                    "text" => Some(Action::AddText([x, y])),
+                    "note" | "check" => Some(Action::Paint(tool, default_rect(20., 20.))),
+                    "esignplace" | "quick-place" => {
+                        Some(Action::Paint(tool, default_rect(180., 50.)))
+                    }
+                    "quick-text-place" => Some(Action::Paint(tool, default_rect(180., 22.))),
+                    "quick-symbol" => Some(Action::Paint(tool, default_rect(16., 16.))),
+                    "radio" => Some(Action::Paint(tool, default_rect(190., 66.))),
+                    "field" | "stamp" | "free" | "sigfield" | "button" | "list" | "combo" => {
+                        Some(Action::Paint(tool, default_rect(155., 25.)))
+                    }
+                    "image" => self.ui.img.as_ref().map(|img| {
+                        let info = self.ui.img_info.unwrap_or_else(|| {
+                            studio_pdf::image_layout::ImageInfo::from_image(img)
+                        });
+                        Action::Paint(
+                            tool,
+                            studio_pdf::image_layout::placement_at(
+                                info,
+                                view.points.into(),
+                                [x, y],
                             )
-                        }),
-                        "" => {
-                            if let Some(i) = under(pos) {
-                                Some(Action::Form(i))
-                            } else if self.modify && !view.read_only {
+                            .unwrap_or([0.; 4]),
+                        )
+                    }),
+                    "" => {
+                        if let Some(i) = under(pos) {
+                            Some(Action::Form(i))
+                        } else if self.modify && !view.read_only {
+                            if let Some(i) = graphic_at(pos) {
+                                Some(Action::GraphicPick(i, res.double_clicked()))
+                            } else {
                                 Some(hit(pos).map_or(Action::Clear, |i| {
                                     Action::Pick(i, res.double_clicked())
                                 }))
-                            } else {
-                                None
                             }
+                        } else {
+                            None
                         }
-                        _ => None,
-                    };
+                    }
+                    _ => None,
+                };
             }
         }
         if (self.modify && !view.read_only) || matches!(tool, "snapshot" | "select" | "ocrarea") {
@@ -614,6 +639,14 @@ impl Studio {
                     if sel.is_some_and(|r| handles(r.expand(3.)).iter().any(|h| h.distance(a) < 8.))
                     {
                         press.target = DragTarget::Selected;
+                        return press;
+                    }
+                    if graphic_index.is_some() && sel.is_some_and(|r| r.contains(a)) {
+                        press.target = DragTarget::Selected;
+                        return press;
+                    }
+                    if let Some(i) = graphic_at(a) {
+                        press.target = DragTarget::Graphic(i);
                         return press;
                     }
                     let front = view.items.iter().rposition(|item| {
@@ -710,7 +743,14 @@ impl Studio {
                             }
                         }
                     }
-                    if let DragTarget::Moving(target, r) = &press.target {
+                    if let DragTarget::Graphic(i) = press.target {
+                        let r = canvas.screen(view.graphics[i].bounds);
+                        let to = r.translate(end - a);
+                        p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                        if done && to != r && rect.expand(1.).contains_rect(to) {
+                            *action = Some(Action::GraphicMove(i, canvas.pdf(to)));
+                        }
+                    } else if let DragTarget::Moving(target, r) = &press.target {
                         let to = r.translate(end - a);
                         p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
                         if done && to != *r && rect.expand(1.).contains_rect(to) {
@@ -746,7 +786,11 @@ impl Studio {
                         if to.is_positive() {
                             p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
                             if done && to != r && rect.expand(1.).contains_rect(to) {
-                                *action = Some(Action::Transform(canvas.pdf(r), canvas.pdf(to)));
+                                *action = Some(if let Some(i) = graphic_index {
+                                    Action::GraphicMove(i, canvas.pdf(to))
+                                } else {
+                                    Action::Transform(canvas.pdf(r), canvas.pdf(to))
+                                });
                             }
                         }
                     } else {
@@ -779,7 +823,12 @@ impl Studio {
                         if done && area.width() > 1. && area.height() > 1. {
                             let region = canvas.pdf(area);
                             *action = Some(match tool {
-                                "" => Action::Box(region),
+                                "" => graphic_at(area.center())
+                                    .filter(|&i| {
+                                        let bounds = canvas.screen(view.graphics[i].bounds);
+                                        bounds.expand(9.).contains_rect(area)
+                                    })
+                                    .map_or(Action::Box(region), |i| Action::GraphicPick(i, false)),
                                 "text" => Action::AddText([region[0], region[1]]),
                                 _ => Action::Paint(tool, region),
                             });
@@ -801,6 +850,15 @@ impl Studio {
         #[cfg(target_os = "macos")]
         if context_click(&res) && !cfg!(test) {
             if self.edit.is_none() && self.modify && !view.read_only {
+                if let Some(i) = res.interact_pointer_pos().and_then(graphic_at) {
+                    if let Err(e) = self.pick_graphic(ui.ctx(), i, false) {
+                        self.status = e.to_string();
+                        return;
+                    }
+                    self.native_object_menu();
+                    return;
+                }
+                self.ui.graphic = None;
                 if let Some(index) = res.interact_pointer_pos().and_then(hit) {
                     if self
                         .selected
