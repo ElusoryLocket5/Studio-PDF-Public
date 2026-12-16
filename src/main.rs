@@ -1710,6 +1710,7 @@ impl Studio {
             });
         }
         let mut close_for_update = false;
+        let mut close_normally = false;
         if self.ui.capture.is_none()
             && self.ui.photo_editor.is_some()
             && ctx.input(|i| i.viewport().close_requested())
@@ -1740,58 +1741,9 @@ impl Studio {
                 close_for_update = true;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
-                let accepted = match self.allow_close(ctx, true) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.show_startup_error(format!("Chiusura sospesa. {error}"));
-                        false
-                    }
-                };
-                if accepted {
-                    let mut disarmed = true;
-                    if let Some(store) = &mut self.session {
-                        if let Err(error) = store.disarm() {
-                            self.ui.update_error = Some(error.to_string());
-                            disarmed = false;
-                        }
-                    }
-                    if disarmed {
-                        let prepared = (|| -> Result<()> {
-                            #[cfg(unix)]
-                            if let Some(owner) = &self.instance {
-                                owner.mark_closing(false)?;
-                            }
-                            #[cfg(target_os = "macos")]
-                            if !cfg!(test) {
-                                updates::prepare_to_quit()?;
-                            }
-                            Ok(())
-                        })();
-                        match prepared {
-                            Ok(()) => {
-                                if let Err(e) = self.clear_recovery() {
-                                    #[cfg(unix)]
-                                    if let Some(owner) = &self.instance {
-                                        let _ = owner.cancel_closing();
-                                    }
-                                    self.show_startup_error(format!("Chiusura sospesa. {e}"));
-                                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                                }
-                                return;
-                            }
-                            Err(error) => {
-                                #[cfg(unix)]
-                                if let Some(owner) = &self.instance {
-                                    let _ = owner.cancel_closing();
-                                }
-                                self.show_startup_error(format!(
-                                    "Chiusura sospesa; i documenti restano aperti: {error}"
-                                ));
-                            }
-                        }
-                    }
-                }
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                // As with updates, process the last text and canvas input
+                // before asking whether to save. Cancel leaves all tabs intact.
+                close_normally = true;
             }
         }
         if self.current().locked
@@ -1969,6 +1921,20 @@ impl Studio {
         }
         #[cfg(target_os = "macos")]
         sharing::sync(self);
+        if close_normally {
+            match self.finish_normal_close(ctx) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    #[cfg(unix)]
+                    if let Some(owner) = &self.instance {
+                        let _ = owner.cancel_closing();
+                    }
+                    self.show_startup_error(format!("Chiusura sospesa. {error}"));
+                }
+            }
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         if close_for_update {
             let result = self.checkpoint_session(true).and_then(|()| {
                 #[cfg(unix)]

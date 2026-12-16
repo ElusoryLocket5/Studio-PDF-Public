@@ -22,6 +22,29 @@ impl Drop for Temporary {
     }
 }
 
+// Compare the opened object as well as the path. On Unix an editor can
+// atomically replace a file with one of the same size and timestamp.
+fn same_version(before: &fs::Metadata, after: &fs::Metadata) -> Result<()> {
+    if !after.is_file() || before.modified()? != after.modified()? || before.len() != after.len() {
+        return Err("Il file è cambiato durante il salvataggio. Usa Salva con nome.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if after.nlink() != 1
+            || after.ino() != before.ino()
+            || after.dev() != before.dev()
+            || after.ctime() != before.ctime()
+            || after.ctime_nsec() != before.ctime_nsec()
+        {
+            return Err(
+                "Il file è stato sostituito durante il salvataggio. Usa Salva con nome.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 // Read in chunks so a very large external file cannot exhaust memory.
 fn unchanged(path: &Path, baseline: &[u8]) -> Result<fs::Metadata> {
     let conflict =
@@ -38,7 +61,15 @@ fn unchanged(path: &Path, baseline: &[u8]) -> Result<fs::Metadata> {
             return Err("File collegato ad altri percorsi. Usa Salva con nome.".into());
         }
     }
-    let mut input = fs::File::open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x100 | 0x4); // Darwin O_NOFOLLOW | O_NONBLOCK.
+    }
+    let mut input = options.open(path)?;
+    same_version(&meta, &input.metadata()?)?;
     let mut buf = vec![0u8; 65536];
     for chunk in baseline.chunks(buf.len()) {
         let slice = &mut buf[..chunk.len()];
@@ -50,6 +81,7 @@ fn unchanged(path: &Path, baseline: &[u8]) -> Result<fs::Metadata> {
     if input.read(&mut buf[..1])? > 0 {
         return Err(conflict.into());
     }
+    same_version(&meta, &fs::symlink_metadata(path)?)?;
     Ok(meta)
 }
 
@@ -103,21 +135,7 @@ fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
         preserve_metadata(path, &guard.0)?;
         file.set_permissions(metadata.permissions())?;
         file.sync_all()?;
-        let current = fs::symlink_metadata(path)?;
-        if current.modified()? != metadata.modified()? || current.len() != metadata.len() {
-            return Err("Il file è cambiato durante il salvataggio.".into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if current.ino() != metadata.ino()
-                || current.dev() != metadata.dev()
-                || current.ctime() != metadata.ctime()
-                || current.ctime_nsec() != metadata.ctime_nsec()
-            {
-                return Err("Il file è stato sostituito durante il salvataggio.".into());
-            }
-        }
+        same_version(&metadata, &fs::symlink_metadata(path)?)?;
         fs::rename(&guard.0, path)?;
     } else {
         // Publish the completed file without replacing a late-arriving namesake.
@@ -146,7 +164,9 @@ fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
         fs::hard_link(&guard.0, path)?;
     }
     #[cfg(unix)]
-    fs::File::open(parent)?.sync_all()?;
+    fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| {
+        format!("PDF scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}")
+    })?;
     Ok(())
 }
 
@@ -250,15 +270,34 @@ impl Studio {
         Ok(true)
     }
 
+    pub(super) fn finish_normal_close(&mut self, ctx: &Context) -> Result<bool> {
+        if self.ui.photo_editor.is_some() {
+            return Err("Applica o annulla l’editor foto prima di chiudere.".into());
+        }
+        if !self.allow_close(ctx, true)? {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        if let Some(owner) = &self.instance {
+            owner.mark_closing(false)?;
+        }
+        #[cfg(target_os = "macos")]
+        if !cfg!(test) {
+            updates::prepare_to_quit()?;
+        }
+        // Explicit confirmation for *all* documents also covers quitting
+        // immediately after a restart, before the renderer acknowledgement.
+        if let Some(store) = &mut self.session {
+            store.disarm()?;
+            store.consume()?;
+            store.retire()?;
+        }
+        self.clear_recovery()?;
+        Ok(true)
+    }
+
     pub(super) fn allow_close(&mut self, ctx: &Context, all: bool) -> Result<bool> {
-        for index in std::iter::once(self.active).chain((0..self.docs.len()).filter({
-            let active = self.active;
-            move |i| all && *i != active
-        })) {
-            if !self.docs[index].dirty() && !(index == self.active && self.edit.is_some()) {
-                continue;
-            }
-            let name = &self.docs[index].name;
+        self.confirm_documents(ctx, all, |name| {
             #[cfg(target_os = "macos")]
             let decision = native_menu::confirm_close(name)?;
             #[cfg(not(target_os = "macos"))]
@@ -272,7 +311,25 @@ impl Studio {
                 rfd::MessageDialogResult::No => Decision::Discard,
                 _ => Decision::Cancel,
             };
-            match decision {
+            Ok(decision)
+        })
+    }
+
+    fn confirm_documents(
+        &mut self,
+        ctx: &Context,
+        all: bool,
+        mut choose: impl FnMut(&str) -> Result<Decision>,
+    ) -> Result<bool> {
+        for index in std::iter::once(self.active).chain((0..self.docs.len()).filter({
+            let active = self.active;
+            move |i| all && *i != active
+        })) {
+            if !self.docs[index].dirty() && !(index == self.active && self.edit.is_some()) {
+                continue;
+            }
+            let name = &self.docs[index].name;
+            match choose(name)? {
                 Decision::Cancel => return Ok(false),
                 Decision::Discard => continue,
                 Decision::Save => {
@@ -337,6 +394,68 @@ mod tests {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
+    #[test]
+    fn cancel_after_discard_keeps_every_document_and_the_live_draft() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let blank = studio.engine.blank()?;
+        studio.open_doc(&ctx, "Prima", blank.clone())?;
+        let first = studio.active;
+        studio.docs[first].needs_save = true;
+        studio.open_doc(&ctx, "Seconda", blank.clone())?;
+        let second = studio.active;
+        studio.action(&ctx, Action::AddText([60., 250.]))?;
+        studio.edit.as_mut().unwrap().new = "Ultima parola".into();
+        let mut names = Vec::new();
+        let accepted = studio.confirm_documents(&ctx, true, |name| {
+            names.push(name.to_owned());
+            Ok(if name == "Seconda" {
+                Decision::Discard
+            } else {
+                Decision::Cancel
+            })
+        })?;
+        assert!(!accepted);
+        assert_eq!(names, ["Seconda", "Prima"]);
+        assert_eq!(studio.active, second);
+        assert!(studio.docs[first].dirty());
+        assert!(Arc::ptr_eq(studio.current().history.current(), &blank));
+        assert_eq!(studio.edit.as_ref().unwrap().new, "Ultima parola");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_length_change_replacement_and_hard_link_are_conflicts() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "studio-conflict-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&dir)?;
+        let file = dir.join("Origine.pdf");
+        let replacement = dir.join("Altra.pdf");
+        fs::write(&file, b"primo")?;
+        let before = fs::metadata(&file)?;
+        fs::write(&replacement, b"altro")?;
+        fs::File::options()
+            .write(true)
+            .open(&replacement)?
+            .set_modified(before.modified()?)?;
+        fs::rename(&replacement, &file)?;
+        assert!(same_version(&before, &fs::metadata(&file)?).is_err());
+        assert!(write_pdf(&file, b"nuovo", Some(b"primo")).is_err());
+        assert_eq!(fs::read(&file)?, b"altro");
+        fs::hard_link(&file, &replacement)?;
+        assert!(write_pdf(&file, b"nuovo", Some(b"altro")).is_err());
+        assert_eq!(fs::read(&replacement)?, b"altro");
+        assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_is_not_replaced() -> Result<()> {

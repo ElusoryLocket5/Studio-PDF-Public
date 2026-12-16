@@ -81,6 +81,20 @@ impl Studio {
         self.remember(path);
         Ok(())
     }
+    pub(super) fn open_generated(
+        &mut self,
+        ctx: &Context,
+        name: &str,
+        bytes: Snapshot,
+    ) -> Result<()> {
+        // Derived documents have no file on disk, even when their history
+        // has no edits yet. Include them in save prompts and crash recovery.
+        self.open_doc(ctx, name, bytes)?;
+        self.docs[self.active].needs_save = true;
+        self.recovery_changed();
+        Ok(())
+    }
+
     pub(super) fn open_doc(&mut self, ctx: &Context, name: &str, bytes: Snapshot) -> Result<()> {
         let doc = Document::new(name, bytes);
         let view = View::load(ctx, &self.engine, &doc)?;
@@ -367,7 +381,7 @@ impl Studio {
                             false,
                         )?;
                     }
-                    self.open_doc(ctx, "Unione", data)?;
+                    self.open_generated(ctx, "Unione", data)?;
                 }
             }
             "clipboard" => {
@@ -381,7 +395,7 @@ impl Studio {
                     sel,
                     studio_pdf::Offset { x: 0., y: 0. },
                 )?;
-                self.open_doc(ctx, "Appunti", result)?;
+                self.open_generated(ctx, "Appunti", result)?;
             }
             "search" => {
                 self.ui.focus_search = true;
@@ -848,7 +862,7 @@ impl Studio {
             }
             "extract" => {
                 let part = self.engine.extract_range(&bytes, index(a)?, index(b)?)?;
-                self.open_doc(ctx, "Pagine estratte", part)?;
+                self.open_generated(ctx, "Pagine estratte", part)?;
                 self.ui.dialog = None;
                 return Ok(());
             }
@@ -856,8 +870,8 @@ impl Studio {
                 let cut = index(a)?;
                 let first = self.engine.extract_range(&bytes, 0, cut)?;
                 let second = self.engine.extract_range(&bytes, cut + 1, n - 1)?;
-                self.open_doc(ctx, "Parte 1", first)?;
-                self.open_doc(ctx, "Parte 2", second)?;
+                self.open_generated(ctx, "Parte 1", first)?;
+                self.open_generated(ctx, "Parte 2", second)?;
                 self.ui.dialog = None;
                 return Ok(());
             }

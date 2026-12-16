@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use studio_pdf::fonts;
 
 const MAX_MANIFEST: u64 = 8 * 1024 * 1024;
 const MAX_PDF: u64 = 512 * 1024 * 1024;
@@ -25,12 +26,28 @@ pub(super) struct SavedStyle {
 impl SavedStyle {
     pub(super) fn capture(style: TextStylePdf) -> Self {
         Self {
-            font: style.face.label().into(),
+            font: match style.face {
+                Typeface::System(id) => fonts::installed()
+                    .get(id as usize)
+                    .map(|font| font.postscript.clone())
+                    .unwrap_or_default(),
+                other => other.label().into(),
+            },
             system: matches!(style.face, Typeface::System(_)),
             size: style.size,
             rgb: style.rgb,
         }
     }
+    fn system_face<'a>(
+        &self,
+        mut catalog: impl Iterator<Item = (u32, &'a str, &'a str)> + Clone,
+    ) -> Result<Typeface> {
+        catalog.clone().find(|(_, postscript, _)| *postscript == self.font)
+            .or_else(|| catalog.find(|(_, _, label)| *label == self.font))
+            .map(|(id, _, _)| Typeface::System(id))
+            .ok_or_else(|| "Il carattere della bozza non è disponibile. La sessione conservata non è stata eliminata.".into())
+    }
+
     pub(super) fn restore(&self) -> Result<TextStylePdf> {
         if self.font.is_empty()
             || self.font.len() > 1024
@@ -40,10 +57,16 @@ impl SavedStyle {
         {
             return Err("Carattere della sessione non valido.".into());
         }
-        let face = match Typeface::from_name(&self.font) {
-            Typeface::Document(id) if self.system => Typeface::System(id),
-            face if !self.system => face,
-            _ => return Err("Il carattere della bozza non è disponibile. La sessione conservata non è stata eliminata.".into()),
+        let face = if self.system {
+            // Helvetica and Courier can be both real installed fonts and
+            // built-in PDF aliases. Old schema-1 sessions used the UI label.
+            self.system_face(
+                fonts::installed()
+                    .iter()
+                    .map(|f| (f.id, f.postscript.as_str(), f.label.as_str())),
+            )?
+        } else {
+            Typeface::from_name(&self.font)
         };
         Ok(TextStylePdf {
             face,
@@ -151,7 +174,7 @@ impl Restored {
 // immutable Arcs and serializable data, without passwords, handles or views.
 struct SnapshotJob {
     manifest: Manifest,
-    blobs: Vec<Snapshot>,
+    blobs: Vec<[Snapshot; 2]>,
 }
 impl SnapshotJob {
     fn capture(studio: &Studio) -> Result<Self> {
@@ -188,7 +211,6 @@ impl SnapshotJob {
                     );
                 }
                 let name = format!("document-{index:03}-{suffix}.pdf");
-                blobs.push(bytes.clone());
                 Ok(Blob {
                     name,
                     bytes: bytes.len() as u64,
@@ -197,6 +219,7 @@ impl SnapshotJob {
             };
             let current = blob("current", doc.history.current())?;
             let saved = blob("saved", &doc.saved)?;
+            blobs.push([doc.history.current().clone(), doc.saved.clone()]);
             documents.push(SavedDocument {
                 name: doc.name.clone(),
                 path: doc.path.clone(),
@@ -229,6 +252,7 @@ impl SnapshotJob {
                 .or_else(|| studio.current().pending_edit.clone()),
         };
 
+        manifest.style.restore()?;
         Ok(Self { manifest, blobs })
     }
 }
@@ -322,8 +346,7 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
-    use std::io::Read;
+fn private_reader(path: &Path, maximum: u64) -> Result<(fs::File, usize)> {
     let metadata = private_metadata(path, false)?;
     if metadata.len() > maximum {
         return Err("La sessione conservata supera il limite di sicurezza.".into());
@@ -338,7 +361,7 @@ pub(super) fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
         #[cfg(target_os = "linux")]
         options.custom_flags(0x20000);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -347,14 +370,41 @@ pub(super) fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
             return Err("La sessione è cambiata durante la lettura.".into());
         }
     }
+    Ok((file, usize::try_from(metadata.len())?))
+}
+
+pub(super) fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let (mut file, len) = private_reader(path, maximum)?;
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(maximum + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > maximum || bytes.len() as u64 != metadata.len() {
+    bytes.try_reserve_exact(len)?;
+    bytes.resize(len, 0);
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0])? != 0 {
         return Err("Dimensione della sessione non valida.".into());
     }
     Ok(bytes)
+}
+
+// A clean PDF still has two files in schema 1. Verify the second independently
+// using bounded memory, then share the immutable bytes and their PDFium result.
+fn verify_duplicate(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Read;
+    let (mut file, len) = private_reader(path, data.len() as u64)?;
+    let mut buf = vec![0; 65536];
+    if len == data.len() {
+        for chunk in data.chunks(buf.len()) {
+            let buffer = &mut buf[..chunk.len()];
+            file.read_exact(buffer)?;
+            if buffer != chunk {
+                return Err("La copia originale di recupero è danneggiata.".into());
+            }
+        }
+        if file.read(&mut [0])? == 0 {
+            return Ok(());
+        }
+    }
+    Err("Dimensione della copia di recupero non valida.".into())
 }
 
 pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -433,7 +483,7 @@ impl Store {
         #[cfg(not(unix))]
         return Err("Ripristino aggiornamenti non disponibile su questa piattaforma.".into());
         #[allow(unreachable_code)]
-        Ok(Self {
+        let store = Self {
             directory,
             _lock: lock,
             cached: None,
@@ -441,7 +491,82 @@ impl Store {
             pending_adoption: None,
             armed: None,
             adoption_painted: Arc::new(AtomicBool::new(false)),
-        })
+        };
+        // The lock excludes other writers. An interrupted publish may have left
+        // a private staging directory or an unreferenced completed generation.
+        let _ = store.prune_orphans();
+        Ok(store)
+    }
+
+    fn prune_orphans(&self) -> Result<()> {
+        let resume = self.marker("resume.json")?;
+        let prepared = self.marker("prepared.json")?;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let generation = name.strip_prefix(".pending-").unwrap_or(name);
+            if !valid_generation(generation)
+                || [resume.as_ref(), prepared.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m.generation == generation)
+            {
+                continue;
+            }
+            // Never recurse into an unexpected directory, follow symlinks or
+            // remove unrelated files from a user-configured test directory.
+            let dir = entry.path();
+            if private_metadata(&dir, true).is_err() {
+                continue;
+            }
+            let owned = fs::read_dir(&dir)?.all(|child| {
+                let Ok(child) = child else { return false };
+                let name = child.file_name();
+                let Some(name) = name.to_str() else {
+                    return false;
+                };
+                let recognized = name == "manifest.json"
+                    || name
+                        .strip_prefix("document-")
+                        .and_then(|s| s.split_once('-'))
+                        .is_some_and(|(index, suffix)| {
+                            index.len() == 3
+                                && index.bytes().all(|b| b.is_ascii_digit())
+                                && matches!(suffix, "current.pdf" | "saved.pdf")
+                        });
+                recognized && private_metadata(&child.path(), false).is_ok()
+            });
+            if owned {
+                fs::remove_dir_all(dir)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Only retire data after the handoff is acknowledged or a save/discard
+    // decision has been made. Never remove a different process's resume marker.
+    pub(super) fn retire(&mut self) -> Result<()> {
+        if self.marker("resume.json")?.is_some() {
+            return Err("La sessione di recupero è ancora attiva.".into());
+        }
+        let generation = self.generation.take();
+        self.cached = None;
+        // A malformed or unrelated *prepared* marker cannot trigger a restore.
+        // Leave it for inspection without trapping the user in a quit loop.
+        match self.marker("prepared.json") {
+            Err(_) => return Ok(()),
+            Ok(Some(prepared))
+                if generation
+                    .as_ref()
+                    .is_none_or(|g| *g == prepared.generation) =>
+            {
+                fs::remove_file(self.directory.join("prepared.json"))?;
+                sync_directory(&self.directory)?;
+            }
+            _ => {}
+        }
+        self.prune_orphans()
     }
 
     fn marker(&self, name: &str) -> Result<Option<Marker>> {
@@ -506,6 +631,15 @@ impl Store {
     }
 
     fn fingerprint(studio: &Studio) -> Result<String> {
+        // serde_json::json! would panic on a non-UTF-8 path. Keep the last
+        // valid snapshot and report the unsupported filename instead.
+        if studio
+            .docs
+            .iter()
+            .any(|d| d.path.as_ref().is_some_and(|p| p.to_str().is_none()))
+        {
+            return Err("Percorso non rappresentabile nella sessione. Usa Salva con nome.".into());
+        }
         let docs: Vec<_> = studio.docs.iter().map(|doc| serde_json::json!({
             "id":doc.id,"revision":doc.revision,"name":doc.name,"path":doc.path,
             "page":doc.page,"needs_save":doc.needs_save,"dirty":doc.dirty(),
@@ -563,7 +697,6 @@ impl Store {
                     .into(),
             );
         }
-        SavedStyle::capture(studio.ui.style).restore()?;
         let old_armed = self.marker("resume.json")?.map(|marker| marker.generation);
         let key = Self::fingerprint(studio)?;
         if !arm && self.cached.as_ref() == Some(&key) {
@@ -581,23 +714,43 @@ impl Store {
         old_armed: Option<String>,
     ) -> Result<()> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        // Detect an unusable marker *before* allocating another potentially
+        // large generation on each retry.
+        self.marker("prepared.json")?;
+        self.marker("resume.json")?;
         let generation = format!("checkpoint-{}-{stamp}", std::process::id());
         let staging = self.directory.join(format!(".pending-{generation}"));
         let destination = self.directory.join(&generation);
-        create_private_directory(&staging)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&staging)?;
+        private_metadata(&staging, true)?;
         let result = (|| -> Result<Marker> {
             let SnapshotJob {
                 mut manifest,
                 blobs,
             } = job;
-            for (blob, data) in manifest
-                .documents
-                .iter_mut()
-                .flat_map(|d| [&mut d.current, &mut d.saved])
-                .zip(blobs)
-            {
-                write_private(&staging.join(&blob.name), &data)?;
-                blob.sha256 = digest(&data);
+            for (doc, pair) in manifest.documents.iter_mut().zip(blobs) {
+                let current = staging.join(&doc.current.name);
+                let saved = staging.join(&doc.saved.name);
+                write_private(&current, &pair[0])?;
+                doc.current.sha256 = digest(&pair[0]);
+                if Arc::ptr_eq(&pair[0], &pair[1]) {
+                    // On APFS std::fs::copy can clone the newly created file.
+                    // Never hard-link snapshots: each file must remain private.
+                    if fs::copy(current, &saved)? != doc.saved.bytes {
+                        return Err("Copia incompleta del documento di recupero.".into());
+                    }
+                    open_private(&saved, false)?.sync_all()?;
+                    doc.saved.sha256 = doc.current.sha256.clone();
+                } else {
+                    write_private(&saved, &pair[1])?;
+                    doc.saved.sha256 = digest(&pair[1]);
+                }
             }
             let bytes = serde_json::to_vec(&manifest)?;
             if bytes.len() as u64 > MAX_MANIFEST {
@@ -622,6 +775,7 @@ impl Store {
             Ok(marker) => marker,
             Err(error) => {
                 let _ = fs::remove_dir_all(&staging);
+                let _ = self.prune_orphans();
                 return Err(error);
             }
         };
@@ -677,28 +831,37 @@ impl Store {
             if saved.name.len() > 4096 || saved.page < 0 {
                 return Err("Documento della sessione non valido.".into());
             }
-            let mut load_blob = |blob: &Blob, suffix: &str| -> Result<Snapshot> {
-                if blob.name != format!("document-{index:03}-{suffix}.pdf") || blob.bytes > MAX_PDF
-                {
-                    return Err("Percorso snapshot della sessione non valido.".into());
-                }
-                total = total
-                    .checked_add(blob.bytes)
-                    .ok_or("Sessione troppo grande.")?;
-                if total > MAX_TOTAL {
-                    return Err("Sessione troppo grande.".into());
-                }
-                let raw = read_private(&generation.join(&blob.name), MAX_PDF)?;
-                if raw.len() as u64 != blob.bytes || digest(&raw) != blob.sha256 {
-                    return Err(
+            let mut load_blob =
+                |blob: &Blob, suffix: &str, duplicate: Option<&Snapshot>| -> Result<Snapshot> {
+                    if blob.name != format!("document-{index:03}-{suffix}.pdf")
+                        || blob.bytes > MAX_PDF
+                    {
+                        return Err("Percorso snapshot della sessione non valido.".into());
+                    }
+                    total = total
+                        .checked_add(blob.bytes)
+                        .ok_or("Sessione troppo grande.")?;
+                    if total > MAX_TOTAL {
+                        return Err("Sessione troppo grande.".into());
+                    }
+                    if let Some(data) = duplicate {
+                        verify_duplicate(&generation.join(&blob.name), data)?;
+                        return Ok(data.clone());
+                    }
+                    let raw = read_private(&generation.join(&blob.name), blob.bytes)?;
+                    if raw.len() as u64 != blob.bytes || digest(&raw) != blob.sha256 {
+                        return Err(
                         "Snapshot della sessione danneggiata. Nessun originale è stato modificato."
                             .into(),
                     );
-                }
-                Ok(raw.into())
-            };
-            let current = load_blob(&saved.current, "current")?;
-            let baseline = load_blob(&saved.saved, "saved")?;
+                    }
+                    Ok(raw.into())
+                };
+            let current = load_blob(&saved.current, "current", None)?;
+            let identical = (!saved.dirty || saved.needs_save || saved.pending_edit.is_some())
+                && saved.current.sha256 == saved.saved.sha256
+                && saved.current.bytes == saved.saved.bytes;
+            let baseline = load_blob(&saved.saved, "saved", identical.then_some(&current))?;
             let (pages, locked) = match engine.page_count(&current) {
                 Ok(pages) if pages == saved.pages => (pages, false),
                 Ok(_) => {
@@ -720,16 +883,17 @@ impl Store {
             }
             // The baseline is also checked; password-protected originals remain
             // encrypted and will require authentication again after relaunch.
-            if engine.page_count(&baseline).is_err()
+            if !identical
+                && engine.page_count(&baseline).is_err()
                 && !lopdf::Document::load_mem(&baseline)?.is_encrypted()
             {
                 return Err("Baseline PDF della sessione non valida.".into());
             }
-            if !saved.dirty && (current.as_ref() != baseline.as_ref() || saved.needs_save) {
+            if !saved.dirty && (!identical || saved.needs_save) {
                 return Err("Stato salvato della sessione incoerente.".into());
             }
             let mut doc = Document::new(&saved.name, baseline);
-            if saved.dirty {
+            if saved.dirty && !identical {
                 doc.history.apply(current);
             }
             doc.needs_save = saved.needs_save;
@@ -858,14 +1022,37 @@ impl Studio {
     /// a subsequent normal frame may consume the recovery marker after paint;
     /// startup failures, cancelled paints and the updater close keep it intact.
     pub(super) fn complete_session_restore(&mut self, ctx: &Context) -> Result<()> {
-        let Some(store) = &mut self.session else {
+        let Some(store) = &self.session else {
             return Ok(());
         };
         if store.pending_adoption.is_none() {
             return Ok(());
         }
         if store.adoption_painted.load(Ordering::Acquire) {
-            return store.consume();
+            // The updater deleted the old crash snapshot before restarting.
+            // A renderer acknowledgement alone is not durable. Keep resume.json
+            // armed until the first *new* crash snapshot is actually on disk.
+            let mut recovery = self
+                .recovery
+                .take()
+                .ok_or("Recupero non disponibile. La copia dell’aggiornamento resta conservata.")?;
+            let result = recovery.tick(self, ctx);
+            let protected = (self.ui.empty
+                || (!self.docs.iter().any(Document::dirty) && self.edit.is_none()))
+                && !recovery.dirty
+                || (recovery.store.cached.is_some() && recovery.store.armed.is_some());
+            self.recovery = Some(recovery);
+            if let Err(error) = result {
+                ctx.request_repaint_after(std::time::Duration::from_secs(5));
+                return Err(error);
+            }
+            if !protected {
+                ctx.request_repaint_after(std::time::Duration::from_millis(400));
+                return Ok(());
+            }
+            let store = self.session.as_mut().unwrap();
+            store.consume()?;
+            return store.retire();
         }
         let painted = store.adoption_painted.clone();
         let repaint = ctx.clone();
@@ -905,7 +1092,7 @@ impl Studio {
 // an interrupted background write must leave the preceding snapshot usable.
 type Writer = std::thread::JoinHandle<(Store, std::result::Result<(), String>)>;
 pub(super) struct Recovery {
-    store: Option<Store>,
+    store: Store,
     writer: Option<Writer>,
     due: std::time::Instant,
     interval: u64,
@@ -939,7 +1126,7 @@ impl Recovery {
             dirty = true;
         }
         Ok(Self {
-            store: Some(store),
+            store,
             writer: None,
             due: std::time::Instant::now(),
             interval,
@@ -953,7 +1140,7 @@ impl Recovery {
             let (store, result) = thread
                 .join()
                 .map_err(|_| "Scrittura della copia di recupero interrotta.")?;
-            self.store = Some(store);
+            self.store = store;
             result?;
         }
         Ok(())
@@ -961,17 +1148,9 @@ impl Recovery {
 
     fn clear(&mut self) -> Result<()> {
         self.finish()?;
-        let store = self
-            .store
-            .as_mut()
-            .ok_or("Salvataggio di recupero non disponibile.")?;
-        store.disarm()?;
-        if let Some(generation) = store.generation.take().filter(|g| valid_generation(g)) {
-            let _ = fs::remove_file(store.directory.join("prepared.json"));
-            let _ = fs::remove_dir_all(store.directory.join(generation));
-        }
+        self.store.disarm()?;
+        self.store.retire()?;
         self.dirty = false;
-        store.cached = None;
         Ok(())
     }
 
@@ -999,15 +1178,22 @@ impl Recovery {
         self.due = now + Duration::from_secs(self.interval);
         ctx.request_repaint_after(Duration::from_secs(self.interval));
         let key = Store::fingerprint(studio)?;
-        let state = self
-            .store
-            .as_ref()
-            .ok_or("Recupero automatico non disponibile.")?;
+        let state = &self.store;
         if state.cached.as_ref() == Some(&key) {
             return Ok(());
         }
         let job = SnapshotJob::capture(studio)?;
-        let mut store = self.store.take().unwrap();
+        // A thread creation failure or panic must not drop the only lock or
+        // permanently disable recovery. The UI retains the last valid handle.
+        let mut store = Store {
+            directory: state.directory.clone(),
+            _lock: state._lock.try_clone()?,
+            cached: state.cached.clone(),
+            generation: state.generation.clone(),
+            pending_adoption: None,
+            armed: state.armed.clone(),
+            adoption_painted: state.adoption_painted.clone(),
+        };
         let wake = ctx.clone();
         self.dirty = true;
         self.writer = Some(
@@ -1032,17 +1218,19 @@ impl Recovery {
             return Err("Intervallo di recupero non valido.".into());
         }
         self.finish()?;
-        let store = self
-            .store
-            .as_ref()
-            .ok_or("Cartella di recupero non disponibile.")?;
+        let store = &self.store;
         let tmp = store.directory.join(format!(
             "interval-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        write_private(&tmp, secs.to_string().as_bytes())?;
-        fs::rename(tmp, store.directory.join("interval"))?;
+        let result = write_private(&tmp, secs.to_string().as_bytes())
+            .and_then(|()| Ok(fs::rename(&tmp, store.directory.join("interval"))?))
+            .and_then(|()| sync_directory(&store.directory));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result?;
         self.interval = secs;
         self.due = std::time::Instant::now();
         Ok(())
@@ -1138,7 +1326,7 @@ mod tests {
         r.set_interval(5)?;
         r.tick(&before, &ctx)?;
         r.finish()?;
-        let first = r.store.as_ref().unwrap().marker("resume.json")?.unwrap();
+        let first = r.store.marker("resume.json")?.unwrap();
         r.due = std::time::Instant::now();
         r.tick(&before, &ctx)?;
         assert!(r.writer.is_none());
@@ -1146,10 +1334,7 @@ mod tests {
         r.due = std::time::Instant::now();
         r.tick(&before, &ctx)?;
         r.finish()?;
-        assert_ne!(
-            r.store.as_ref().unwrap().marker("resume.json")?.unwrap(),
-            first
-        );
+        assert_ne!(r.store.marker("resume.json")?.unwrap(), first);
         drop(r);
         for attempt in 0..2 {
             let mut after = app()?;
@@ -1165,6 +1350,277 @@ mod tests {
         }
         assert!(!dir.join("resume.json").exists());
         assert!(!dir.join("prepared.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn system_fonts_restore_by_postscript_and_accept_legacy_labels() -> Result<()> {
+        let installed = fonts::installed();
+        for font in installed {
+            let style = TextStylePdf {
+                face: Typeface::System(font.id),
+                size: 15.5,
+                rgb: [13, 30, 66],
+            };
+            let mut saved = SavedStyle::capture(style);
+            assert_eq!(saved.font, font.postscript);
+            assert!(saved.restore()? == style);
+            saved.font = font.label.clone();
+            let legacy = saved.restore()?;
+            assert!(matches!(legacy.face, Typeface::System(_)));
+        }
+        // Some CoreText catalogues offer only Helvetica Neue and Courier New.
+        // Model the colliding names explicitly, including a label that shadows
+        // another entry's PostScript name.
+        let catalog = [
+            (10, "Other", "Helvetica"),
+            (11, "Helvetica", "Helvetica Regular"),
+            (22, "CourierPS", "Courier"),
+        ];
+        let mut alias = SavedStyle::capture(TextStylePdf::default());
+        alias.system = true;
+        alias.font = "Helvetica".into();
+        assert_eq!(
+            alias.system_face(catalog.into_iter())?,
+            Typeface::System(11)
+        );
+        alias.font = "Courier".into();
+        assert_eq!(
+            alias.system_face(catalog.into_iter())?,
+            Typeface::System(22)
+        );
+        let standard = TextStylePdf::default();
+        assert!(SavedStyle::capture(standard).restore()? == standard);
+        let mut missing = SavedStyle::capture(standard);
+        missing.system = true;
+        missing.font = "StudioTest-Assente-682409".into();
+        assert!(missing.restore().is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn draft_with_distinct_system_font_label_round_trips_through_updater() -> Result<()> {
+        let temp = TestDirectory::new("system-font")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        let font = fonts::installed()
+            .iter()
+            .find(|f| f.postscript != f.label && f.unavailable.is_none())
+            .ok_or("Nessuna faccia installata con etichetta distinta")?;
+        studio.open_doc(&ctx, "In corso", studio.engine.blank()?)?;
+        studio.ui.style.face = Typeface::System(font.id);
+        studio.action(&ctx, Action::AddText([32., 120.]))?;
+        studio.edit.as_mut().unwrap().new = "Bozza con font di sistema".into();
+        let mut store = Store::open(temp.session())?;
+        store.checkpoint(&studio, true)?;
+        let mut after = app()?;
+        store
+            .restore(&ctx, &after.engine)?
+            .unwrap()
+            .apply(&mut after);
+        assert_eq!(after.ui.style.face, Typeface::System(font.id));
+        assert_eq!(after.edit.unwrap().new, "Bozza con font di sistema");
+        Ok(())
+    }
+
+    #[test]
+    fn split_and_extract_are_recoverable_before_first_save() -> Result<()> {
+        let temp = TestDirectory::new("derived")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        let blank = studio.engine.blank()?;
+        let original = studio
+            .engine
+            .page_op(&blank, 0, studio_pdf::PageOp::Blank)?;
+        studio.open_doc(&ctx, "Iniziale", original.clone())?;
+        studio.command(&ctx, "split")?;
+        studio.submit(&ctx)?;
+        studio.command(&ctx, "extract")?;
+        studio.submit(&ctx)?;
+        let mut recovery = Recovery::open(temp.session(), &mut studio, &ctx, false)?;
+        recovery.tick(&studio, &ctx)?;
+        recovery.finish()?;
+        drop(recovery);
+        let mut after = app()?;
+        let mut restored = Recovery::open(temp.session(), &mut after, &ctx, false)?;
+        assert_eq!(after.docs.len(), 4);
+        assert!(!after.docs[0].dirty());
+        assert_eq!(after.docs[0].history.current().as_ref(), original.as_ref());
+        for doc in &after.docs[1..] {
+            assert!(doc.path.is_none() && doc.dirty() && doc.needs_save);
+            assert!(!doc.history.can_undo());
+            assert_eq!(after.engine.page_count(doc.history.current())?, 1);
+        }
+        restored.clear()?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_path_does_not_panic_or_replace_the_last_good_snapshot() -> Result<()> {
+        use std::os::unix::ffi::OsStringExt;
+        let temp = TestDirectory::new("path")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        studio.open_generated(&ctx, "Bozza", studio.engine.blank()?)?;
+        let mut recovery = Recovery::open(temp.session(), &mut studio, &ctx, false)?;
+        recovery.tick(&studio, &ctx)?;
+        recovery.finish()?;
+        let saved = recovery.store.marker("resume.json")?.unwrap();
+        studio.docs[0].path = Some(std::ffi::OsString::from_vec(vec![0xff]).into());
+        recovery.due = std::time::Instant::now();
+        assert!(recovery.tick(&studio, &ctx).is_err());
+        assert_eq!(recovery.store.marker("resume.json")?, Some(saved));
+        recovery.clear()?;
+        Ok(())
+    }
+
+    #[test]
+    fn writer_failure_keeps_previous_snapshot_and_retries_with_the_same_lock() -> Result<()> {
+        let temp = TestDirectory::new("recovery-errors")?;
+        let ctx = Context::default();
+        let dir = temp.session();
+        let mut studio = app()?;
+        studio.open_doc(&ctx, "In corso", studio.engine.blank()?)?;
+        studio.action(&ctx, Action::AddText([40., 100.]))?;
+        studio.edit.as_mut().unwrap().new = "Prima".into();
+        let mut recovery = Recovery::open(dir.clone(), &mut studio, &ctx, false)?;
+        recovery.tick(&studio, &ctx)?;
+        recovery.finish()?;
+        let previous = recovery.store.marker("resume.json")?.unwrap();
+        let prepared = dir.join("prepared.json");
+        fs::remove_file(&prepared)?;
+        create_private_directory(&prepared)?;
+        studio.edit.as_mut().unwrap().new = "Dopo".into();
+        recovery.due = std::time::Instant::now();
+        recovery.tick(&studio, &ctx)?;
+        assert!(recovery.finish().is_err());
+        assert_eq!(
+            recovery.store.marker("resume.json")?,
+            Some(previous.clone())
+        );
+        assert!(dir.join(&previous.generation).exists());
+        fs::remove_dir(prepared)?;
+        recovery.writer = Some(std::thread::spawn(|| panic!("Interruzione simulata")));
+        assert!(recovery.finish().is_err());
+        assert!(Store::open(dir.clone()).is_err());
+        recovery.due = std::time::Instant::now();
+        recovery.tick(&studio, &ctx)?;
+        assert!(Store::open(dir.clone()).is_err());
+        recovery.finish()?;
+        drop(recovery);
+        let mut after = app()?;
+        let mut restored = Recovery::open(dir.clone(), &mut after, &ctx, false)?;
+        assert_eq!(after.edit.unwrap().new, "Dopo");
+        restored.clear()?;
+        assert_eq!(fs::read_dir(dir)?.count(), 1, "Resta solo il lock");
+        Ok(())
+    }
+
+    #[test]
+    fn corrupted_preparation_cannot_fill_disk_or_prevent_normal_quit() -> Result<()> {
+        let temp = TestDirectory::new("prepared-error")?;
+        let dir = temp.session();
+        let mut studio = app()?;
+        let mut store = Store::open(dir.clone())?;
+        write_private(&dir.join("prepared.json"), b"interrotto")?;
+        for _ in 0..2 {
+            assert!(store.checkpoint(&studio, false).is_err());
+        }
+        assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        studio.session = Some(store);
+        assert!(studio.finish_normal_close(&Context::default())?);
+        assert!(!dir.join("resume.json").exists());
+        assert_eq!(fs::read(dir.join("prepared.json"))?, b"interrotto");
+        Ok(())
+    }
+
+    #[test]
+    fn recovered_document_cannot_overwrite_a_changed_original() -> Result<()> {
+        let temp = TestDirectory::new("restored-external-conflict")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        let source = temp.0.join("originale.pdf");
+        let blank = studio.engine.blank()?;
+        fs::write(&source, &blank)?;
+        studio.open_path(&ctx, source.clone())?;
+        let changed =
+            studio
+                .engine
+                .insert_text(&blank, 0, [40., 160.], "Bozza", TextStylePdf::default())?;
+        studio.change(&ctx, changed.clone(), "")?;
+        let mut recovery = Recovery::open(temp.session(), &mut studio, &ctx, false)?;
+        recovery.tick(&studio, &ctx)?;
+        recovery.finish()?;
+        drop(recovery);
+        let mut external = blank.to_vec();
+        external[10] ^= 1;
+        fs::write(&source, &external)?;
+        let mut after = app()?;
+        after.recovery = Some(Recovery::open(temp.session(), &mut after, &ctx, false)?);
+        assert!(after.action(&ctx, Action::Save).is_err());
+        assert_eq!(fs::read(&source)?, external);
+        assert_eq!(after.current().history.current().as_ref(), changed.as_ref());
+        assert!(after.current().dirty());
+        assert!(temp.session().join("resume.json").is_file());
+        after.clear_recovery()?;
+        Ok(())
+    }
+
+    #[test]
+    fn orphan_cleanup_preserves_active_snapshot_foreign_files_and_symlinks() -> Result<()> {
+        let temp = TestDirectory::new("cleanup")?;
+        let dir = temp.session();
+        let mut store = Store::open(dir.clone())?;
+        let studio = app()?;
+        store.checkpoint(&studio, true)?;
+        let armed = store.marker("resume.json")?.unwrap();
+        let stale = dir.join(".pending-checkpoint-1-2");
+        create_private_directory(&stale)?;
+        write_private(&stale.join("document-000-current.pdf"), b"incompleto")?;
+        let foreign = dir.join("checkpoint-1-3");
+        create_private_directory(&foreign)?;
+        write_private(&foreign.join("da-tenere.pdf"), b"altro")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&foreign, dir.join("checkpoint-3-4"))?;
+        drop(store);
+        let mut store = Store::open(dir.clone())?;
+        assert!(!stale.exists());
+        assert!(store.retire().is_err());
+        assert!(dir.join(&armed.generation).exists());
+        assert!(store
+            .restore(&Context::default(), &studio.engine)?
+            .is_some());
+        store.consume()?;
+        store.retire()?;
+        assert!(!dir.join(&armed.generation).exists());
+        assert!(foreign.join("da-tenere.pdf").is_file());
+        #[cfg(unix)]
+        assert!(dir.join("checkpoint-3-4").is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn equal_blobs_share_memory_but_each_file_is_verified() -> Result<()> {
+        let temp = TestDirectory::new("duplicate-baseline")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        studio.open_doc(&ctx, "Originale", studio.engine.blank()?)?;
+        let mut store = Store::open(temp.session())?;
+        store.checkpoint(&studio, true)?;
+        let restored = store.restore(&ctx, &studio.engine)?.unwrap();
+        let doc = &restored.documents[restored.manifest.active];
+        assert!(Arc::ptr_eq(&doc.saved, doc.history.current()));
+        let path = temp
+            .session()
+            .join(store.marker("resume.json")?.unwrap().generation)
+            .join("document-000-saved.pdf");
+        let mut bytes = fs::read(&path)?;
+        bytes[10] ^= 1;
+        fs::write(&path, bytes)?;
+        assert!(store.restore(&ctx, &studio.engine).is_err());
+        assert!(temp.session().join("resume.json").exists());
         Ok(())
     }
 
@@ -1248,8 +1704,31 @@ mod tests {
         assert_eq!(second.ui.style.size, 21.);
         reader.adoption_painted.store(true, Ordering::Release);
         second.session = Some(reader);
+        let recovery_dir = directory.session().join("Recovery");
+        second.recovery = Some(Recovery::open(
+            recovery_dir.clone(),
+            &mut second,
+            &ctx,
+            true,
+        )?);
+        second.complete_session_restore(&ctx)?;
+        assert!(
+            directory.session().join("resume.json").exists(),
+            "Il primo paint non basta senza una copia di recupero"
+        );
+        second.recovery.as_mut().unwrap().finish()?;
         second.complete_session_restore(&ctx)?;
         assert!(!directory.session().join("resume.json").exists());
+        assert!(!directory.session().join("prepared.json").exists());
+        drop(second);
+        let mut third = app()?;
+        let mut recovery = Recovery::open(recovery_dir, &mut third, &ctx, false)?;
+        assert_eq!(third.current().history.current().as_ref(), changed.as_ref());
+        assert_eq!(
+            third.edit.as_ref().unwrap().new,
+            "Ultimo testo ancora in bozza"
+        );
+        recovery.clear()?;
         assert_eq!(fs::read(original_path)?, blank.as_ref());
         Ok(())
     }

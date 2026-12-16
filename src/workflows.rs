@@ -669,7 +669,7 @@ impl Studio {
                         store.requests.push(request.clone());
                         store.save(&sign_directory)?;
                     }
-                    self.open_doc(ctx, &request.title, pdf)?;
+                    self.open_generated(ctx, &request.title, pdf)?;
                     self.ui.dialog = None;
                     self.status="Richiesta locale importata. Il mittente non è autenticato dal servizio remoto.".into();
                 }
@@ -701,8 +701,7 @@ impl Studio {
             "scan" | "scanocr" => {
                 #[cfg(target_os = "macos")]
                 if let Some(pdf) = scanner::scan()? {
-                    self.open_doc(ctx, "Scansione", pdf.into())?;
-                    self.docs[self.active].needs_save = true;
+                    self.open_generated(ctx, "Scansione", pdf.into())?;
                     if c == "scanocr" {
                         self.command(ctx, "ocr")?;
                     }

@@ -332,7 +332,10 @@ impl Archive {
                     self.confirm = false;
                 }
                 if ui
-                    .button(RichText::new("Elimina versioni").color(RED))
+                    .button(
+                        RichText::new("Elimina versioni")
+                            .color(appearance::ui_color(ui.ctx(), RED)),
+                    )
                     .clicked()
                 {
                     self.confirm = false;
@@ -397,10 +400,7 @@ impl Studio {
         }
         let name = format!("{} - versione precedente", doc.name);
         let bytes = self.versions.read(entry)?;
-        self.open_doc(ctx, &name, bytes)?;
-        self.docs[self.active].needs_save = true;
-        self.recovery_changed();
-        Ok(())
+        self.open_generated(ctx, &name, bytes)
     }
 }
 
