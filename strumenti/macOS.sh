@@ -71,6 +71,16 @@ fi
 lipo "$PDFIUM_LIB" -verify_arch "${architectures[@]}"
 export CARGO_TARGET_DIR="$base/target"
 cargo test --locked --target "$host" --features desktop -- --include-ignored
+# Keep developer paths out of Rust panic messages, including dependencies.
+# Cargo's encoded form preserves paths with spaces as a single compiler flag.
+release_flags="${CARGO_ENCODED_RUSTFLAGS:-}"
+if [[ -z "$release_flags" && -n "${RUSTFLAGS:-}" ]]; then
+    release_flags="${RUSTFLAGS// /$'\x1f'}"
+fi
+for prefix in "$HOME" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$base"; do
+    release_flags="${release_flags:+$release_flags$'\x1f'}--remap-path-prefix=$prefix=/build"
+done
+export CARGO_ENCODED_RUSTFLAGS="$release_flags"
 for target in "${targets[@]}"; do
     cargo build --locked --target "$target" --release --features desktop --bin studio-pdf
 done
@@ -87,6 +97,10 @@ else
     install -m 755 "$base/target/$host/release/studio-pdf" "$contents/MacOS/studio-pdf"
 fi
 install -m 755 "$PDFIUM_LIB" "$contents/Frameworks/libpdfium.dylib"
+if LC_ALL=C grep -aFq -e "$HOME/" -e "$base/" "$contents/MacOS/studio-pdf"; then
+    echo 'Eseguibile non distribuibile: contiene percorsi locali di compilazione.' >&2
+    exit 1
+fi
 install -m 644 "$base/strumenti/Info.plist" "$contents/Info.plist"
 install -m 644 "$base/strumenti/StudioPDF.icns" "$contents/Resources/StudioPDF.icns"
 mkdir -p "$contents/Resources/Licenze"
