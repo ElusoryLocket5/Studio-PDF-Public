@@ -43,6 +43,11 @@ fn cifratura_aes256_password_e_permessi() -> Result<()> {
         ..Default::default()
     };
     let encrypted = protect(SAMPLE, &options)?;
+    let info = restrictions(&encrypted)?.unwrap();
+    assert_eq!(info.revision, 6);
+    assert_eq!(info.flags, [true, false, false, false, true, false]);
+    assert!(!info.low_quality_print);
+    assert!(restrictions(SAMPLE)?.is_none());
     artifact("cifrato.pdf", &encrypted)?;
     let engine = pdfium()?;
     assert!(engine.load_pdf_from_byte_slice(&encrypted, None).is_err());
@@ -181,6 +186,16 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
         page: 0,
         rect: Some([50., 60., 270., 110.]),
     };
+    let cert = identity_info(&identity)?;
+    assert!(cert.contains("Studio PDF prova"));
+    assert!(cert.contains("Impronta SHA-256"));
+    assert!(cert.contains("Valido fino al"));
+    let area = signing_area(SAMPLE, 0)?;
+    let outside = SignatureOptions {
+        rect: Some([area[0] - 1., 10., area[0] + 120., 60.]),
+        ..Default::default()
+    };
+    assert!(sign_pdf(SAMPLE, &identity, &outside).is_err());
     let signed = sign_pdf(SAMPLE, &identity, &options)?;
     artifact("firmato.pdf", &signed)?;
     let reports = verify_signatures(&signed)?;
@@ -189,6 +204,10 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
     assert!(reports[0].covers_entire_document);
     assert_eq!(reports[0].certificate_trusted, None);
     assert_eq!(reports[0].name, options.name);
+    assert_eq!(reports[0].signer, cert);
+    assert_eq!(reports[0].reason, options.reason);
+    assert_eq!(reports[0].location, options.location);
+    assert_eq!(reports[0].signed_bytes, signed.len());
     assert!(reports[0].signer.contains("Studio PDF prova"));
     let engine = pdfium()?;
     let doc = engine.load_pdf_from_byte_slice(&signed, None)?;
@@ -213,10 +232,33 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
     let report = verify_signatures(&appended)?;
     assert!(report[0].integrity_valid);
     assert!(!report[0].covers_entire_document);
+    assert_eq!(report[0].signed_bytes, signed.len());
     let bad = SigningIdentity {
         pkcs12: identity.pkcs12.clone(),
         password: "non corretta".into(),
     };
+    assert!(identity_info(&bad).is_err());
     assert!(sign_pdf(SAMPLE, &bad, &options).is_err());
     Ok(())
+}
+
+#[test]
+fn protezione_password_ambigue_o_vuote() {
+    for (open, owner) in [
+        ("", "   "),
+        ("  ", "prova"),
+        ("A\0B", "owner"),
+        ("apri", "apri"),
+        ("prova", "abc\nxyz"),
+    ] {
+        assert!(protect(
+            SAMPLE,
+            &Protection {
+                opening_password: open.into(),
+                owner_password: owner.into(),
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
 }
