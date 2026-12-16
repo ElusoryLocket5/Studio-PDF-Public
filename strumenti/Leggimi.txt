@@ -1,4 +1,4 @@
-STUDIO PDF   /   0.8.6   /   macOS 13 o successivo
+STUDIO PDF   /   0.8.7   /   macOS 13 o successivo
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
@@ -8,7 +8,14 @@ Apri Studio PDF. Dal menu ☰ scegli “Apri i due esempi”.
 Sul documento B fai doppio clic su Roma e modifica la riga.
 Prova a sottolinearla e barrarla. Fai clic fuori dalla casella,
 poi trascina la riga. I due segni devono seguire il testo.
-Per ora usa documenti di prova e salva con un nome nuovo.
+SALVATAGGIO E RECUPERO
+Cmd S salva nel PDF aperto. Per un documento nuovo scegli la cartella.
+Maiusc Cmd S cambia il nome del documento in uso. Opzione Cmd S salva
+una copia separata e lascia aperto il documento di partenza.
+Se il file è cambiato sul disco usa Salva con nome e scegli un nome nuovo.
+In Impostazioni scegli ogni quanto conservare la bozza di recupero.
+Dopo una chiusura imprevista il recupero parte dall’ultima copia completa.
+I ritocchi fotografici entrano nella bozza quando premi Applica.
 
 ASPETTO E AGGIORNAMENTI
 Dal menu Studio PDF apri Impostazioni (Cmd ,). Scegli Classico o
