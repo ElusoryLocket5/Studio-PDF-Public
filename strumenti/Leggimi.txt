@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.0.12   /   macOS 13 o successivo
+STUDIO PDF   /   2.0.13   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.0.13
+
+In Modifica, fai doppio clic sui dati salvati in un blocco di solo testo per correggerli. Puoi anche spostare il blocco, ridimensionarlo o eliminarlo. Studio PDF controlla che il resto della pagina rimanga invariato e conserva le altre copie di uno stesso blocco. I contenuti misti, nascosti o con ritagli non isolabili restano protetti.
+
+In Modulistica → Firma, il riquadro vuoto mostra l’etichetta scelta. Selezionalo per spostarlo con il mouse o con le frecce e per ridimensionarlo. Il doppio clic consente di rinominarlo. Le firme digitali già applicate restano protette.
 
 NOVITÀ DELLA VERSIONE 2.0.12
 
@@ -139,3 +145,9 @@ Repository pubblico: https://github.com/ElusoryLocket5/Studio-PDF-Public
 Per compilare, segui BUILD.md nel repository.
 Questa distribuzione usa un certificato locale permanente, senza Developer ID
 né notarizzazione Apple. Le chiavi private di firma restano sul Mac di rilascio.
+
+RICONOSCIMENTI
+PDFium include componenti di FreeType e libjpeg-turbo. Le licenze sono
+disponibili in Contents/Resources/Licenze all’interno dell’app.
+This software is based in part on the work of the FreeType Team.
+This software is based in part on the work of the Independent JPEG Group.
