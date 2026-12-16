@@ -13,6 +13,10 @@ Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision
 
 ⌘S salva il documento aperto, ⇧⌘S cambia nome e ⌥⌘S salva una copia separata. Il recupero automatico conserva le bozze in locale. La cronologia limita la memoria usata dai PDF grandi.
 
+### 0.9.0
+
+Il pulsante ¶ e il menu Paragrafo permettono di includere righe vicine, regolare larghezza, allineamento e interlinea e vedere l’anteprima. Puoi scegliere un font compatibile quando quello del PDF è incompleto. Ogni blocco usa uno stile uniforme e resta sulla stessa pagina.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 

@@ -2811,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "studio-pdf"
-version = "0.8.7"
+version = "0.9.0"
 dependencies = [
  "block2 0.6.2",
  "eframe",
