@@ -119,6 +119,10 @@ Corretto lo spostamento delle foto che poteva annerire celle e campi o spostare 
 
 Ora puoi trascinare le foto ritagliate e quelle racchiuse in una cornice PDF singola. Il ritaglio segue la foto e le didascalie restano ferme. Studio PDF controlla la pagina prima di applicare lo spostamento e lo blocca se il ritaglio è condiviso con altri elementi.
 
+### 2.0.5
+
+L’editor foto ora si apre anche sulle immagini ritagliate e sulle foto racchiuse in una cornice PDF singola. Puoi ritoccare, regolare, ritagliare e rimuovere lo sfondo della sola foto selezionata. Studio PDF controlla che gli altri elementi della pagina e i campi dei moduli restino invariati. Il comando Ritaglia apre lo stesso editor sulle immagini con cornice.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
