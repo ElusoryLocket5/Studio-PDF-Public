@@ -18,6 +18,8 @@ pub(super) struct Extra {
     pub file: Option<PathBuf>,
     pub choice: usize,
     pub versions: Vec<versions::Entry>,
+    pub comparison: Option<Box<review_ui::ComparePanel>>,
+    pub comments: Option<Box<review_ui::CommentPanel>>,
     pub store: esign::Store,
     pub contact_name: String,
     pub contact_email: String,
@@ -182,6 +184,16 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
     ui.add_space(10.);
     let mut cancel = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if matches!(d.cmd, "review_compare" | "review_comments") {
+            let dirty = d.extra.comments.as_ref().is_some_and(|c| c.dirty());
+            cancel = ui
+                .add_enabled(!dirty, Button::new("Chiudi").min_size(vec2(70., 26.)))
+                .clicked();
+            if dirty {
+                ui.small("Applica o scarta le modifiche prima di chiudere.");
+            }
+            return;
+        }
         if d.cmd == "versions" {
             let can_open = !d.extra.versions.is_empty();
             if ui
@@ -513,6 +525,12 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     *action = Some(Action::Cmd(cmd));
                 }
             }
+            ui.separator();
+            section_title(ui, "Revisione");
+            if ui.button("Rivedi commenti…").clicked() {
+                *action = Some(Action::Cmd("review_comments"));
+            }
+            ui.small("Consulta le discussioni, rispondi e aggiorna gli stati nel PDF.");
         }
         "measure_settings" => {
             section_title(ui, "Unità e scala");
@@ -717,7 +735,7 @@ impl Studio {
                 self.ui.dialog = Some(Dialog::new(c, "Avanzato · Creazione e Conversione", ""))
             }
             "advanced_comment" => {
-                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Misurazione", ""))
+                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Commenti e misurazioni", ""))
             }
             "exporttxt" | "exporthtml" => {
                 let mut text = String::new();

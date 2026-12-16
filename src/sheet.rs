@@ -203,17 +203,35 @@ impl Studio {
             return;
         }
         let Some(view) = &self.view else { return };
-        let doc = if self.ui.compare {
-            &self.docs[(self.active + 1) % self.docs.len()]
+        let (doc, page) = if self.ui.compare {
+            let pair = self.ui.compare_with.as_ref().and_then(|pair| {
+                let current = self.current();
+                if pair.left != (current.id, current.revision) {
+                    return None;
+                }
+                let other = self
+                    .docs
+                    .iter()
+                    .find(|doc| !doc.locked && (doc.id, doc.revision) == pair.right)?;
+                let page = pair.pages.get(current.page as usize).copied().flatten();
+                Some((other, page))
+            });
+            let Some((other, page)) = pair else {
+                self.ui.compare = false;
+                self.ui.compare_with = None;
+                return;
+            };
+            // Nessuna pagina corrispondente per una pagina rimossa.
+            let Some(page) = page else { return };
+            (other, page)
         } else {
-            self.current()
-        };
-        let page = if self.ui.compare {
-            doc.page
-        } else if self.current().page + 1 < view.pages {
-            self.current().page + 1
-        } else {
-            self.current().page - 1
+            let current = self.current();
+            let page = if current.page + 1 < view.pages {
+                current.page + 1
+            } else {
+                current.page - 1
+            };
+            (current, page)
         };
         if let Ok(p) = self.engine.preview(doc.history.current(), page) {
             let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
