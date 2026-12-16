@@ -1,6 +1,6 @@
 //! Synthetic clips, XObjects, and colours. No external document is needed.
 use lopdf::{dictionary, Document, Object, Stream};
-use studio_pdf::{Engine, Kind, Result, Snapshot};
+use studio_pdf::{photo::Editor, Engine, Kind, Result, Snapshot};
 
 const START: [i32; 2] = [36, 78];
 const COPY: [i32; 2] = [236, 104];
@@ -168,6 +168,61 @@ fn move_bezier_clip_with_its_image() -> Result<()> {
 #[test]
 fn move_single_photo_form_with_its_outer_clip() -> Result<()> {
     repeated_move(Photo::Form, true)
+}
+
+// Edit the second invocation, then reopen and crop it. The first invocation
+// and the other page share the original resources and content stream.
+fn edit_clipped_photo(photo: Photo) -> Result<()> {
+    let engine = engine()?;
+    let initial = reference(photo, START, true)?;
+    let first = check_preview(&engine, &initial, START)?;
+    let index = first + 1;
+    let original = engine.render_page(&initial, 0, 384)?;
+    let selection = engine.select_item(&initial, 0, index)?;
+    let mut editor = Editor::new(engine.photo_image(&selection)?)?;
+    assert_eq!(editor.pixels(), [2, 2]);
+    editor.apply_mask(&[0, 128, 255, 255])?;
+    let masked = engine.replace_photo(&initial, &selection, &editor)?;
+    check_preview(&engine, &masked, START)?;
+    let selection = engine.select_item(&masked, 0, index)?;
+    let pixels = engine.photo_image(&selection)?;
+    assert_eq!(pixels.get_pixel(0, 0)[3], 0);
+    assert!(pixels.get_pixel(1, 0)[3].abs_diff(128) <= 1);
+    assert_eq!(pixels.get_pixel(1, 1).0, [110, 23, 131, 255]);
+
+    let mut editor = Editor::new(pixels)?;
+    editor.crop([1, 0, 1, 2])?;
+    let cropped = engine.replace_photo(&masked, &selection, &editor)?;
+    let pixels = engine.photo_image(&engine.select_item(&cropped, 0, index)?)?;
+    assert_eq!(pixels.dimensions(), (1, 2));
+    assert!(pixels.get_pixel(0, 0)[3].abs_diff(128) <= 1);
+
+    // At 72 dpi the second photo spans x=252..316 and y=116..172.
+    // Retain every original white corner of the curved clip as well.
+    let white = [255; 4];
+    for (data, cut) in [(&masked, false), (&cropped, true)] {
+        let page = engine.render_page(data, 0, 384)?;
+        assert_eq!(page.get_pixel(266, 130).0, white);
+        assert_eq!(page.get_pixel(266, 158).0 == white, cut);
+        assert_ne!(page.get_pixel(302, 158).0, white);
+        for (x, y, old) in original.enumerate_pixels() {
+            if !(252..316).contains(&x) || !(116..172).contains(&y) || old.0 == white {
+                assert_eq!(page.get_pixel(x, y), old, "unrelated pixel ({x}, {y})");
+            }
+        }
+        assert!(engine.render_page(data, 1, 384)? == original);
+    }
+    Ok(())
+}
+
+#[test]
+fn mask_and_crop_only_the_selected_photo_form() -> Result<()> {
+    edit_clipped_photo(Photo::Form)
+}
+
+#[test]
+fn mask_and_crop_only_the_selected_direct_photo() -> Result<()> {
+    edit_clipped_photo(Photo::Direct)
 }
 
 #[test]
