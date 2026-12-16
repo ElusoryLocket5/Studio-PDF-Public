@@ -214,7 +214,7 @@ impl Restored {
         studio.reset_page();
         studio.edit = self.edit;
         studio.ui.style = self.style;
-        studio.ui.home = self.manifest.home;
+        studio.ui.home = self.manifest.home || self.manifest.empty;
         studio.ui.empty = self.manifest.empty;
         studio.ui.tab = self.manifest.tab;
         // Older sessions only recorded the category. Match Action::Tab's
@@ -1372,6 +1372,24 @@ mod tests {
 
     fn app() -> Result<Studio> {
         Ok(Studio::new(Engine::load(&library()?)?, false, None))
+    }
+
+    #[test]
+    fn home_senza_pdf_anche_ripristinando_sessioni_precedenti() -> Result<()> {
+        let temp = TestDirectory::new("home")?;
+        let mut before = app()?;
+        // Le versioni precedenti potevano lasciare una scheda attiva senza PDF.
+        before.ui.home = false;
+        before.ui.tab = 4;
+        let mut store = Store::open(temp.session())?;
+        store.checkpoint(&before, true)?;
+        let mut after = app()?;
+        store
+            .restore(&Context::default(), &after.engine)?
+            .unwrap()
+            .apply(&mut after);
+        assert!(after.ui.home && after.ui.empty && after.view.is_none());
+        Ok(())
     }
 
     #[test]

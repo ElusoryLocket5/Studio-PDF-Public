@@ -180,22 +180,17 @@ fn drag_outline(p: &Painter, r: Rect, lift: Option<f32>) {
     };
     let radius = (4. + t * 7.).min(r.width().min(r.height()) * 0.25);
     let corner = CornerRadius::same(radius.round() as u8);
-    let dark = appearance::dark(p.ctx());
     p.add(
         epaint::Shadow {
             offset: [0, (1. + 4. * t) as i8],
             blur: (3. + 11. * t) as u8,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(55, 33, 20, (8. + 20. * t) as u8),
+            color: Color32::from_black_alpha((8. + 20. * t) as u8),
         }
         .as_shape(r, corner),
     );
-    let tint = Color32::from_rgba_unmultiplied(255, 158, 85, (12. + t * 21.) as u8);
-    let edge = if dark {
-        Color32::from_rgb(240, 128, 57)
-    } else {
-        appearance::primary(p.ctx())
-    };
+    let edge = appearance::accent(p.ctx());
+    let tint = edge.gamma_multiply((12. + t * 21.) / 255.);
     p.rect(
         r,
         corner,
@@ -1202,11 +1197,11 @@ fn il_sollevamento_cambia_solo_la_sagoma_e_rispetta_riduci_movimento() {
         lift
     };
     use appearance::ThemeMode::{Classic, Glass};
-    assert_eq!(sample(0., Classic, true), None);
+    assert_eq!(sample(0., Classic, false), None);
     assert_eq!(sample(0.1, Glass, false), None);
     assert_eq!(sample(0.2, Glass, true), Some(0.));
     assert!((sample(0.265, Glass, true).unwrap() - 0.875).abs() < 0.001);
-    assert_eq!(sample(0.4, Glass, true), Some(1.));
+    assert_eq!(sample(0.4, Classic, true), Some(1.));
 }
 
 #[test]

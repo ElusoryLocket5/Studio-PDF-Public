@@ -83,6 +83,78 @@ impl Pilot {
         assert!(!self.studio.error, "{}", self.studio.status);
     }
 }
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn home_senza_pdf_blocca_editor_fino_ad_apertura_o_creazione() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, false, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let category = |t: &Pilot| {
+        appearance::layout(&t.ctx)
+            .into_iter()
+            .find(|(name, _)| name == "Pagina")
+            .expect("Scheda Pagina assente")
+            .1
+            .center()
+    };
+    let initial_tab = t.studio.ui.tab;
+    let zoom = t.studio.zoom;
+    let p = category(&t);
+    t.click(p.x, p.y);
+    assert!(t.studio.ui.home && t.studio.ui.empty);
+    assert_eq!(t.studio.ui.tab, initial_tab);
+    for key in [Key::F, Key::D, Key::Plus, Key::S] {
+        t.shortcut(key, Modifiers::COMMAND);
+    }
+    for action in [
+        Action::Tab(4),
+        Action::Cmd("search"),
+        Action::Cmd("properties"),
+        Action::AddText([10., 10.]),
+        Action::Home,
+    ] {
+        t.studio.action(&t.ctx, action)?;
+        assert!(t.studio.ui.home && t.studio.ui.empty);
+    }
+    t.ok();
+    assert_eq!(t.studio.ui.tab, initial_tab);
+    assert_eq!(t.studio.zoom, zoom);
+    assert!(!t.studio.ui.search_open && t.studio.ui.dialog.is_none());
+    assert!(t.studio.view.is_none() && t.studio.edit.is_none());
+    t.shortcut(Key::N, Modifiers::COMMAND);
+    t.ok();
+    assert!(!t.studio.ui.empty && !t.studio.ui.home);
+    t.studio.action(&t.ctx, Action::Home)?;
+    t.frame(vec![]);
+    let p = category(&t);
+    t.click(p.x, p.y);
+    assert!(!t.studio.ui.home && t.studio.ui.tab == 4);
+    t.studio.action(&t.ctx, Action::Cmd("search"))?;
+    t.studio.action(&t.ctx, Action::Close)?;
+    t.frame(vec![]);
+    assert!(t.studio.ui.empty && t.studio.ui.home && !t.studio.ui.search_open);
+    assert!(t.studio.view.is_none());
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("output/pdf/A-origine.pdf");
+    // Il Finder può aprire il file nello stesso frame di una scorciatoia disabilitata.
+    open_events::enqueue_paths([file]);
+    t.frame(vec![Event::Key {
+        key: Key::F,
+        physical_key: Some(Key::F),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    t.ok();
+    assert!(!t.studio.ui.empty && !t.studio.ui.home);
+    assert_eq!(t.studio.docs.len(), 1);
+    assert!(t.studio.view.is_some());
+    Ok(())
+}
+
 fn image_test_pilot() -> Result<Pilot> {
     let ctx = Context::default();
     let engine = Engine::load(&library()?)?;

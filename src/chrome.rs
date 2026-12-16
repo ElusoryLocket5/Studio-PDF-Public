@@ -1,5 +1,5 @@
 use super::*;
-use catalog::{BARS, SEPARATORS};
+use catalog::BARS;
 pub(super) fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
@@ -61,12 +61,25 @@ const DOCUMENT_BAR_BOTTOM: f32 = 178.;
 const TAB_LEFT: f32 = 10.;
 const TAB_RIGHT: f32 = 28.;
 
-// Keep the same 38 pt of horizontal padding on every tab. The last 28 pt
-// always belong to the close button, even before the pointer reveals it.
+// Keep the close hit target stationary. Only a visible close button
+// should offset the caption. The pill itself never moves on hover.
 fn document_tab_parts(r: Rect) -> (Rect, Rect) {
     let title = Rect::from_min_max(r.min + vec2(TAB_LEFT, 0.), r.max - vec2(TAB_RIGHT, 0.));
     let close = Rect::from_center_size(r.right_center() - vec2(17., 0.), vec2(20., 22.));
     (title, close)
+}
+
+fn tab_caption_bounds(r: Rect, show_close: bool) -> Rect {
+    if show_close {
+        document_tab_parts(r).0
+    } else {
+        r.shrink2(vec2(TAB_LEFT, 0.))
+    }
+}
+
+fn tab_caption_origin(bounds: Rect, caption: &text::Galley, mark: Option<&text::Galley>) -> Pos2 {
+    let line_width = caption.size().x + mark.map_or(0., |g| g.size().x);
+    bounds.center() - vec2(line_width * 0.5, 0.)
 }
 
 fn document_title(
@@ -140,7 +153,10 @@ fn island_highlight(p: &Painter, r: Rect, active: bool, hover: f32, pressed: boo
             p.rect_stroke(
                 r,
                 12,
-                Stroke::new(0.9_f32, appearance::accent(p.ctx()).gamma_multiply(0.53)),
+                Stroke::new(
+                    0.9_f32,
+                    appearance::ui_color(p.ctx(), BLUE).gamma_multiply(0.53),
+                ),
                 StrokeKind::Inside,
             );
         }
@@ -200,15 +216,8 @@ fn ribbon_radius(r: Rect) -> f32 {
     16_f32.min(r.width() * 0.5)
 }
 
-fn header_pill(p: &Painter, r: Rect, classic_radius: u8) {
-    if appearance::current(p.ctx()) == appearance::ThemeMode::Glass {
-        glass_command(p, r, r.height() * 0.5, true, false, 0., false);
-    } else {
-        outline(p, r, classic_radius, WHITE);
-    }
-}
-
-fn glass_command(
+// Layout, interaction and motion are shared. Only the surface material changes.
+fn toolbar_surface(
     p: &Painter,
     r: Rect,
     radius: f32,
@@ -219,6 +228,32 @@ fn glass_command(
 ) {
     let radius = radius.min(r.width() * 0.5).min(r.height() * 0.5).max(0.);
     let colors = appearance::palette(p.ctx());
+    if appearance::current(p.ctx()) == appearance::ThemeMode::Classic {
+        let corner = CornerRadius::same(radius.round() as u8);
+        let active = enabled && (selected || pressed);
+        p.rect(
+            r,
+            corner,
+            if active {
+                colors.selected
+            } else {
+                colors.input
+            },
+            Stroke::new(
+                1_f32,
+                if active {
+                    appearance::ui_color(p.ctx(), BLUE)
+                } else {
+                    colors.edge
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        if enabled && hover > 0. && !active {
+            p.rect_filled(r.shrink(1.), corner, colors.hover.gamma_multiply(hover));
+        }
+        return;
+    }
     let base = if enabled {
         colors.input
     } else if appearance::dark(p.ctx()) {
@@ -292,6 +327,18 @@ fn glass_command(
 }
 
 fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) -> bool {
+    selectable_control(ui, r, name, tip, ok, dark, false)
+}
+
+fn selectable_control(
+    ui: &mut Ui,
+    r: Rect,
+    name: &str,
+    tip: &str,
+    ok: bool,
+    dark: bool,
+    selected: bool,
+) -> bool {
     #[cfg(test)]
     appearance::record_layout(ui.ctx(), tip, r);
     let res = ui.interact(
@@ -305,10 +352,10 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         && r.width() == 39.
         && r.height() == 39.
         && matches!(name, "panel" | "bookmark" | "search" | "open" | "sliders");
-    let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
     let quick_action = r.top() == 4. && r.height() == 40.;
-    let individual = glass && (side_button || quick_action || matches!(name, "prev" | "next"));
-    let flat = glass && !individual && r.top() >= 0. && r.bottom() <= 138.;
+    let navigation = matches!(name, "menu" | "home");
+    let individual = navigation || side_button || quick_action || matches!(name, "prev" | "next");
+    let flat = !individual && r.top() >= 0. && r.bottom() <= 138.;
     let lens = quick_lens(r);
     if flat {
         island_highlight(
@@ -319,15 +366,18 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
             res.is_pointer_button_down_on(),
         );
     } else if individual {
-        glass_command(
+        toolbar_surface(
             ui.painter(),
             lens,
             lens.width() * 0.5,
-            ok,
-            false,
+            ok || selected,
+            selected,
             hover,
             res.is_pointer_button_down_on(),
         );
+    } else if selected {
+        ui.painter()
+            .rect_filled(r, 4, appearance::ui_color(ui.ctx(), TINT));
     } else if hover > 0. {
         if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
             let fill = if dark && name == "close" {
@@ -369,7 +419,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
             StrokeKind::Inside,
         );
     }
-    let classic_col = match (dark, ok) {
+    let classic_col = match (dark, ok || selected) {
         (true, true) => WHITE,
         (true, false) => Color32::from_gray(107),
         (false, true) => SLATE,
@@ -378,27 +428,28 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
     let col = appearance::color(
         ui.ctx(),
         classic_col,
-        if ok {
+        if ok || selected {
             appearance::palette(ui.ctx()).secondary_text
         } else {
             FADE
         },
     );
-    icon(
-        ui.painter(),
+    let size = if name == "down" {
+        15.
+    } else if individual || flat {
+        (lens.width() * 0.61).min(18.)
+    } else {
+        20.
+    };
+    #[cfg(test)]
+    appearance::record_layout(
+        ui.ctx(),
         name,
-        r.center(),
-        if name == "down" {
-            15.
-        } else if individual || flat {
-            (lens.width() * 0.61).min(18.)
-        } else {
-            20.
-        },
-        col,
+        Rect::from_center_size(r.center(), Vec2::splat(size)),
     );
+    icon(ui.painter(), name, r.center(), size, col);
     let clicked = res.clicked() && ok;
-    if ok {
+    if ok || selected {
         res.on_hover_text(tip);
     } else {
         res.on_hover_text(format!("{tip} · non disponibile"));
@@ -453,13 +504,22 @@ fn update_slot(ui: &mut Ui, rect: Rect, available: bool) -> Option<Action> {
     response.clicked().then_some(Action::Cmd("updates"))
 }
 
+// Keep the white signature readable against the same strong colour as the
+// Open button. The rear sheet uses the corresponding light or dark tint.
+fn home_accents(ctx: &Context) -> (Color32, Color32) {
+    (
+        optics::current(ctx)
+            .accent
+            .reflection(appearance::dark(ctx)),
+        appearance::primary(ctx),
+    )
+}
+
 fn action_button(ui: &mut Ui, name: &str, cmd: Action, act: &mut Option<Action>) {
-    let response = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
-        let width = if name.ends_with('%') { 85. } else { 215. };
-        ui.add_sized([width, 25.], Button::selectable(false, name))
-    } else {
-        ui.button(name)
-    };
+    let width = if name.ends_with('%') { 85. } else { 215. };
+    let response = ui.add_sized([width, 25.], Button::selectable(false, name));
+    #[cfg(test)]
+    appearance::record_layout(ui.ctx(), name, response.rect);
     if response.clicked() {
         *act = Some(cmd);
         ui.close();
@@ -470,7 +530,7 @@ impl Studio {
         use Action::*;
         let colors = appearance::palette(ctx);
         let is_glass = appearance::current(ctx) == appearance::ThemeMode::Glass;
-        let home = self.ui.home;
+        let home = self.ui.home || self.ui.empty;
         if home {
             appearance::transition(ctx, "ribbon", usize::MAX);
         }
@@ -550,7 +610,7 @@ impl Studio {
                     ("add", "Nuovo", true, Cmd("new")),
                     ("down", "Menu File", true, Cmd("menu")),
                 ] {
-                    if is_glass && matches!(ico, "open" | "add") {
+                    if matches!(ico, "open" | "add") {
                         p.vline(x - 4., 16.0..=32., (1., colors.edge.gamma_multiply(0.42)));
                     }
                     let mut hit = box_at(x, 4., 40., 40.);
@@ -641,13 +701,15 @@ impl Studio {
                 if control(ui, box_at(9., 52., 32., 32.), "menu", "File", true, false) {
                     self.ui.menu = !self.ui.menu;
                 }
-                if home {
-                    let r = box_at(41., 52., 32., 32.);
-                    if !appearance::glass_surface(&p, r, 14., colors.selected) {
-                        p.rect_filled(r, 4, appearance::ui_color(ctx, TINT));
-                    }
-                }
-                if control(ui, box_at(41., 52., 32., 32.), "home", "Home", true, false) {
+                if selectable_control(
+                    ui,
+                    box_at(41., 52., 32., 32.),
+                    "home",
+                    "Home",
+                    !self.ui.empty,
+                    false,
+                    home,
+                ) {
                     *act = Some(Home);
                 }
                 p.vline(85., 58.0..=78., (1_f32, edge));
@@ -680,65 +742,57 @@ impl Studio {
                         r
                     })
                     .collect::<Vec<_>>();
-                if is_glass && !home {
+                if !home {
                     let active = appearance::travel(
                         ctx,
                         "modules",
                         tabs[self.ui.tab].shrink2(vec2(1., 0.5)),
                     );
-                    glass_command(&p, active, 14., true, true, 0., false);
+                    toolbar_surface(&p, active, 14., true, true, 0., false);
                 }
                 for (n, title) in MODULES.iter().enumerate() {
                     let active = !home && self.ui.tab == n;
                     let r = tabs[n];
                     #[cfg(test)]
                     appearance::record_layout(ctx, title, r);
-                    let hit = ui.interact(r, ui.id().with(("tab", n)), Sense::click());
-                    if is_glass {
-                        let hover = appearance::hover(ctx, hit.id, hit.hovered() && !active);
-                        if !active {
-                            island_highlight(
-                                &p,
-                                r.shrink2(vec2(1.5, 1.)),
-                                false,
-                                hover,
-                                hit.is_pointer_button_down_on(),
-                            );
-                        }
-                        if hit.has_focus() {
-                            p.rect_stroke(
-                                r.shrink2(vec2(2.5, 2.)),
-                                11,
-                                Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                    } else if active || hit.hovered() {
-                        let pill = r.shrink2(vec2(2., 0.));
-                        let fill = if active {
-                            colors.selected
-                        } else {
-                            colors.hover
-                        };
-                        if !appearance::glass_surface(&p, pill, 12., fill) {
-                            p.rect_filled(pill, 5, appearance::ui_color(ctx, TINT));
-                        }
+                    if self.ui.empty {
+                        label(
+                            &p,
+                            r.center(),
+                            title,
+                            font.size,
+                            colors.secondary_text.gamma_multiply(0.7),
+                        );
+                        ui.interact(r, ui.id().with(("tab", n)), Sense::hover())
+                            .on_hover_text("Apri o crea un PDF per usare questa scheda.");
+                        continue;
                     }
-                    if active && !is_glass {
-                        let dot = if remaining >= 19. {
-                            pos2(r.left() + 5., r.center().y)
-                        } else {
-                            pos2(r.center().x, r.bottom() - 3.)
-                        };
-                        p.circle_filled(dot, 2.5, appearance::color(ctx, RED, BLUE));
+                    let hit = ui.interact(r, ui.id().with(("tab", n)), Sense::click());
+                    let hover = appearance::hover(ctx, hit.id, hit.hovered() && !active);
+                    if !active {
+                        island_highlight(
+                            &p,
+                            r.shrink2(vec2(1.5, 1.)),
+                            false,
+                            hover,
+                            hit.is_pointer_button_down_on(),
+                        );
+                    }
+                    if hit.has_focus() {
+                        p.rect_stroke(
+                            r.shrink2(vec2(2.5, 2.)),
+                            11,
+                            Stroke::new(2.0_f32, appearance::ui_color(ctx, BLUE)),
+                            StrokeKind::Inside,
+                        );
                     }
                     label(
                         &p,
                         r.center(),
                         title,
                         font.size,
-                        if is_glass && active {
-                            appearance::accent(ctx)
+                        if active {
+                            appearance::ui_color(ctx, BLUE)
                         } else {
                             INK
                         },
@@ -750,7 +804,7 @@ impl Studio {
                 if !home {
                     if tools > 44. {
                         let r = box_at(w - tools + 8., 57., 78., 22.);
-                        header_pill(&p, r, 11);
+                        toolbar_surface(&p, r, 11., true, false, 0., false);
                         let caption = if self.modify { "Modifica" } else { "Leggi" };
                         let center = pos2(
                             if self.modify {
@@ -792,7 +846,7 @@ impl Studio {
                     }
                     if w > 1330. {
                         let r = box_at(w - 309., 56., 187., 24.);
-                        header_pill(&p, r, 6);
+                        toolbar_surface(&p, r, r.height() * 0.5, true, false, 0., false);
                         let input = ui.put(
                             r.shrink2(vec2(6., 2.)),
                             TextEdit::singleline(&mut self.ui.query)
@@ -917,7 +971,6 @@ impl Studio {
     }
     fn ribbon(&mut self, ui: &mut Ui, w: f32, act: &mut Option<Action>) {
         let colors = appearance::palette(ui.ctx());
-        let is_glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
         let n = self.ui.tab;
         let entries = BARS[n];
         let p = ui.painter().clone();
@@ -970,26 +1023,12 @@ impl Studio {
         self.ui.ribbon_scroll[n] = scroll;
         let dx = display.left() + start - scroll;
         let rects = ribbon_rects(&painter, entries, dx, end);
-        for &pos in SEPARATORS[n].iter().filter(|_| !is_glass) {
-            painter.vline(
-                pos as f32 + dx,
-                102.0..=122.,
-                (
-                    1_f32,
-                    appearance::color(
-                        ui.ctx(),
-                        EDGE,
-                        Color32::from_rgba_unmultiplied(85, 76, 65, 38),
-                    ),
-                ),
-            );
-        }
         let ro = self.view.as_ref().is_none_or(|v| v.read_only);
         let ribbon_slide = appearance::slide(ui, reveal, vec2(0., -3.));
-        if is_glass {
-            for island in islands(n, &rects, display) {
-                glass_command(&painter, island, 16., true, false, 0., false);
-            }
+        for island in islands(n, &rects, display) {
+            #[cfg(test)]
+            appearance::record_layout(ui.ctx(), "Gruppo comandi", island);
+            toolbar_surface(&painter, island, 16., true, false, 0., false);
         }
         for (i, e) in entries.iter().enumerate() {
             let x = e.center + dx;
@@ -1062,33 +1101,17 @@ impl Studio {
                 if ok { Sense::click() } else { Sense::hover() },
             );
             let hover = appearance::hover(ui.ctx(), hit.id, ok && hit.hovered());
-            if is_glass {
-                island_highlight(
-                    &painter,
-                    lens.shrink(2.),
-                    on,
-                    hover,
-                    ok && hit.is_pointer_button_down_on(),
-                );
-            } else if on || hover > 0. {
-                let fill = if on {
-                    colors.selected
-                } else {
-                    colors.hover.gamma_multiply(hover)
-                };
-                if !appearance::glass_surface(&painter, r, 16., fill) {
-                    let tint = appearance::ui_color(ui.ctx(), TINT);
-                    painter.rect_filled(r, 6, if on { tint } else { tint.gamma_multiply(hover) });
-                }
-            }
+            island_highlight(
+                &painter,
+                lens.shrink(2.),
+                on,
+                hover,
+                ok && hit.is_pointer_button_down_on(),
+            );
             if ok && hit.has_focus() {
                 painter.rect_stroke(
-                    if is_glass { lens.shrink(1.) } else { r },
-                    if is_glass {
-                        (ribbon_radius(lens) - 1.).round() as u8
-                    } else {
-                        6
-                    },
+                    lens.shrink(1.),
+                    (ribbon_radius(lens) - 1.).round() as u8,
                     Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
                     StrokeKind::Inside,
                 );
@@ -1100,25 +1123,27 @@ impl Studio {
             } else {
                 appearance::color(ui.ctx(), SLATE, colors.secondary_text)
             };
-            if is_glass {
-                // Vector strokes have a nonzero width, including at the nominal
-                // edge of the 20-point icon grid. Leave room for focus and rim.
-                let icon_box = Rect::from_center_size(pos2(x, RIBBON_ICON_Y), Vec2::splat(20.));
-                let shift = if e.icon == "attach" {
-                    vec2(-0.8, 0.4)
-                } else {
-                    Vec2::ZERO
-                };
-                icon(
-                    &painter.with_clip_rect(icon_box),
-                    e.icon,
-                    icon_box.center() + shift,
-                    RIBBON_ICON_SIZE,
-                    col,
-                );
+            // Vector strokes have a nonzero width, including at the nominal
+            // edge of the 20-point icon grid. Leave room for focus and rim.
+            let icon_box = Rect::from_center_size(pos2(x, RIBBON_ICON_Y), Vec2::splat(20.));
+            let shift = if e.icon == "attach" {
+                vec2(-0.8, 0.4)
             } else {
-                icon(&painter, e.icon, pos2(x, 103.), 20., col);
-            }
+                Vec2::ZERO
+            };
+            icon(
+                &painter.with_clip_rect(icon_box),
+                e.icon,
+                icon_box.center() + shift,
+                RIBBON_ICON_SIZE,
+                col,
+            );
+            #[cfg(test)]
+            appearance::record_layout(
+                ui.ctx(),
+                e.icon,
+                Rect::from_center_size(icon_box.center() + shift, Vec2::splat(RIBBON_ICON_SIZE)),
+            );
             let text_width = painter
                 .layout_no_wrap(e.label.to_owned(), FontId::proportional(12.4), col)
                 .size()
@@ -1200,17 +1225,15 @@ impl Studio {
         } else {
             self.zoom
         };
-        if is_glass {
-            glass_command(
-                &p,
-                box_at(w - 154., 96., 147., 33.),
-                16.5,
-                true,
-                false,
-                0.,
-                false,
-            );
-        }
+        toolbar_surface(
+            &p,
+            box_at(w - 154., 96., 147., 33.),
+            16.5,
+            true,
+            false,
+            0.,
+            false,
+        );
         if control(
             ui,
             box_at(w - 153., 92., 36., 41.),
@@ -1222,11 +1245,8 @@ impl Studio {
             *act = Some(Action::Zoom((zoom - 0.125).max(0.125)));
         }
         let r = box_at(w - 116., 96., 72., 32.);
-        if !is_glass {
-            header_pill(&p, r, 3);
-        }
         let zoom_hit = ui.interact(r, ui.id().with("zoom"), Sense::click());
-        if is_glass {
+        {
             let hover = appearance::hover(ui.ctx(), zoom_hit.id, zoom_hit.hovered());
             island_highlight(
                 &p,
@@ -1239,7 +1259,7 @@ impl Studio {
                 p.rect_stroke(
                     r.shrink(2.),
                     12,
-                    Stroke::new(1.5_f32, appearance::accent(ui.ctx())),
+                    Stroke::new(1.5_f32, appearance::ui_color(ui.ctx(), BLUE)),
                     StrokeKind::Inside,
                 );
             }
@@ -1342,18 +1362,22 @@ impl Studio {
                 (i, d, dirty, text, r)
             })
             .collect();
-        let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
-        if glass {
-            for (_, _, _, _, r) in &tabs {
-                glass_command(&p, r.shrink2(vec2(3., 4.)), 16., true, false, 0., false);
-            }
+        for (_, _, _, _, r) in &tabs {
+            toolbar_surface(&p, r.shrink2(vec2(3., 4.)), 16., true, false, 0., false);
         }
         if let Some((_, _, _, _, r)) = tabs.iter().find(|t| t.0 == self.active) {
             let bounds = r.shrink2(vec2(3., 4.));
             let lens = appearance::travel(ui.ctx(), "document-tabs", bounds);
-            if glass {
-                let clip = box_at(41., 138., (x - 41.).max(0.), 40.);
-                appearance::glass_surface(&p.with_clip_rect(clip), lens, 16., colors.selected);
+            let clip = box_at(41., 138., (x - 41.).max(0.), 40.);
+            let active = p.with_clip_rect(clip);
+            if !appearance::glass_surface(&active, lens, 16., colors.selected) {
+                active.rect_filled(lens, 16, colors.selected);
+                active.rect_stroke(
+                    lens,
+                    16,
+                    (1., appearance::ui_color(ui.ctx(), BLUE)),
+                    StrokeKind::Inside,
+                );
             }
         }
         for (i, d, dirty, text, r) in tabs {
@@ -1365,37 +1389,19 @@ impl Studio {
             let hit = ui.interact(body, ui.id().with(("document", d.id)), Sense::click());
             #[cfg(test)]
             appearance::record_layout(ui.ctx(), &text, r);
-            if (self.active == i && !glass) || (self.active != i && hit.hovered()) {
-                let fill =
-                    appearance::ui_color(ui.ctx(), if self.active == i { PAPER } else { TINT });
-                if !appearance::glass_surface(
-                    &p,
-                    r.shrink2(vec2(3., 4.)),
-                    16.,
-                    if self.active == i {
-                        colors.selected
-                    } else {
-                        colors.hover
-                    },
-                ) {
-                    p.rect_filled(r, 0, fill);
-                }
-            }
-            if !glass {
-                p.vline(r.right(), 138.0..=177., (1_f32, edge));
-            }
-            let color = appearance::color(ui.ctx(), INK, colors.text);
-            let (caption, mark) = document_title(&p, &d.name, dirty, title.width(), color);
-            let clipped = p.with_clip_rect(title);
-            let mut left = title.left_center();
-            for galley in [Some(caption), mark].into_iter().flatten() {
-                let area = Align2::LEFT_CENTER.anchor_size(left, galley.size());
-                left.x = area.right();
-                clipped.galley(area.min, galley, color);
+            let hover = appearance::hover(ui.ctx(), hit.id, self.active != i && hit.hovered());
+            if self.active != i && hover > 0. {
+                p.rect_filled(
+                    r.shrink2(vec2(4., 5.)),
+                    15,
+                    colors.hover.gamma_multiply(hover),
+                );
             }
             if hit.clicked() {
                 *act = Some(Action::Switch(i));
             }
+            let color = appearance::color(ui.ctx(), INK, colors.text);
+            let mut show_close = false;
             if i == self.active {
                 let button = ui.interact(
                     close,
@@ -1407,13 +1413,10 @@ impl Studio {
                 button.widget_info(|| {
                     WidgetInfo::labeled(WidgetType::Button, true, "Chiudi documento")
                 });
-                let hover = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
-                    appearance::hover(ui.ctx(), button.id, button.hovered())
-                } else {
-                    f32::from(button.hovered())
-                };
+                let hover = appearance::hover(ui.ctx(), button.id, button.hovered());
                 let center = close.center();
-                if ui.rect_contains_pointer(r) || button.has_focus() || hover > 0. {
+                show_close = ui.rect_contains_pointer(r) || button.has_focus() || hover > 0.;
+                if show_close {
                     if hover > 0. {
                         let alpha = if button.is_pointer_button_down_on() {
                             0.24
@@ -1431,6 +1434,15 @@ impl Studio {
                     *act = Some(Action::Close);
                 }
                 button.on_hover_text("Chiudi documento");
+            }
+            let bounds = tab_caption_bounds(r, show_close);
+            let (caption, mark) = document_title(&p, &d.name, dirty, bounds.width(), color);
+            let clipped = p.with_clip_rect(bounds);
+            let mut left = tab_caption_origin(bounds, &caption, mark.as_deref());
+            for galley in [Some(caption), mark].into_iter().flatten() {
+                let area = Align2::LEFT_CENTER.anchor_size(left, galley.size());
+                left.x = area.right();
+                clipped.galley(area.min, galley, color);
             }
             hit.on_hover_text(text);
         }
@@ -1510,10 +1522,28 @@ impl Studio {
                     glyph = BLUE;
                 }
             } else {
-                outline(&p, r, 3, if res.hovered() { TINT } else { WHITE });
+                let radius = (s * 24.).clamp(14., 24.).round() as u8;
+                outline(&p, r, radius, WHITE);
+                if hover > 0. {
+                    p.rect_filled(
+                        r,
+                        radius,
+                        appearance::ui_color(ui.ctx(), TINT).gamma_multiply(hover),
+                    );
+                    p.rect_stroke(
+                        r,
+                        radius,
+                        (
+                            1.,
+                            appearance::ui_color(ui.ctx(), BLUE).gamma_multiply(hover),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    glyph = BLUE;
+                }
             }
             if !id.is_empty() {
-                let lift = if glass && appearance::can_animate(ui.ctx()) {
+                let lift = if appearance::can_animate(ui.ctx()) {
                     hover * 1.6
                 } else {
                     0.
@@ -1573,37 +1603,16 @@ impl Studio {
                     );
                 }
             }
+            let (paper, signature) = home_accents(ui.ctx());
             for (dx, dy, size, color) in [
-                (
-                    -32.,
-                    35.,
-                    60.,
-                    appearance::color(
-                        ui.ctx(),
-                        Color32::from_rgb(245, 212, 214),
-                        Color32::from_rgb(245, 209, 184),
-                    ),
-                ),
+                (-32., 35., 60., paper),
                 (-34., -22., 81., WHITE),
-                (
-                    26.,
-                    0.,
-                    85.,
-                    appearance::color(
-                        ui.ctx(),
-                        Color32::from_rgb(220, 35, 38),
-                        Color32::from_rgb(204, 80, 27),
-                    ),
-                ),
+                (26., 0., 85., signature),
                 (-25., 4., 43., INK),
             ] {
                 p.rect_filled(
                     Rect::from_center_size(center + vec2(dx, dy), Vec2::splat(size)),
-                    if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
-                        12
-                    } else {
-                        4
-                    },
+                    12,
                     color,
                 );
             }
@@ -1645,13 +1654,8 @@ impl Studio {
         if ui
             .put(
                 btn,
-                Button::new(RichText::new("Apri un file").color(WHITE).size(14.)).fill(
-                    if cfg!(target_os = "macos") {
-                        appearance::primary(ui.ctx())
-                    } else {
-                        NAVY
-                    },
-                ),
+                Button::new(RichText::new("Apri un file").color(WHITE).size(14.))
+                    .fill(appearance::primary(ui.ctx())),
             )
             .clicked()
         {
@@ -2011,15 +2015,8 @@ impl Studio {
                                 Sense::hover(),
                             )
                             .0;
-                        if appearance::current(ctx) == appearance::ThemeMode::Glass {
-                            // Separate inset buttons rather than one clipped
-                            // shell touching the window edge and document tabs.
-                            ui.painter()
-                                .rect_filled(r, 0, appearance::palette(ctx).canvas);
-                        } else {
-                            appearance::record_region(ctx, r, 3., glass::Role::Floating);
-                            outline(ui.painter(), r, 3, WHITE);
-                        }
+                        ui.painter()
+                            .rect_filled(r, 0, appearance::palette(ctx).canvas);
                         for (j, &(ic, tip, cmd)) in buttons.iter().enumerate() {
                             if control(
                                 ui,
@@ -2058,33 +2055,13 @@ impl Studio {
                     };
                     let colors = appearance::palette(ctx);
                     let col = appearance::color(ctx, classic_col, colors.secondary_text);
-                    appearance::record_region(
-                        ctx,
-                        r,
-                        if appearance::current(ctx) == appearance::ThemeMode::Glass {
-                            18.
-                        } else {
-                            4.
-                        },
-                        glass::Role::Floating,
-                    );
+                    appearance::record_region(ctx, r, 18., glass::Role::Floating);
                     if !appearance::glass_surface(ui.painter(), r, 18., colors.status) {
                         ui.painter().rect(
                             r,
-                            4,
-                            if appearance::dark(ctx) {
-                                colors.status
-                            } else {
-                                Color32::from_white_alpha(232)
-                            },
-                            Stroke::new(
-                                1_f32,
-                                if appearance::dark(ctx) {
-                                    colors.edge
-                                } else {
-                                    Color32::from_gray(222)
-                                },
-                            ),
+                            18,
+                            colors.status,
+                            (1., colors.edge),
                             StrokeKind::Inside,
                         );
                     }
@@ -2184,7 +2161,7 @@ impl Studio {
                                 appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
                             ))
                             .inner_margin(7)
-                            .corner_radius(if is_glass { 18 } else { 9 })
+                            .corner_radius(18)
                             .shadow(if is_glass {
                                 epaint::Shadow {
                                     offset: [0, 7],
@@ -2299,19 +2276,7 @@ impl Studio {
                                             ("Copia", Action::Copy),
                                             ("Elimina", Action::Cmd("delete")),
                                         ] {
-                                            let response = if appearance::current(ui.ctx())
-                                                == appearance::ThemeMode::Glass
-                                            {
-                                                let width =
-                                                    if name.ends_with('%') { 85. } else { 215. };
-                                                ui.add_sized(
-                                                    [width, 25.],
-                                                    Button::selectable(false, name),
-                                                )
-                                            } else {
-                                                ui.button(name)
-                                            };
-                                            if response.clicked() {
+                                            if ui.button(name).clicked() {
                                                 *act = Some(command);
                                             }
                                         }
@@ -2357,7 +2322,7 @@ impl Studio {
                         appearance::record_region(
                             ctx,
                             toolbar.response.rect,
-                            if is_glass { 18. } else { 9. },
+                            18.,
                             glass::Role::Floating,
                         );
                     });
@@ -2381,13 +2346,7 @@ impl Studio {
                         } else {
                             NAVY
                         })
-                        .corner_radius(
-                            if appearance::current(ctx) == appearance::ThemeMode::Glass {
-                                14
-                            } else {
-                                4
-                            },
-                        )
+                        .corner_radius(14)
                         .inner_margin(9)
                         .show(ui, |ui| {
                             ui.set_max_width((w - 410.).max(250.));
@@ -2590,6 +2549,32 @@ mod separate_capsule_tests {
     use super::*;
 
     #[test]
+    fn home_artwork_and_open_button_share_the_chosen_accent() {
+        let ctx = Context::default();
+        for (index, choice) in [
+            optics::Accent::Amber,
+            optics::Accent::Blue,
+            optics::Accent::Teal,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            optics::capture_accent(&ctx, index);
+            for mode in [appearance::ThemeMode::Glass, appearance::ThemeMode::Classic] {
+                for dark in [false, true] {
+                    appearance::apply_theme(&ctx, mode, &Visuals::light(), true, dark);
+                    assert_eq!(
+                        home_accents(&ctx),
+                        (choice.reflection(dark), choice.ink(false))
+                    );
+                    assert_eq!(appearance::ui_color(&ctx, BLUE), choice.ink(dark));
+                    assert_eq!(appearance::palette(&ctx).selected, choice.tints(dark).1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn update_badge_reuses_account_hit_without_opening_the_updater_while_drawing() {
         for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
             for dark in [false, true] {
@@ -2652,6 +2637,59 @@ mod separate_capsule_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tab_names_and_unsaved_marks_share_the_pill_centre_until_close_appears() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        for scale in [1., 1.5, 2.] {
+            ctx.set_pixels_per_point(scale);
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    for width in [85., 93., 95.25, 137., 220.] {
+                        let tab = box_at(41., 138., width, 40.);
+                        let (_, close) = document_tab_parts(tab);
+                        for visible in [false, true] {
+                            let bounds = tab_caption_bounds(tab, visible);
+                            for name in [
+                                "A-origine",
+                                "B-prova-segni",
+                                "Documento di prova con un titolo molto lungo e accenti èé",
+                            ] {
+                                for dirty in [false, true] {
+                                    let (label, mark) = document_title(
+                                        ui.painter(),
+                                        name,
+                                        dirty,
+                                        bounds.width(),
+                                        INK,
+                                    );
+                                    let left =
+                                        tab_caption_origin(bounds, &label, mark.as_deref()).x;
+                                    let right = left
+                                        + label.size().x
+                                        + mark.as_ref().map_or(0., |g| g.size().x);
+                                    assert!(
+                                        left >= bounds.left() - 0.01
+                                            && right <= bounds.right() + 0.01
+                                    );
+                                    if visible {
+                                        assert!(right < close.left());
+                                    } else {
+                                        assert!(
+                                            ((left - tab.left()) - (tab.right() - right)).abs()
+                                                < 0.01
+                                        );
+                                    }
+                                    assert_eq!(dirty, mark.is_some());
+                                }
+                            }
+                        }
+                    }
+                });
+            });
         }
     }
 
@@ -2803,6 +2841,30 @@ mod separate_capsule_tests {
     }
 
     #[test]
+    fn page_tools_have_even_icon_pitch_and_legible_captions() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        let tools = &BARS[4][6..9];
+        assert_eq!(
+            tools.iter().map(|e| e.command).collect::<Vec<_>>(),
+            ["size", "margin", "images"]
+        );
+        assert_eq!(
+            tools[1].center - tools[0].center,
+            tools[2].center - tools[1].center
+        );
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                for pair in tools.windows(2) {
+                    let before = ribbon_content(ui.painter(), &pair[0], 0.);
+                    let after = ribbon_content(ui.painter(), &pair[1], 0.);
+                    assert!(after.left() - before.right() >= 12.);
+                }
+            });
+        });
+    }
+
+    #[test]
     fn ribbon_capsules_contain_the_full_caption_and_stay_separate() {
         let ctx = Context::default();
         setup_fonts(&ctx);
@@ -2929,6 +2991,43 @@ mod separate_capsule_tests {
         assert_eq!(regions.len(), 2);
         assert!(regions.iter().all(|region| region.rect.left() >= 3.));
         assert!(regions[0].rect.bottom() < regions[1].rect.top());
+    }
+
+    #[test]
+    fn file_home_and_quick_actions_use_matching_round_glass_in_both_home_states() {
+        let ctx = Context::default();
+        let classic = ctx.style().visuals.clone();
+        for selected in [true, false] {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                appearance::apply(ctx, appearance::ThemeMode::Glass, &classic, false);
+                appearance::begin_frame(ctx);
+                CentralPanel::default().show(ctx, |ui| {
+                    control(
+                        ui,
+                        box_at(134., 4., 40., 40.),
+                        "undo",
+                        "Annulla",
+                        false,
+                        false,
+                    );
+                    control(ui, box_at(9., 52., 32., 32.), "menu", "File", true, false);
+                    selectable_control(
+                        ui,
+                        box_at(41., 52., 32., 32.),
+                        "home",
+                        "Home",
+                        !selected,
+                        false,
+                        selected,
+                    );
+                });
+            });
+            let regions = appearance::regions(&ctx);
+            assert_eq!(regions.len(), 3);
+            assert!(regions.iter().all(|r| r.rect.size() == Vec2::splat(28.)));
+            assert_eq!(regions[1].rect.center(), pos2(25., 68.));
+            assert_eq!(regions[2].rect.center(), pos2(57., 68.));
+        }
     }
 
     #[test]

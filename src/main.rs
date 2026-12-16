@@ -483,6 +483,41 @@ enum Action {
     Redo,
 }
 
+impl Action {
+    // Anche a Home vuota docs contiene un segnaposto interno. Solo i flussi
+    // che non richiedono un documento possono partire da questo stato.
+    fn available_on_empty_home(&self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Open | Home
+                | Load(_)
+                | Choose(_)
+                | Submit
+                | Clear
+                | Cmd("menu"
+                    | "new"
+                    | "examples"
+                    | "convert"
+                    | "mergehome"
+                    | "clipboard"
+                    | "docx"
+                    | "xlsx"
+                    | "pptx"
+                    | "advanced_convert"
+                    | "batch"
+                    | "scan"
+                    | "scanocr"
+                    | "ocrimage"
+                    | "ocrsettings"
+                    | "settings"
+                    | "help"
+                    | "updates"
+                    | "updateaccess")
+        )
+    }
+}
+
 #[derive(Default)]
 struct UiState {
     mix: Vec<Element>,
@@ -850,6 +885,9 @@ impl Studio {
     }
 
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        if self.ui.empty && !action.available_on_empty_home() {
+            return Ok(());
+        }
         self.pause_update_installation();
         if self.ui.photo_editor.is_some() {
             return Err(
@@ -883,14 +921,6 @@ impl Studio {
         let i = self.active;
         let page = self.current().page;
         let data = self.current().history.current().clone();
-        if self.ui.empty
-            && !matches!(
-                &action,
-                Open | Home | Cmd(_) | Load(_) | Choose(_) | Submit | Clear | Tab(_)
-            )
-        {
-            return Ok(());
-        }
         let writable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
         self.error = false;
         if matches!(
@@ -1062,9 +1092,13 @@ impl Studio {
                 if !self.allow_close(ctx, false)? {
                     return Ok(());
                 }
+                self.docs[0] = Document::new("", self.engine.blank()?);
                 self.ui.home = true;
                 self.ui.empty = true;
-                self.docs[0] = Document::new("", self.engine.blank()?);
+                self.ui.menu = false;
+                self.ui.search_open = false;
+                self.ui.focus_search = false;
+                self.ui.zoom_menu = false;
                 self.view = None;
                 self.reset_page();
             }
@@ -1529,7 +1563,7 @@ impl Studio {
         if exit_full {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
-        result
+        result.filter(|action| !self.ui.empty || action.available_on_empty_home())
     }
 }
 impl Studio {

@@ -82,7 +82,7 @@ pub const BARS: [&[Entry]; 10] = [
         entry(308, "Inverti", "extract", "reverse", false),
         entry(362, "Sfondo", "bucket", "background", false),
         entry(435, "Dimensione", "size", "size", false),
-        entry(509, "Margine", "margin", "margin", false),
+        entry(517, "Margine", "margin", "margin", false),
         entry(599, "Esporta immagini", "photo", "images", false),
         entry(733, "Ritaglia pagina", "crop", "crop", false),
         entry(831, "Rimuovi taglio", "uncrop", "restore", false),
@@ -137,18 +137,6 @@ pub const BARS: [&[Entry]; 10] = [
         entry(283, "Immagine esterna", "photo", "ocrimage", false),
         entry(411, "Opzioni OCR", "ocr", "ocrsettings", false),
     ],
-];
-pub const SEPARATORS: [&[i32]; 10] = [
-    &[311, 659, 765, 868],
-    &[386, 621, 1043],
-    &[],
-    &[333, 456, 583, 1041, 1254, 1428],
-    &[669],
-    &[68, 290, 872, 972],
-    &[151, 270, 484, 606],
-    &[675, 807],
-    &[249, 370],
-    &[353],
 ];
 pub const HELP: &[(&str, &str)] = &[
     (

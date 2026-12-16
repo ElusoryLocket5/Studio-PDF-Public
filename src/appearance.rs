@@ -307,11 +307,11 @@ pub(super) fn motion(ctx: &Context, enabled: bool) {
 }
 
 pub(super) fn can_animate(ctx: &Context) -> bool {
-    current(ctx) == ThemeMode::Glass
-        && ctx.data(|d| {
-            d.get_temp::<bool>(Id::new("studio-motion"))
-                .unwrap_or(false)
-        })
+    // Both materials follow the same motion and accessibility settings.
+    ctx.data(|d| {
+        d.get_temp::<bool>(Id::new("studio-motion"))
+            .unwrap_or(false)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -351,18 +351,9 @@ pub(super) fn transition(ctx: &Context, slot: &'static str, key: usize) -> f32 {
 }
 
 pub(super) fn hover(ctx: &Context, id: Id, over: bool) -> f32 {
-    if current(ctx) == ThemeMode::Glass && !can_animate(ctx) {
-        return if over { 1. } else { 0. };
-    }
-    ctx.animate_bool_with_time(
-        id.with("hover"),
-        over,
-        if current(ctx) == ThemeMode::Glass {
-            0.12
-        } else {
-            0.10
-        },
-    )
+    // Snap the stored animation too when Reduce Motion changes mid-hover.
+    let duration = if can_animate(ctx) { 0.12 } else { 0. };
+    ctx.animate_bool_with_time(id.with("hover"), over, duration)
 }
 
 fn state_id() -> Id {
@@ -419,11 +410,7 @@ fn night_color(c: Color32, colors: Palette) -> Color32 {
 }
 
 pub(super) fn primary(ctx: &Context) -> Color32 {
-    if current(ctx) == ThemeMode::Glass {
-        super::optics::current(ctx).accent.ink(false)
-    } else {
-        super::BLUE
-    }
+    super::optics::current(ctx).accent.ink(false)
 }
 
 // Keep hit testing at the destination, including when a second click redirects a slide.
@@ -548,9 +535,11 @@ pub(super) fn inspector(ui: &egui::Ui) {
 
 pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
     let state = state(ctx);
+    if light == super::BLUE {
+        return accent(ctx);
+    }
     if state.mode == ThemeMode::Glass {
         match light {
-            super::BLUE => return accent(ctx),
             super::INK => return state.colors.text,
             super::SLATE => return state.colors.secondary_text,
             super::EDGE => return state.colors.edge,
@@ -575,7 +564,7 @@ pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
 
 pub(super) fn color(ctx: &Context, classic: Color32, glass: Color32) -> Color32 {
     let state = state(ctx);
-    if state.mode == ThemeMode::Glass && glass == super::BLUE {
+    if (state.mode == ThemeMode::Glass || classic == super::BLUE) && glass == super::BLUE {
         return accent(ctx);
     }
     if state.dark {
@@ -752,13 +741,8 @@ pub(super) fn apply_theme(
     dark: bool,
 ) {
     let mut colors = Palette::for_appearance(mode, opaque, dark);
-    let accent = if mode == ThemeMode::Glass {
-        let accent = super::optics::current(ctx).accent;
-        (colors.hover, colors.selected) = accent.tints(dark);
-        accent
-    } else {
-        super::optics::Accent::default()
-    };
+    let accent = super::optics::current(ctx).accent;
+    (colors.hover, colors.selected) = accent.tints(dark);
     let mut visuals = classic.clone();
     if mode == ThemeMode::Glass {
         // Optical white rims belong to the decorative glass, not to form
@@ -826,11 +810,7 @@ pub(super) fn apply_theme(
         visuals.widgets.open.weak_bg_fill = colors.selected;
     }
     if dark {
-        let focus = if mode == ThemeMode::Glass {
-            accent.ink(true)
-        } else {
-            night_color(super::BLUE, colors)
-        };
+        let focus = accent.ink(true);
         visuals.dark_mode = true;
         visuals.override_text_color = None;
         visuals.panel_fill = colors.panel;
@@ -996,7 +976,50 @@ mod tests {
         assert_eq!(sample(0.36, 3), 1.);
         motion(&ctx, true);
         apply(&ctx, ThemeMode::Classic, &Visuals::light(), false);
-        assert_eq!(sample(0.37, 4), 1.);
+        assert_eq!(sample(0.37, 4), 0.);
+        assert!((sample(0.465, 4) - 0.5).abs() < 0.01);
+        assert_eq!(sample(0.57, 4), 1.);
+    }
+
+    #[test]
+    fn both_materials_share_ribbon_glide_and_hover_timing() {
+        let sequence = |mode| {
+            let ctx = Context::default();
+            apply(&ctx, mode, &Visuals::light(), false);
+            let sample = |time, active, enabled| {
+                motion(&ctx, enabled);
+                let mut out = (0., Rect::NOTHING, 0.);
+                let _ = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let x = if active { 300. } else { 100. };
+                        let target = Rect::from_center_size(pos2(x, 14.), egui::vec2(80., 28.));
+                        out = (
+                            transition(ctx, "ribbon", usize::from(active)),
+                            travel(ctx, "modules", target),
+                            hover(ctx, Id::new("command"), active),
+                        );
+                    },
+                );
+                out
+            };
+            sample(0., false, true);
+            let start = sample(0.016, true, true);
+            let mid = sample(0.126, true, true);
+            let reduced = sample(0.13, false, false);
+            assert!(start.2 > 0. && start.2 < 1.);
+            assert!((mid.0 - 0.5).abs() < 0.001);
+            assert!(mid.1.center().x > 100. && mid.1.center().x < 300.);
+            assert_eq!(reduced.0, 1.);
+            assert_eq!(reduced.1.center().x, 100.);
+            assert_eq!(reduced.2, 0.);
+            assert_eq!(sample(0.14, false, true), reduced);
+            (start, mid, reduced)
+        };
+        assert_eq!(sequence(ThemeMode::Glass), sequence(ThemeMode::Classic));
     }
 
     #[test]

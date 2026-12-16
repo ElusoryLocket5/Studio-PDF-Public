@@ -46,7 +46,7 @@ impl State {
         ) {
             return true;
         }
-        if self.modal {
+        if self.modal || (!self.has_document && !matches!(id, "new" | "open")) {
             return self.text_input && is_text_command(id);
         }
         match id {
@@ -1026,6 +1026,19 @@ mod tests {
         assert!(!state.enabled("save"));
         assert!(!state.enabled("cut"));
         assert!(!state.enabled("paste"));
+        for id in ["new", "help", "settings", "updates", "updateaccess"] {
+            assert!(state.enabled(id));
+        }
+        let closed = State {
+            selected: true,
+            editable: true,
+            can_undo: true,
+            clipboard: true,
+            ..state
+        };
+        for id in ["search", "single", "copy", "paste", "undo", "character"] {
+            assert!(!closed.enabled(id));
+        }
         let text = State {
             text_input: true,
             modal: true,

@@ -325,6 +325,32 @@ fn unavailable(material: glass::Capabilities) -> Option<&'static str> {
     }
 }
 
+fn accent_controls(ui: &mut Ui, before: Optics, mut values: Optics) {
+    ui.horizontal_wrapped(|ui| {
+            ui.label("Colore dei comandi");
+            for (choice, label) in [(Accent::Amber,"Ambra"),(Accent::Blue,"Blu"),(Accent::Teal,"Giada")] {
+                ui.selectable_value(&mut values.accent, choice, label)
+                    .on_hover_text("Cambia il colore dei comandi e della Home in entrambi gli stili. I colori del PDF restano invariati.");
+            }
+        });
+    if values != before {
+        update(ui.ctx(), values);
+    }
+    flush_if_idle(ui.ctx());
+    if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(key().with("error"))) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+        if ui.button("Riprova il salvataggio").clicked() {
+            update(ui.ctx(), values);
+            flush(ui.ctx());
+        }
+    }
+}
+
+pub(super) fn classic_controls(ui: &mut Ui) {
+    let values = current(ui.ctx());
+    accent_controls(ui, values, values);
+}
+
 pub(super) fn controls(ui: &mut Ui) {
     ui.scope(|ui| {
         let mut values = current(ui.ctx());
@@ -404,24 +430,7 @@ pub(super) fn controls(ui: &mut Ui) {
                     );
                 });
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Colore dei comandi");
-            for (choice, label) in [(Accent::Amber,"Ambra"),(Accent::Blue,"Blu"),(Accent::Teal,"Giada")] {
-                ui.selectable_value(&mut values.accent, choice, label)
-                    .on_hover_text("Cambia solo i comandi Liquid Glass. I colori del PDF restano invariati.");
-            }
-        });
-        if values != before {
-            update(ui.ctx(), values);
-        }
-        flush_if_idle(ui.ctx());
-        if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(key().with("error"))) {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.button("Riprova il salvataggio").clicked() {
-                update(ui.ctx(), values);
-                flush(ui.ctx());
-            }
-        }
+        accent_controls(ui, before, values);
         if enabled {
             preview(ui);
         }

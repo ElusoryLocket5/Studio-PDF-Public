@@ -185,6 +185,9 @@ impl Studio {
         self.status = catalog::help(cmd).into();
     }
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
+        if self.ui.empty && !Action::Cmd(c).available_on_empty_home() {
+            return Ok(());
+        }
         if let Some(panel) = &self.ui.graphic {
             match c {
                 "delete" => return self.update_graphic(ctx, panel.index, GraphicEdit::Remove),
@@ -258,25 +261,6 @@ impl Studio {
         let n = self.view.as_ref().map_or(1, |v| v.pages);
         let view_only = self.view.as_ref().is_none_or(|v| v.read_only);
         self.ui.menu = false;
-        if self.ui.empty
-            && !matches!(
-                c,
-                "new"
-                    | "examples"
-                    | "convert"
-                    | "mergehome"
-                    | "docx"
-                    | "xlsx"
-                    | "pptx"
-                    | "ocrimage"
-                    | "ocrsettings"
-                    | "help"
-                    | "clipboard"
-                    | "menu"
-            )
-        {
-            return self.action(ctx, Action::Open);
-        }
         match c {
             "character" => {
                 if view_only {

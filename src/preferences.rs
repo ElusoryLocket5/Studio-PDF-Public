@@ -44,6 +44,8 @@ impl Studio {
                 }).small().color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)));
                 if chosen == appearance::ThemeMode::Glass {
                     optics::controls(ui);
+                } else {
+                    optics::classic_controls(ui);
                 }
                 ui.separator();
                 if let Some(recovery)=&mut self.recovery {

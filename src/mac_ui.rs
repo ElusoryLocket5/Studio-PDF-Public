@@ -115,6 +115,13 @@ impl Studio {
 
     fn native_action(&mut self, ctx: &Context, id: &'static str) -> Option<Action> {
         use Action::*;
+        // Un evento del menu può arrivare dopo la chiusura dell'ultima scheda.
+        if self.ui.empty
+            && !matches!(id, "open" | "quit" | "about" | "cancel")
+            && !Cmd(id).available_on_empty_home()
+        {
+            return None;
+        }
         Some(match id {
             "open" => Open,
             "save" => Save,
