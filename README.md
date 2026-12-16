@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.1.0/Studio-PDF-2.1.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.1.0 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.2.0/Studio-PDF-2.2.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.2.0 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.2.0
+
+In Compila e Firma → Riconosci campi puoi esaminare la pagina corrente, compilare campi PDF vuoti e trasformare righe o caselle riconosciute in campi modificabili. I suggerimenti usano il profilo locale solo quando li richiedi. Controlla l’anteprima e scegli Applica. Un solo Annulla ripristina la pagina.
+
+Il controllo confronta anche le aree esterne ai campi. Il riconoscimento esclude scansioni, moduli XFA dinamici e campi condivisi, protetti o già compilati.
 
 ### 2.1.0
 
