@@ -1,6 +1,8 @@
 //! Editor raster locale. Le coordinate sono pixel con origine in alto a sinistra.
 //! Il PDF viene modificato soltanto quando il chiamante applica l'immagine finale.
+mod cleanup;
 use crate::Result;
+pub use cleanup::{Scan, ScanMode};
 use image::{imageops, GrayImage, Luma, RgbaImage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

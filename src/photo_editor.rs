@@ -4,7 +4,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use studio_pdf::photo::{level_frame, suggested_level, Adjustments, Corners, Edge, Editor, FRAME};
+use studio_pdf::photo::{
+    level_frame, suggested_level, Adjustments, Corners, Edge, Editor, Scan, ScanMode, FRAME,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Target {
@@ -32,16 +34,25 @@ enum Tool {
     Erase,
     Restore,
     Heal,
+    ColorErase,
 }
 enum Operation {
     Preview,
     Filter(Filter),
     Reset,
     Edge(Edge),
+    CleanHalos,
+    EraseColor {
+        point: [u32; 2],
+        tolerance: u8,
+        connected: bool,
+        soft: bool,
+    },
     Crop([u32; 4]),
     Rotate,
     Stroke {
         tool: Tool,
+        blend: bool,
         source: [f32; 2],
         points: Vec<[f32; 2]>,
         radius: f32,
@@ -77,6 +88,7 @@ enum Panel {
 #[derive(Clone, Copy, PartialEq)]
 enum Filter {
     Adjust(Adjustments),
+    Scan(Scan),
     Rectify(Corners),
 }
 
@@ -84,6 +96,7 @@ impl Filter {
     fn apply(self, editor: &mut Editor) -> Result<()> {
         match self {
             Self::Adjust(values) => editor.adjust(values),
+            Self::Scan(values) => editor.clean_scan(values),
             Self::Rectify(points) => editor.rectify(points),
         }
     }
@@ -168,6 +181,7 @@ impl Preview {
                 let thumb = scaled(&source, 880);
                 let rendered = match filter {
                     Filter::Adjust(settings) => settings.apply(&thumb)?,
+                    Filter::Scan(settings) => settings.apply(&thumb)?,
                     Filter::Rectify(points) => {
                         studio_pdf::photo::preview_rectification(&thumb, points)?
                     }
@@ -199,6 +213,15 @@ pub(super) struct PhotoEditor {
     panel: Panel,
     preview: Preview,
     values: Adjustments,
+    scan: Option<Scan>,
+    blend: bool,
+    aligned: bool,
+    offset: Option<[f32; 2]>,
+    tolerance: u8,
+    connected: bool,
+    soft: bool,
+    magnify: bool,
+    lens: Option<([u32; 2], TextureHandle)>,
     angle: f32,
     perspective: bool,
     corners: Corners,
@@ -247,6 +270,13 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
             editor.reset();
             Ok(())
         }
+        Operation::CleanHalos => editor.clean_halos(),
+        Operation::EraseColor {
+            point,
+            tolerance,
+            connected,
+            soft,
+        } => editor.erase_color(point, tolerance, connected, soft),
         Operation::Edge(edge) => {
             editor.refine(edge);
             Ok(())
@@ -255,16 +285,18 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
         Operation::Rotate => editor.rotate_clockwise(),
         Operation::Stroke {
             tool,
+            blend,
             source,
             points,
             radius,
             opacity,
         } => match tool {
+            Tool::Clone if blend => editor.blend_stroke(source, &points, radius, opacity),
             Tool::Clone => editor.clone_stroke(source, &points, radius, opacity),
             Tool::Erase => editor.erase_stroke(&points, radius, opacity),
             Tool::Restore => editor.restore_stroke(&points, radius, opacity),
             Tool::Heal => editor.heal_stroke(&points, radius, opacity),
-            Tool::Crop => Ok(()),
+            Tool::Crop | Tool::ColorErase => Ok(()),
         },
         Operation::Background => {
             let mask = photo_background::remove_background(editor.image())?;
@@ -304,6 +336,15 @@ impl PhotoEditor {
             panel: Panel::Retouch,
             preview: Preview::default(),
             values: Adjustments::default(),
+            scan: None,
+            blend: false,
+            aligned: false,
+            offset: None,
+            tolerance: 32,
+            connected: true,
+            soft: true,
+            magnify: false,
+            lens: None,
             angle: 0.,
             perspective: false,
             corners: FRAME,
@@ -391,9 +432,11 @@ impl PhotoEditor {
                     | Operation::Filter(Filter::Rectify(_))
             ) {
                 self.clone_source = None;
+                self.offset = None;
                 self.choosing_source = self.tool == Tool::Clone;
             }
             self.gesture = None;
+            self.lens = None;
             self.crop = None;
             self.launch(ctx, Input::Edit(editor, operation));
         }
@@ -419,6 +462,7 @@ impl PhotoEditor {
         if let Some(editor) = &completed.editor {
             if self.pixels != editor.pixels() {
                 self.clone_source = None;
+                self.offset = None;
             }
             self.pixels = editor.pixels();
         }
@@ -473,9 +517,26 @@ impl PhotoEditor {
                     modifiers,
                 } if rect.contains(pos) => {
                     let point = self.pixel(rect, pos);
+                    if self.tool == Tool::ColorErase {
+                        let point = [
+                            (point[0] as u32).min(self.pixels[0] - 1),
+                            (point[1] as u32).min(self.pixels[1] - 1),
+                        ];
+                        self.queue(
+                            ctx,
+                            Operation::EraseColor {
+                                point,
+                                tolerance: self.tolerance,
+                                connected: self.connected,
+                                soft: self.soft,
+                            },
+                        );
+                        return;
+                    }
                     if self.tool == Tool::Clone
                         && (modifiers.alt || self.choosing_source || self.clone_source.is_none())
                     {
+                        self.offset = None;
                         self.clone_source = Some([
                             point[0].min(self.pixels[0].saturating_sub(1) as f32),
                             point[1].min(self.pixels[1].saturating_sub(1) as f32),
@@ -490,6 +551,11 @@ impl PhotoEditor {
                             self.error =
                                 Some("Scegli prima l’origine con ⌥ clic (Alt clic).".into());
                         } else {
+                            if self.tool == Tool::Clone && self.aligned && self.offset.is_none() {
+                                self.offset = self
+                                    .clone_source
+                                    .map(|s| [s[0] - point[0], s[1] - point[1]]);
+                            }
                             self.gesture = Some(Gesture::Stroke(vec![point]));
                         }
                     }
@@ -525,7 +591,11 @@ impl PhotoEditor {
                                 ctx,
                                 Operation::Stroke {
                                     tool: self.tool,
-                                    source: self.clone_source.unwrap_or(point),
+                                    blend: self.blend,
+                                    source: self.offset.map_or_else(
+                                        || self.clone_source.unwrap_or(point),
+                                        |v| [points[0][0] + v[0], points[0][1] + v[1]],
+                                    ),
                                     points,
                                     radius: self.radius,
                                     opacity: self.opacity,
@@ -543,6 +613,7 @@ impl PhotoEditor {
 
     fn filter(&self) -> Option<Filter> {
         match self.panel {
+            Panel::Adjust if self.scan.is_some() => self.scan.map(Filter::Scan),
             Panel::Adjust if self.values != Adjustments::default() => {
                 Some(Filter::Adjust(self.values))
             }
@@ -556,6 +627,7 @@ impl PhotoEditor {
 
     fn clear_filter(&mut self) {
         self.values = Adjustments::default();
+        self.scan = None;
         self.angle = 0.;
         self.corners = FRAME;
         self.corner_drag = None;
@@ -632,7 +704,38 @@ impl PhotoEditor {
     fn filters(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().slider_width = 138.;
-        if self.panel == Panel::Adjust {
+        if let Some(scan) = &mut self.scan {
+            ui.label(RichText::new("Ottimizza scansione").strong());
+            ui.small(
+                "Riduci le ombre della carta. Usa Colore per mantenere timbri e firme colorati.",
+            );
+            for (mode, label) in [
+                (ScanMode::Color, "Colore"),
+                (ScanMode::Gray, "Scala di grigi"),
+                (ScanMode::Binary, "Bianco e nero"),
+            ] {
+                let response = ui.radio_value(&mut scan.mode, mode, label);
+                #[cfg(test)]
+                interaction::record(ui, label, response.rect);
+                #[cfg(not(test))]
+                let _ = response;
+            }
+            ui.label("Schiarisci carta");
+            ui.add(Slider::new(&mut scan.strength, 0..=100).suffix(" %"));
+            if scan.mode == ScanMode::Binary {
+                ui.label("Soglia testo");
+                ui.add(Slider::new(&mut scan.threshold, 1..=254));
+                ui.small("Aumenta la soglia per includere i tratti più chiari.");
+            }
+        } else if self.panel == Panel::Adjust {
+            if button(
+                ui,
+                "Ottimizza scansione…",
+                self.values == Adjustments::default(),
+            ) {
+                self.scan = Some(Scan::default());
+                self.error = None;
+            }
             for (name, value, min, max) in [
                 ("Luminosità", &mut self.values.brightness, -100., 100.),
                 ("Contrasto", &mut self.values.contrast, -100., 100.),
@@ -816,6 +919,11 @@ impl PhotoEditor {
                 "Rimuovi oggetto",
                 "Dipingi su un piccolo difetto per ricostruire il colore dai pixel circostanti.",
             ),
+            (
+                Tool::ColorErase,
+                "Sfondo per colore",
+                "Fai clic su uno sfondo uniforme per renderlo trasparente.",
+            ),
         ] {
             let enabled =
                 (tool != Tool::Crop || !self.locked) && (self.crop.is_none() || tool == Tool::Crop);
@@ -849,11 +957,26 @@ impl PhotoEditor {
             if button(ui, "Annulla selezione", self.crop.is_some()) {
                 self.crop = None;
             }
+        } else if self.tool == Tool::ColorErase {
+            ui.label("Fai clic sul colore da rimuovere.");
+            ui.label("Tolleranza colore");
+            ui.add(Slider::new(&mut self.tolerance, 0..=160));
+            ui.checkbox(&mut self.connected, "Solo zone collegate");
+            ui.checkbox(&mut self.soft, "Bordo sfumato");
+            if !self.connected {
+                ui.small("Il colore verrà tolto anche dalle zone separate della foto.");
+            }
         } else {
             if self.tool == Tool::Clone {
                 if button(ui, "Scegli area da copiare", true) {
                     self.choosing_source = true;
                 }
+                ui.checkbox(&mut self.blend, "Adatta colore e luce")
+                    .on_hover_text(
+                        "Mantiene la trama copiata e la adatta al colore dei bordi del ritocco.",
+                    );
+                if ui.checkbox(&mut self.aligned,"Mantieni distanza")
+                    .on_hover_text("Continua dal punto di origine relativo anche dopo aver rilasciato il mouse.").changed() {self.offset=None;}
                 ui.label(if self.choosing_source {
                     RichText::new("Fai clic sulla zona da copiare.").color(appearance::ui_color(ui.ctx(),BLUE))
                 } else {
@@ -874,6 +997,10 @@ impl PhotoEditor {
             let mut percent = self.opacity * 100.;
             ui.add(Slider::new(&mut percent, 5.0..=100.0).suffix(" %"));
             self.opacity = percent / 100.;
+        }
+        if self.tool != Tool::Crop {
+            ui.checkbox(&mut self.magnify, "Lente di precisione")
+                .on_hover_text("Mostra i pixel della foto attorno al puntatore.");
         }
         ui.separator();
         if button(ui, "Ruota a destra", !self.locked && self.crop.is_none()) {
@@ -901,6 +1028,10 @@ impl PhotoEditor {
                 }
             }
         });
+        if button(ui, "Pulisci aloni", self.crop.is_none()) {
+            self.queue(&ctx, Operation::CleanHalos);
+        }
+        ui.small("Corregge il colore dei margini semitrasparenti senza cambiare la sagoma.");
     }
 
     fn footer(&mut self, ui: &mut Ui, outcome: &mut Outcome) {
@@ -957,6 +1088,83 @@ impl PhotoEditor {
             self.queue(ctx, Operation::Undo);
         }
     }
+    fn magnifier(&mut self, ui: &Ui, rect: Rect, outer: Rect, pos: Pos2) {
+        let Some(editor) = &self.working else {
+            return;
+        };
+        let [px, py] = self.pixel(rect, pos);
+        let x = (px as u32).min(self.pixels[0] - 1);
+        let y = (py as u32).min(self.pixels[1] - 1);
+        // Use the full-resolution image. On small photos the fitted preview
+        // may already exceed 3×, so aim for twice the current scale.
+        let scale = rect.width() / self.pixels[0] as f32;
+        let side = ((135. / (2. * scale).max(3.)).floor() as u32).max(3) | 1;
+        if self
+            .lens
+            .as_ref()
+            .is_none_or(|(last, texture)| *last != [x, y] || texture.size()[0] != side as usize)
+        {
+            let region = ::image::RgbaImage::from_fn(side, side, |i, j| {
+                let sx = (x + i).wrapping_sub(side / 2);
+                let sy = (y + j).wrapping_sub(side / 2);
+                editor
+                    .image()
+                    .get_pixel_checked(sx, sy)
+                    .copied()
+                    .unwrap_or(::image::Rgba([0, 0, 0, 0]))
+            });
+            let bitmap = bitmap(&region);
+            if let Some((point, texture)) = &mut self.lens {
+                texture.set(bitmap, TextureOptions::NEAREST);
+                *point = [x, y];
+            } else {
+                self.lens = Some((
+                    [x, y],
+                    ui.ctx()
+                        .load_texture("Lente ritocco foto", bitmap, TextureOptions::NEAREST),
+                ));
+            }
+        }
+        let Some((_, texture)) = &self.lens else {
+            return;
+        };
+        let size = 135_f32.min(outer.height() - 8.).min(outer.width() * 0.43);
+        if size < 45. {
+            return;
+        }
+        let offset = if pos.x > outer.center().x { -1. } else { 1. } * (size / 2. + 18.);
+        let center = outer.shrink(size / 2. + 3.).clamp(pos + vec2(offset, 0.));
+        let lens = Rect::from_center_size(center, Vec2::splat(size));
+        ui.painter().rect_filled(lens, 0., WHITE);
+        let tile = size / 10.;
+        for j in 0..10 {
+            for i in 0..10 {
+                if (i + j) % 2 == 0 {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            lens.min + vec2(i as f32, j as f32) * tile,
+                            Vec2::splat(tile),
+                        ),
+                        0.,
+                        Color32::from_gray(217),
+                    );
+                }
+            }
+        }
+        ui.painter().image(
+            texture.id(),
+            lens,
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            WHITE,
+        );
+        ui.painter()
+            .rect_stroke(lens, 0., Stroke::new(2_f32, BLUE), StrokeKind::Inside);
+        ui.painter()
+            .circle_stroke(center, 4., Stroke::new(2_f32, WHITE));
+        ui.painter()
+            .circle_stroke(center, 4., Stroke::new(1_f32, BLUE));
+    }
+
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
         let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter()
@@ -1084,8 +1292,34 @@ impl PhotoEditor {
             );
         }
         if let Some(source) = self.clone_source.filter(|_| self.tool == Tool::Clone) {
-            ui.painter()
-                .circle_stroke(to_screen(source), 7., Stroke::new(2.0_f32, BLUE));
+            let origin = match (&self.gesture, self.offset, response.hover_pos()) {
+                (Some(Gesture::Stroke(points)), _, _) if !points.is_empty() => {
+                    let first = points[0];
+                    let last = points[points.len() - 1];
+                    let offset = self
+                        .offset
+                        .unwrap_or([source[0] - first[0], source[1] - first[1]]);
+                    [last[0] + offset[0], last[1] + offset[1]]
+                }
+                (_, Some(offset), Some(at)) if !self.choosing_source => {
+                    let point = self.pixel(rect, at);
+                    [point[0] + offset[0], point[1] + offset[1]]
+                }
+                _ => source,
+            };
+            let anchor = to_screen(origin);
+            if rect.contains(anchor) {
+                ui.painter()
+                    .circle_stroke(anchor, 7., Stroke::new(2.0_f32, BLUE));
+                ui.painter().line_segment(
+                    [anchor - vec2(4., 0.), anchor + vec2(4., 0.)],
+                    Stroke::new(1.0_f32, BLUE),
+                );
+                ui.painter().line_segment(
+                    [anchor - vec2(0., 4.), anchor + vec2(0., 4.)],
+                    Stroke::new(1.0_f32, BLUE),
+                );
+            }
         }
         if let Some(Gesture::Stroke(points)) = &self.gesture {
             for point in points {
@@ -1101,9 +1335,16 @@ impl PhotoEditor {
             if let Some(position) = response.hover_pos() {
                 ui.painter().circle_stroke(
                     position,
-                    (self.radius * scale).max(2.),
+                    if self.tool == Tool::ColorErase {
+                        5.
+                    } else {
+                        (self.radius * scale).max(2.)
+                    },
                     Stroke::new(1.0_f32, BLUE),
                 );
+                if self.magnify && !self.busy() {
+                    self.magnifier(ui, rect, outer, position);
+                }
             }
         }
         if self.busy() {
@@ -1892,6 +2133,116 @@ mod tests {
             .engine
             .photo_image(pilot.studio.selected.as_ref().unwrap())?;
         assert_eq!(photo.get_pixel(4, 4)[3], 153);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn scan_and_color_selection_work_in_the_modal_without_intermediate_pdf_writes() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        let before = pilot.studio.current().history.current().clone();
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.click("Sfondo per colore");
+        pilot.studio.ui.photo_editor.as_mut().unwrap().magnify = true;
+        pilot.frame(vec![]);
+        pilot.click("Anteprima foto");
+        pilot.ready();
+        let working = pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap();
+        assert_eq!(working.image().get_pixel(80, 40)[3], 0);
+        assert_eq!(working.image().get_pixel(1, 1)[3], 255);
+        pilot.key(Key::Z, Modifiers::COMMAND);
+        pilot.ready();
+        pilot.click("Regola");
+        pilot.frame(vec![]);
+        pilot.click("Ottimizza scansione…");
+        pilot.frame(vec![]);
+        pilot.click("Bianco e nero");
+        pilot.frame(vec![]);
+        pilot.click("Conferma regolazioni");
+        pilot.ready();
+        assert!(Arc::ptr_eq(
+            &before,
+            pilot.studio.current().history.current()
+        ));
+        let working = pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap();
+        assert!(working
+            .image()
+            .pixels()
+            .all(|p| p[0] == p[1] && p[1] == p[2] && (p[0] == 0 || p[0] == 255)));
+        pilot.click("Applica foto");
+        assert!(!Arc::ptr_eq(
+            &before,
+            pilot.studio.current().history.current()
+        ));
+        pilot.studio.action(&pilot.ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(
+            &before,
+            pilot.studio.current().history.current()
+        ));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn aligned_clone_tracks_multiple_strokes_and_loupe_uses_original_pixels() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.click("Clona una zona");
+        let preview = pilot.canvas();
+        let location =
+            |x: f32, y: f32| preview.min + vec2((x + 0.5) / 160., (y + 0.5) / 80.) * preview.size();
+        let state = pilot.studio.ui.photo_editor.as_mut().unwrap();
+        state.aligned = true;
+        state.magnify = true;
+        state.radius = 3.;
+        let original = state.working.as_ref().unwrap().image().clone();
+        let source = location(20., 20.);
+        pilot.frame(vec![Event::PointerMoved(source)]);
+        assert!(pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .lens
+            .is_some());
+        pilot.drag(source, source);
+        for x in [90u32, 120] {
+            let at = location(x as f32, 40.);
+            pilot.drag(at, at);
+            pilot.ready();
+            let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+            let image = state.working.as_ref().unwrap().image();
+            assert_eq!(image.get_pixel(x, 40), original.get_pixel(x - 70, 20));
+        }
+        pilot.key(Key::Z, Modifiers::COMMAND);
+        pilot.ready();
+        assert!(pilot
+            .studio
+            .ui
+            .photo_editor
+            .as_ref()
+            .unwrap()
+            .offset
+            .is_none());
         Ok(())
     }
 
