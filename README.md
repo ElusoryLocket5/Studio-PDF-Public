@@ -63,6 +63,10 @@ Il salvataggio rileva anche modifiche esterne della stessa lunghezza. Il recuper
 
 Le foto conservano il blocco delle dimensioni dopo le modifiche al testo e al ripristino della sessione. Una volta riattivate le proporzioni, i bordi riprendono subito il rapporto originale. Avviso più chiaro per i caratteri incompatibili.
 
+### 1.1.0
+
+In Paragrafo puoi formattare una parola o una selezione dalla barra dei caratteri, giustificare il testo e impostare rientri, elenchi puntati e numerati. Il recupero conserva gli stili della bozza. Nel PDF definitivo i segmenti restano oggetti di testo distinti.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
