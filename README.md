@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.3.0/Studio-PDF-2.3.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.3.0 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.4.0/Studio-PDF-2.4.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.4.0 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,18 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.4.0
+
+Aggiungi testo resta attivo dopo Invio. Fai clic dove vuoi scrivere la prossima riga. Per uscire, premi di nuovo Aggiungi testo oppure usa Esc. Il secondo clic sul pulsante conferma la riga, Esc annulla quella ancora in modifica. Puoi digitare e correggere più spazi consecutivi.
+
+Anche gli strumenti compatibili per commenti, disegno, campi modulo, spunte e croci restano attivi per altri inserimenti. Ogni inserimento ha il proprio Annulla. La posa delle firme resta singola per evitare duplicati accidentali.
+
+In Modifica immagine usa le frecce a sinistra di Larghezza e Altezza per cambiare subito la misura di un punto, pixel o centimetro. Puoi anche digitare un valore con la virgola e confermare con Invio, passando a un altro campo o scegliendo Applica. Mantieni proporzioni collega le due misure. Ogni modifica confermata può essere annullata.
+
+Dal Finder seleziona uno o più PDF e scegli Servizi → Elabora in lotto con Studio PDF… Controlla l’elenco, scegli l’operazione e premi Avvia. Se necessario, abilita il servizio in Impostazioni di Sistema → Tastiera → Abbreviazioni da tastiera → Servizi.
+
+Nel pannello In lotto → Finder e Comandi Rapidi trovi uno script da copiare nell’azione Esegui script shell. Passa i file come argomenti. Puoi comprimere, estrarre testo oppure esportare in Word, Excel e PowerPoint, come testo o immagini. Ogni esecuzione crea una cartella separata per i risultati e lascia intatti gli originali.
 
 ### 2.3.0
 
