@@ -263,7 +263,7 @@ impl Studio {
             .filter(|_| !settings_open)
             .and_then(|edit| {
                 let output = if edit.is_paragraph() {
-                    edit.paragraph_window(ui.ctx(), view, action);
+                    edit.paragraph_window(ui.ctx(), view, self.ui.style, action);
                     None
                 } else {
                     Some(edit.input(ui, &canvas, self.ui.style, action))

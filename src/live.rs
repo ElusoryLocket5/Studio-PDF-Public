@@ -1,7 +1,7 @@
 //! Modifica sul foglio. Il PDF temporaneo è anche quello che verrà confermato.
 //! I fotogrammi senza cambiamenti riutilizzano la texture e i dati dei caratteri.
 use super::*;
-use studio_pdf::{Alignment, LineGeometry, Paragraph, ParagraphEdit};
+use studio_pdf::{Alignment, InlineStyle, LineGeometry, ListKind, Paragraph, ParagraphEdit};
 
 pub(super) fn editor_id() -> Id {
     Id::new("riga-in-modifica")
@@ -30,6 +30,7 @@ pub(super) struct Edit {
     pub(super) new: String,
     pub(super) marks: [bool; 3],
     focus: bool,
+    selection: Option<std::ops::Range<usize>>,
     draft: Option<Draft>,
     paragraph: Option<Paragraph>,
 }
@@ -92,6 +93,7 @@ impl Edit {
             if !options.width.is_finite()
                 || !(4.0..=100_000.).contains(&options.width)
                 || !(1.0..=3.).contains(&options.spacing)
+                || !options.valid_runs(saved.new.chars().count())
                 || options.following.len() > 127
             {
                 return Err("Dimensioni del paragrafo non valide nella bozza.".into());
@@ -117,6 +119,7 @@ impl Edit {
             original_style: style,
             original_layout: layout,
             focus: true,
+            selection: None,
             draft: None,
             paragraph: None,
         }
@@ -130,6 +133,11 @@ impl Edit {
                 && self.paragraph.as_ref().is_none_or(|o| {
                     o.following.is_empty()
                         && o.alignment == Alignment::Left
+                        && o.spans.is_empty()
+                        && o.list == ListKind::None
+                        && o.indent == 0.
+                        && o.first_indent == 0.
+                        && o.right_indent == 0.
                         && o.width
                             >= self.original_layout.bounds[2]
                                 - self.original_layout.anchor[0]
@@ -476,7 +484,14 @@ impl Edit {
             Typeface::Regular
         };
         choices.push(base.with_traits(current.bold(), current.italic()));
-        for family in ["Arial", "Times New Roman", "Verdana", "Arial Unicode MS"] {
+        for family in [
+            "Arial",
+            "Times New Roman",
+            "Verdana",
+            "Arial Unicode MS",
+            "Noto Sans",
+            "DejaVu Sans",
+        ] {
             if let Some(font) = studio_pdf::fonts::installed()
                 .iter()
                 .filter(|f| f.family == family && f.unavailable.is_none())
@@ -559,10 +574,60 @@ impl Edit {
         })
     }
 
+    pub(super) fn selected_format(&self, base: InlineStyle) -> InlineStyle {
+        match (&self.paragraph, &self.selection) {
+            (Some(p), Some(range)) if range.len() < self.new.chars().count() => {
+                p.style_at(range.start, base)
+            }
+            _ => base,
+        }
+    }
+
+    pub(super) fn apply_format(
+        &mut self,
+        base: InlineStyle,
+        before: InlineStyle,
+        after: InlineStyle,
+    ) -> bool {
+        let Some(options) = self.paragraph.as_mut() else {
+            return false;
+        };
+        let len = self.new.chars().count();
+        let range = self
+            .selection
+            .clone()
+            .filter(|r| r.end <= len && !r.is_empty())
+            .unwrap_or(0..len);
+        let partial = range.len() < len;
+        if !partial && options.spans.is_empty() {
+            return false;
+        }
+        let mut paints = options.styles(len, base);
+        for target in &mut paints[range] {
+            if before.style.face != after.style.face {
+                target.style.face = after.style.face;
+            }
+            if before.style.size != after.style.size {
+                target.style.size = after.style.size;
+            }
+            if before.style.rgb != after.style.rgb {
+                target.style.rgb = after.style.rgb;
+            }
+            for i in 0..3 {
+                if before.marks[i] != after.marks[i] {
+                    target.marks[i] = after.marks[i];
+                }
+            }
+        }
+        options.set_styles(&paints, if partial { base } else { after });
+        partial
+    }
+
     pub(super) fn paragraph_window(
         &mut self,
         ctx: &Context,
         view: &View,
+        style: TextStylePdf,
         action: &mut Option<Action>,
     ) {
         let next = self.next_row(view);
@@ -594,13 +659,14 @@ impl Edit {
             .collapsible(false)
             .resizable(false)
             .default_pos(initial)
-            .max_height((bounds.height()-90.).max(240.))
+            .max_height((bounds.height() - 90.).max(240.))
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(7., 9.);
-                ui.label("Scrivi qui e controlla l’anteprima sulla pagina.");
-                let response = ScrollArea::vertical()
+                ui.label("Seleziona le parole e usa la barra Carattere.");
+                let previous = (!options.spans.is_empty()).then(|| self.new.clone());
+                let output = ScrollArea::vertical()
                     .id_salt("testo-paragrafo-scroll")
                     .max_height(154.)
                     .auto_shrink([false, true])
@@ -612,9 +678,17 @@ impl Edit {
                             .font(FontId::proportional(15.))
                             .hint_text("Invio inserisce una nuova riga")
                             .show(ui)
-                            .response
                     })
                     .inner;
+                let response = output.response;
+                if self.focus {
+                    self.selection = None;
+                } else if response.has_focus() {
+                    self.selection = output
+                        .cursor_range
+                        .map(|r| r.as_sorted_char_range())
+                        .filter(|r| !r.is_empty());
+                }
                 #[cfg(test)]
                 interaction::record(ui, "testo-paragrafo", response.rect);
                 if self.focus {
@@ -634,6 +708,16 @@ impl Edit {
                             .replace("\r\n", "\n")
                             .replace('\r', "\n")
                             .replace('\t', "    ");
+                    }
+                    if let Some(old) = previous {
+                        options.rebase(
+                            &old,
+                            &self.new,
+                            InlineStyle {
+                                style,
+                                marks: self.marks,
+                            },
+                        );
                     }
                     ctx.request_repaint();
                 }
@@ -664,15 +748,26 @@ impl Edit {
                 }
                 if !options.following.is_empty() {
                     let count = 1 + options.following.len();
-                    ui.small(format!("{count} righe selezionate, un solo stile."));
+                    ui.small(format!("{count} righe incluse nel paragrafo."));
                 }
                 ui.separator();
                 paragraph_controls(ui, options, limit);
                 if overlap {
                     let hint = "Nella colonna c’è altro testo. Verifica le sovrapposizioni.";
-                    ui.colored_label(if ui.visuals().dark_mode {ui.visuals().warn_fg_color} else {Color32::from_rgb(157, 69, 0)}, hint);
+                    ui.colored_label(
+                        if ui.visuals().dark_mode {
+                            ui.visuals().warn_fg_color
+                        } else {
+                            Color32::from_rgb(157, 69, 0)
+                        },
+                        hint,
+                    );
                 } else {
-                    ui.small("La barra in alto cambia lo stile del paragrafo. Le altre righe restano fisse.");
+                    if let Some(range) = &self.selection {
+                        ui.small(format!("Stile su {} caratteri selezionati.", range.len()));
+                    } else {
+                        ui.small("Senza selezione lo stile si applica al paragrafo.");
+                    }
                 }
                 ui.separator();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -687,7 +782,11 @@ impl Edit {
                     if ui.button("Annulla").clicked() {
                         *action = Some(Action::Clear);
                     }
-                    let single = options.following.is_empty() && !self.new.contains('\n');
+                    let single = options.spans.is_empty()
+                        && options.list == ListKind::None
+                        && options.indent + options.first_indent + options.right_indent == 0.
+                        && options.following.is_empty()
+                        && !self.new.contains('\n');
                     if single && ui.button("Riga singola").clicked() {
                         open = false;
                     }
@@ -747,13 +846,44 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
             );
             ui.end_row();
         });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (value, label) in [
-            (Alignment::Left, "A sinistra"),
-            (Alignment::Center, "Al centro"),
-            (Alignment::Right, "A destra"),
+            (Alignment::Left, "Sinistra"),
+            (Alignment::Center, "Centro"),
+            (Alignment::Right, "Destra"),
+            (Alignment::Justify, "Giustificato"),
         ] {
             ui.selectable_value(&mut options.alignment, value, label);
         }
+    });
+
+    ui.collapsing("Rientri ed elenchi", |ui| {
+        Grid::new("rientri-paragrafo").show(ui, |ui| {
+            for (name, value) in [
+                ("Sinistro", &mut options.indent),
+                ("Destro", &mut options.right_indent),
+                ("Prima riga", &mut options.first_indent),
+            ] {
+                ui.label(name);
+                ui.add(
+                    DragValue::new(value)
+                        .speed(1.)
+                        .range(0.0..=limit)
+                        .max_decimals(1)
+                        .suffix(" pt"),
+                );
+                ui.end_row();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (value, name) in [
+                (ListKind::None, "Nessuno"),
+                (ListKind::Bullet, "Punti"),
+                (ListKind::Number, "Numeri"),
+            ] {
+                ui.selectable_value(&mut options.list, value, name);
+            }
+        });
+        ui.small("Invio inizia una voce. Il testo va a capo automaticamente.");
     });
 }

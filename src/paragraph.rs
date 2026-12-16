@@ -8,6 +8,75 @@ pub enum Alignment {
     Left,
     Center,
     Right,
+    Justify,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum ListKind {
+    #[default]
+    None,
+    Bullet,
+    Number,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct InlineStyle {
+    pub style: Style,
+    pub marks: [bool; 3],
+}
+
+// egui indicizza per valori scalari Unicode. Si salva il nome PostScript, mai un ID temporaneo.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpan {
+    start: usize,
+    end: usize,
+    font: String,
+    installed: bool,
+    size: f32,
+    rgb: [u8; 3],
+    marks: [bool; 3],
+}
+
+impl TextSpan {
+    fn new(start: usize, end: usize, paint: InlineStyle) -> Self {
+        let face = paint.style.face;
+        let installed = match face {
+            Typeface::System(id) | Typeface::Document(id) => fonts::installed().get(id as usize),
+            _ => None,
+        };
+        Self {
+            start,
+            end,
+            font: installed.map_or_else(|| face.label().to_owned(), |f| f.postscript.clone()),
+            installed: installed.is_some(),
+            size: paint.style.size,
+            rgb: paint.style.rgb,
+            marks: paint.marks,
+        }
+    }
+
+    fn paint(&self) -> InlineStyle {
+        let face = if self.installed {
+            fonts::installed()
+                .iter()
+                .find(|f| f.postscript == self.font)
+                .map_or_else(
+                    || Typeface::from_name(&self.font),
+                    |f| Typeface::System(f.id),
+                )
+        } else {
+            Typeface::from_name(&self.font)
+        };
+        InlineStyle {
+            style: Style {
+                face,
+                size: self.size,
+                rgb: self.rgb,
+            },
+            marks: self.marks,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -16,6 +85,16 @@ pub struct Paragraph {
     pub width: f32,
     pub spacing: f32,
     pub alignment: Alignment,
+    #[serde(default)]
+    pub indent: f32,
+    #[serde(default)]
+    pub first_indent: f32,
+    #[serde(default)]
+    pub right_indent: f32,
+    #[serde(default)]
+    pub list: ListKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<TextSpan>,
     // Solo righe che l’utente ha esplicitamente incluso, con controllo del testo.
     pub following: Vec<(usize, String)>,
 }
@@ -35,100 +114,389 @@ impl Paragraph {
             width,
             spacing: 1.25,
             alignment: Alignment::Left,
+            indent: 0.,
+            first_indent: 0.,
+            right_indent: 0.,
+            list: ListKind::None,
+            spans: vec![],
             following: vec![],
+        }
+    }
+    // Conserva gli stili nei tratti invariati, sostituisce solo il testo modificato.
+    pub fn rebase(&mut self, old: &str, new: &str, base: InlineStyle) {
+        let prefix = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old_len = old.chars().count();
+        let new_len = new.chars().count();
+        let suffix = old
+            .chars()
+            .rev()
+            .zip(new.chars().rev())
+            .take(old_len.min(new_len) - prefix)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut styles = self.styles(old_len, base);
+        let inserted = if old_len - suffix > prefix
+            || (prefix > 0 && prefix < old_len && styles[prefix - 1] == styles[prefix])
+        {
+            styles[prefix]
+        } else {
+            base
+        };
+        styles.splice(
+            prefix..old_len - suffix,
+            std::iter::repeat_n(inserted, new_len - prefix - suffix),
+        );
+        self.set_styles(&styles, base);
+    }
+    pub fn valid_runs(&self, len: usize) -> bool {
+        let mut last = 0;
+        [self.indent, self.first_indent, self.right_indent]
+            .iter()
+            .all(|n| (0.0..=100_000.).contains(n))
+            && self.spans.iter().all(|span| {
+                let ok = span.start >= last
+                    && span.start < span.end
+                    && span.end <= len
+                    && !span.font.is_empty()
+                    && span.font.len() <= 1024
+                    && (4.0..=180.).contains(&span.size);
+                last = span.end;
+                ok
+            })
+    }
+
+    pub fn style_at(&self, index: usize, base: InlineStyle) -> InlineStyle {
+        self.spans
+            .iter()
+            .find(|span| span.start <= index && index < span.end)
+            .map_or(base, TextSpan::paint)
+    }
+
+    pub fn styles(&self, len: usize, base: InlineStyle) -> Vec<InlineStyle> {
+        let mut out = vec![base; len];
+        for span in &self.spans {
+            if let Some(slice) = out.get_mut(span.start..span.end) {
+                slice.fill(span.paint());
+            }
+        }
+        out
+    }
+
+    pub fn set_styles(&mut self, styles: &[InlineStyle], base: InlineStyle) {
+        self.spans.clear();
+        let mut i = 0;
+        while i < styles.len() {
+            let start = i;
+            let paint = styles[i];
+            i += 1;
+            while i < styles.len() && styles[i] == paint {
+                i += 1;
+            }
+            if paint != base {
+                self.spans.push(TextSpan::new(start, i, paint));
+            }
         }
     }
 }
 
-struct Row<'a> {
-    text: &'a str,
+struct Piece {
+    gap_after: bool,
+    text: String,
     x: f32,
     y: f32,
+    paint: usize,
 }
 
-fn wrap<'a>(
-    paragraph: &'a ParagraphEdit<'_>,
-    mut measure: impl FnMut(&str) -> Result<f32>,
-) -> Result<Vec<Row<'a>>> {
-    let opts = paragraph.options;
-    let [x, y] = paragraph.anchor;
-    let step = opts.spacing * paragraph.style.size;
-    let mut rows = vec![];
-    let mut line = 0;
-    for hard in paragraph.text.split('\n') {
-        let mut rest = hard.trim_end_matches(' ');
-        if rest.is_empty() {
-            line += 1;
-            continue;
+struct Plan {
+    paints: Vec<InlineStyle>,
+    indices: Vec<usize>,
+    fonts: Vec<PdfFontToken>,
+}
+
+impl Plan {
+    fn build(doc: &mut PdfDocument<'_>, edit: &ParagraphEdit<'_>, chars: &[char]) -> Result<Self> {
+        let opts = edit.options;
+        if !opts.valid_runs(chars.len()) {
+            return Err("Intervalli o rientri del paragrafo non validi.".into());
         }
-        let positions: Vec<_> = rest
-            .char_indices()
-            .map(|(i, _)| i)
-            .chain([rest.len()])
-            .collect();
-        let initial_len = rest.len();
-        while !rest.is_empty() {
-            if line >= 128 || y - step * line as f32 <= 0. {
+        let base = InlineStyle {
+            style: edit.style,
+            marks: edit.marks,
+        };
+        let styles = opts.styles(chars.len(), base);
+        let mut paints = Vec::new();
+        let mut indices = Vec::new();
+        let mut families: Vec<(Typeface, String)> = vec![];
+        let mut family_ids = Vec::new();
+        for (c, paint) in chars.iter().zip(styles) {
+            let face = paint.style.face;
+            if !matches!(face, Typeface::System(_) | Typeface::Document(_)) && *c as u32 > 255 {
                 return Err(
-                    "Il paragrafo supera la pagina. Riduci il corpo o amplia la colonna.".into(),
+                    format!("Per il carattere «{c}» scegli un font installato sul Mac.").into(),
                 );
             }
-            // Ricerca del prefisso più lungo che entra nella colonna. Gli
-            // indici sono confini UTF-8, le parole troppo lunghe proseguono
-            // alla riga successiva senza eliminare o inventare caratteri.
-            let offset = initial_len - rest.len();
-            let start = positions.partition_point(|&i| i < offset);
-            let ends = &positions[start..];
-            let mut ok = 0;
-            let mut hi = ends.len();
-            // Prima raddoppia il numero di caratteri misurati. Su testi
-            // lunghi evitiamo di misurare tutte le righe residue a ogni capo.
-            let mut mid = 32.min(ends.len() - 1);
+            let idx = if let Some(i) = paints.iter().position(|v| *v == paint) {
+                i
+            } else {
+                if paints.len() >= 256 {
+                    return Err("Troppi stili nel paragrafo. Dividilo in due blocchi.".into());
+                }
+                let f = families
+                    .iter()
+                    .position(|(existing, _)| *existing == face)
+                    .unwrap_or_else(|| {
+                        families.push((face, String::new()));
+                        families.len() - 1
+                    });
+                family_ids.push(f);
+                paints.push(paint);
+                paints.len() - 1
+            };
+            families[family_ids[idx]].1.push(*c);
+            indices.push(idx);
+        }
+        let tokens = families
+            .into_iter()
+            .map(|(face, text)| Style { face, ..edit.style }.font(doc, &text))
+            .collect::<Result<Vec<_>>>()?;
+        let fonts = family_ids.into_iter().map(|id| tokens[id]).collect();
+        Ok(Self {
+            paints,
+            indices,
+            fonts,
+        })
+    }
+}
+
+// Il glifo di riferimento misura anche gli spazi e i margini fra due stili.
+struct Meter<'a> {
+    ruler: PdfPageTextObject<'a>,
+    reference: f32,
+}
+impl Meter<'_> {
+    fn width(&mut self, chars: &[char], advance: bool) -> Result<f32> {
+        let mut text = chars.iter().collect::<String>();
+        if advance {
+            text.push('M');
+        }
+        self.ruler.set_text(text)?;
+        let r = self.ruler.bounds()?.to_rect();
+        let width = if advance {
+            r.right().value - self.reference
+        } else {
+            r.right().value - r.left().value.min(0.)
+        };
+        if !width.is_finite() {
+            return Err("Misura del carattere non disponibile.".into());
+        }
+        Ok(width.max(0.))
+    }
+}
+
+fn ranges(
+    indices: &[usize],
+    chars: &[char],
+    start: usize,
+    end: usize,
+    justify: bool,
+) -> impl Iterator<Item = (usize, usize)> {
+    let mut at = start;
+    let mut ranges = vec![];
+    while at < end {
+        let first = at;
+        at += 1;
+        while at < end
+            && indices[at] == indices[first]
+            && !(justify && chars[at - 1] == ' ' && chars[at] != ' ')
+        {
+            at += 1;
+        }
+        ranges.push((first, at));
+    }
+    ranges.into_iter()
+}
+
+fn wrap(
+    edit: &ParagraphEdit<'_>,
+    plan: &Plan,
+    chars: &[char],
+    meters: &mut [Meter<'_>],
+) -> Result<Vec<Piece>> {
+    let opts = edit.options;
+    let [x, mut y] = edit.anchor;
+    let ids = &plan.indices;
+    let mut pieces = vec![];
+    let mut line = 0;
+    let mut start = 0;
+    let mut number = 0;
+    let mut previous_size = 0.0_f32;
+    while start < chars.len() {
+        let end = chars[start..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map_or(chars.len(), |i| start + i);
+        let mut stop = end;
+        while stop > start && chars[stop - 1] == ' ' {
+            stop -= 1;
+        }
+        if stop == start {
+            previous_size = previous_size.max(edit.style.size);
+            y -= previous_size * opts.spacing;
+            line += 1;
+            start = end + 1;
+            continue;
+        }
+        number += 1;
+        let marker = match opts.list {
+            ListKind::None => String::new(),
+            ListKind::Bullet => String::from("•"),
+            ListKind::Number => format!("{number}."),
+        };
+        let marker_id = ids[start];
+        let marker_width = if marker.is_empty() {
+            0.
+        } else {
+            let size = plan.paints[marker_id].style.size;
+            meters[marker_id].width(&marker.chars().collect::<Vec<_>>(), false)? + size * 0.52
+        };
+        let mut at = start;
+        while at < stop {
+            if line >= 128 {
+                return Err("Il paragrafo supera 128 righe.".into());
+            }
+            let first = at == start;
+            let left = opts.indent + if first { opts.first_indent } else { 0. };
+            let available = opts.width - left - opts.right_indent - marker_width;
+            let measure = |a: usize, b: usize, meters: &mut [Meter<'_>]| -> Result<f32> {
+                let mut width = 0.;
+                for (i, j) in ranges(ids, chars, a, b, false) {
+                    width += meters[ids[i]].width(&chars[i..j], j != b)?;
+                }
+                Ok(width)
+            };
+            let mut ok = at;
+            let mut hi = stop + 1;
+            let mut mid = stop.min(at + 32);
             while hi > ok + 1 {
-                let candidate = rest[..ends[mid] - offset].trim_end_matches(' ');
-                if candidate.is_empty() || measure(candidate)? <= opts.width {
+                let mut tail = mid;
+                while tail > at && chars[tail - 1] == ' ' {
+                    tail -= 1;
+                }
+                if tail == at || measure(at, tail, meters)? <= available {
                     ok = mid;
                 } else {
                     hi = mid;
                 }
-                mid = if hi == ends.len() {
-                    (ok * 2).min(hi - 1)
+                mid = if hi == stop + 1 {
+                    stop.min(at + 2 * (ok - at))
                 } else {
                     ok + (hi - ok) / 2
                 };
             }
-            if ok == 0 {
-                return Err("Colonna troppo stretta per il carattere scelto.".into());
+            if ok == at {
+                return Err(
+                    "Colonna troppo stretta. Riduci il rientro o il corpo del carattere.".into(),
+                );
             }
-            let mut split = ends[ok] - offset;
-            if split < rest.len() {
-                if let Some(b) = rest[..split]
-                    .rfind(' ')
-                    .filter(|&b| !rest[..b].trim().is_empty())
-                {
-                    split = b;
+            let mut split = ok;
+            if split < stop && chars[split] != ' ' && chars[split - 1] != ' ' {
+                if let Some(i) = (at..split).rev().find(|&i| chars[i] == ' ') {
+                    if chars[at..i].iter().any(|&c| c != ' ') {
+                        split = i;
+                    }
                 }
             }
-            let text = rest[..split].trim_end_matches(' ');
-            if text.is_empty() {
-                return Err("Il rientro supera la colonna. Riduci gli spazi iniziali.".into());
+            let mut tail = split;
+            while tail > at && chars[tail - 1] == ' ' {
+                tail -= 1;
             }
-            let extra = (opts.width - measure(text)?).max(0.);
+            if tail == at {
+                return Err("Rientro eccessivo. Riduci gli spazi iniziali.".into());
+            }
+            let justify = opts.alignment == Alignment::Justify && split < stop;
+            let mut segments = vec![];
+            let mut pos = 0.;
+            let mut gaps = 0;
+            let mut size = 0.0_f32;
+            for (i, j) in ranges(ids, chars, at, tail, justify) {
+                let paint = ids[i];
+                let content = chars[i..j].iter().collect::<String>();
+                let trimmed = content.trim_matches(' ');
+                if !trimmed.is_empty() {
+                    let prefix = chars[i..j].iter().take_while(|&&c| c == ' ').count();
+                    let pad = if prefix > 0 {
+                        meters[paint].width(&chars[i..i + prefix], true)?
+                    } else {
+                        0.
+                    };
+                    if i + prefix > at && chars[i + prefix - 1] == ' ' && !segments.is_empty() {
+                        gaps += 1;
+                    }
+                    segments.push((
+                        paint,
+                        trimmed.to_owned(),
+                        pos + pad,
+                        gaps,
+                        j < tail && (chars[j] == ' ' || chars[j - 1] == ' '),
+                    ));
+                    size = size.max(plan.paints[paint].style.size);
+                }
+                pos += meters[paint].width(&chars[i..j], j != tail)?;
+            }
+            let extra = (available - pos).max(0.);
             let offset = match opts.alignment {
-                Alignment::Left => 0.,
+                Alignment::Left | Alignment::Justify => 0.,
                 Alignment::Center => extra * 0.5,
                 Alignment::Right => extra,
             };
-            rows.push(Row {
-                text,
-                x: x + offset,
-                y: y - step * line as f32,
-            });
+            if line > 0 {
+                y -= opts.spacing * previous_size.max(size);
+            }
+            previous_size = size;
+            if y <= 0. {
+                return Err(
+                    "Il paragrafo supera la pagina. Riduci il corpo o amplia la colonna.".into(),
+                );
+            }
+            if first && !marker.is_empty() {
+                pieces.push(Piece {
+                    text: marker.clone(),
+                    gap_after: true,
+                    x: x + left + offset,
+                    y,
+                    paint: marker_id,
+                });
+            }
+            let space = if justify && gaps > 0 {
+                extra / gaps as f32
+            } else {
+                0.
+            };
+            for (paint, text, advance, before, gap_after) in segments {
+                pieces.push(Piece {
+                    text,
+                    gap_after,
+                    x: x + left + marker_width + offset + advance + space * before as f32,
+                    y,
+                    paint,
+                });
+            }
+            if pieces.len() > 1024 {
+                return Err("Troppi frammenti di testo. Dividi il paragrafo.".into());
+            }
+            at = split;
+            while at < stop && chars[at] == ' ' {
+                at += 1;
+            }
             line += 1;
-            rest = rest[split..].trim_start_matches(' ');
         }
+        start = end + 1;
     }
-    Ok(rows)
+    Ok(pieces)
 }
 
 impl Engine {
@@ -160,13 +528,9 @@ impl Engine {
         {
             return Err("Inserisci da 1 a 8192 caratteri senza tabulazioni.".into());
         }
-        if !matches!(style.face, Typeface::System(_) | Typeface::Document(_))
-            && edit.text.chars().any(|c| c as u32 > 255)
-        {
-            return Err("Per questi simboli scegli un carattere installato sul Mac.".into());
-        }
         let mut doc = self.editable(bytes)?;
-        let font = style.font(&mut doc, edit.text)?;
+        let chars = edit.text.chars().collect::<Vec<_>>();
+        let plan = Plan::build(&mut doc, &edit, &chars)?;
         let mut p = doc.pages().get(page)?;
         if p.rotation()? != PdfPageRenderRotation::None
             || x + options.width > p.width().value + 0.01
@@ -211,13 +575,15 @@ impl Engine {
             })
             .collect();
         let old_marks = Lines::capture(&p, &indices)?;
-        let mut ruler = PdfPageTextObject::new(&doc, "M", font, pp(style.size))?;
-        let rows = wrap(&edit, |s| {
-            ruler.set_text(s)?;
-            let r = ruler.bounds()?.to_rect();
-            Ok(r.right().value - r.left().value.min(0.))
-        })?;
-        drop(ruler);
+        let rows = {
+            let mut meters = Vec::new();
+            for (paint, font) in plan.paints.iter().zip(&plan.fonts) {
+                let ruler = PdfPageTextObject::new(&doc, "M", *font, pp(paint.style.size))?;
+                let reference = ruler.bounds()?.to_rect().right().value;
+                meters.push(Meter { ruler, reference });
+            }
+            wrap(&edit, &plan, &chars, &mut meters)?
+        };
         if rows.is_empty() {
             return Err("Nessuna riga stampabile.".into());
         }
@@ -225,13 +591,14 @@ impl Engine {
         for &idx in indices.iter().rev() {
             p.objects_mut().remove_object_at_index(idx)?;
         }
-        let [r, g, b] = style.rgb;
         for row in &rows {
+            let style = plan.paints[row.paint].style;
+            let [r, g, b] = style.rgb;
             let mut obj = p.objects_mut().create_text_object(
                 pp(row.x),
                 pp(row.y),
-                row.text,
-                font,
+                &row.text,
+                plan.fonts[row.paint],
                 pp(style.size),
             )?;
             obj.set_fill_color(PdfColor::new(r, g, b, 255))?;
@@ -242,8 +609,14 @@ impl Engine {
         drop(doc);
         let mut result = old_marks.removed(self, saved, page)?;
         let start = other.len();
-        if edit.marks.contains(&true) {
-            result = self.mark_paragraph(result, page, start..start + rows.len(), edit.marks)?;
+        let marks = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (start + i, plan.paints[row.paint].marks))
+            .filter(|(_, flags)| flags.contains(&true))
+            .collect::<Vec<_>>();
+        if !marks.is_empty() {
+            result = self.mark_paragraph(result, page, &marks)?;
         }
         let check = self.open(&result)?;
         let p = check.pages().get(page)?;
@@ -271,7 +644,15 @@ impl Engine {
                 rect.right().value,
                 rect.top().value,
             ];
-            if text.text() != row.text
+            let style = plan.paints[row.paint].style;
+            let color = obj.fill_color()?;
+            // PDFium può includere uno spazio sintetico fra oggetti separati sulla stessa riga.
+            // Solo una spaziatura intenzionale ammette questa differenza.
+            let actual = text.text();
+            let matches = actual == row.text
+                || (row.gap_after && actual.strip_suffix(' ') == Some(row.text.as_str()));
+            if [color.red(), color.green(), color.blue()] != style.rgb
+                || !matches
                 || (m.e() - row.x).abs() > 0.1
                 || (m.f() - row.y).abs() > 0.1
                 || (text.scaled_font_size().value - style.size).abs() > 0.1

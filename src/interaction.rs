@@ -2340,6 +2340,61 @@ fn photo_lock_survives_text_revision() -> Result<()> {
 
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
+fn paragrafo_stile_sulla_parola_e_recupero() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::AddText([32., 720.]))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.tool("paragrafo");
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("Città di Roma oggi".into())]);
+    let mut state = egui::text_edit::TextEditState::load(&t.ctx, live::editor_id()).unwrap();
+    state.cursor.set_char_range(Some(text::CCursorRange::two(
+        text::CCursor::new(9),
+        text::CCursor::new(13),
+    )));
+    state.store(&t.ctx, live::editor_id());
+    t.frame(vec![]);
+    t.tool("B");
+    t.tool("underline");
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert!(edit.texture().is_some(), "{:?}", edit.problem());
+    let saved = serde_json::to_vec(&edit.persisted(t.studio.ui.style))?;
+    let restored = Edit::resume(
+        &serde_json::from_slice(&saved)?,
+        &t.studio.engine,
+        t.studio.current(),
+    )?;
+    let engine = &t.studio.engine;
+    let bytes = restored
+        .finish(engine, t.studio.current(), t.studio.ui.style)?
+        .unwrap();
+    let preview = engine.preview(&bytes, 0)?;
+    assert_eq!(preview.items.len(), 3);
+    for (i, s) in ["Città di", "Roma", "oggi"].iter().enumerate() {
+        assert!(matches!(&preview.items[i].kind,Kind::Text(word) if word.trim_end()==*s));
+        assert_eq!(
+            engine.style_at(&bytes, 0, i)?.face == Typeface::Bold,
+            i == 1
+        );
+        assert_eq!(engine.line_geometry(&bytes, 0, i)?.marks[2], i == 1);
+        if i > 0 {
+            assert!(preview.items[i - 1].bounds[2] < preview.items[i].bounds[0]);
+        }
+    }
+    t.tool("paragrafo-applica");
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 3);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(t.studio.view.as_ref().unwrap().items.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
 fn relink_photo_ratio_immediately_on_drag() -> Result<()> {
     use studio_pdf::image_layout::ImageInfo;
     let mut t = image_test_pilot()?;
@@ -2382,5 +2437,84 @@ fn relink_photo_ratio_immediately_on_drag() -> Result<()> {
     t.ok();
     let dest = sizes(selected_image_bounds(&t));
     assert!(dest.0 > rect.0 && (dest.0 / dest.1 - 2.).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn paragrafo_giustificato_rientri_elenchi() -> Result<()> {
+    use studio_pdf::{Alignment, ListKind, Paragraph, ParagraphEdit};
+    let engine = Engine::load(&library()?)?;
+    let doc = engine.blank()?;
+    let style = TextStylePdf {
+        face: Typeface::Regular,
+        size: 14.,
+        rgb: [15, 30, 45],
+    };
+    let mut options = Paragraph::new(220.);
+    options.alignment = Alignment::Justify;
+    options.indent = 12.;
+    options.right_indent = 10.;
+    options.first_indent = 8.;
+    for list in [ListKind::Number, ListKind::Bullet] {
+        options.list = list;
+        let (bytes, _) = engine.edit_paragraph(
+            &doc,
+            0,
+            ParagraphEdit {
+                options: &options,
+                original: None,
+                anchor: [45., 720.],
+                style,
+                marks: [false; 3],
+                text: "Una bella giornata di sole in cima alla montagna\nSeconda voce",
+            },
+        )?;
+        let view = engine.preview(&bytes, 0)?;
+        assert!(view.items.len() > 5);
+        let marker = if list == ListKind::Number {
+            "1."
+        } else {
+            "•"
+        };
+        assert!(matches!(&view.items[0].kind,Kind::Text(s) if s.trim_end()==marker));
+        assert!(view.items[0].bounds[0] >= 64.9);
+        assert!(view.items.iter().any(|o| (o.bounds[2] - 255.).abs() < 1.));
+        assert!(view.items.iter().all(|o| o.bounds[2] < 256.));
+    }
+    Ok(())
+}
+
+#[test]
+fn paragrafo_intervalli_unicode_dopo_modifica() -> Result<()> {
+    use studio_pdf::{InlineStyle, Paragraph};
+    let mut p = Paragraph::new(200.);
+    let base = InlineStyle {
+        style: TextStylePdf {
+            face: Typeface::Regular,
+            size: 11.,
+            rgb: [20, 40, 60],
+        },
+        marks: [false; 3],
+    };
+    let alt = InlineStyle {
+        style: TextStylePdf {
+            face: Typeface::TimesBoldItalic,
+            size: 17.,
+            rgb: [230, 50, 5],
+        },
+        marks: [true, false, true],
+    };
+    let mut seq = vec![base; 12];
+    seq[6..10].fill(alt);
+    p.set_styles(&seq, base);
+    p.rebase("Città Roma x", "La città Roma x", base);
+    p.rebase("La città Roma x", "La città Napoli x", base);
+    let restored: Paragraph = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+    assert!(restored.valid_runs(17));
+    for i in 0..17 {
+        assert!(restored.style_at(i, base) == if (9..15).contains(&i) { alt } else { base });
+    }
+    assert!(!restored.valid_runs(12));
     Ok(())
 }

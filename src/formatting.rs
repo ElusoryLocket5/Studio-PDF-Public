@@ -19,8 +19,16 @@ impl Studio {
                     .as_ref()
             })
             .map(|f| f.0.as_str());
-        let mut style = self.ui.style;
-        let mut marks = self.edit.as_ref().map_or(self.ui.next_marks, |e| e.marks);
+        use studio_pdf::InlineStyle;
+        let base = InlineStyle {
+            style: self.ui.style,
+            marks: self.edit.as_ref().map_or(self.ui.next_marks, |e| e.marks),
+        };
+        let shown = self.edit.as_ref().map_or(base, |e| e.selected_format(base));
+        let InlineStyle {
+            mut style,
+            mut marks,
+        } = shown;
         let before = (style, marks);
         // Il tema cambia soltanto la pittura; le misure originali della barra restano identiche.
         ui.visuals_mut().text_edit_bg_color = Some(appearance::color(
@@ -167,12 +175,18 @@ impl Studio {
             });
         color_response.on_hover_text("Colore carattere");
         if style != before.0 || marks != before.1 {
-            self.ui.style = style;
-            self.ui.next_marks = marks;
-            if let Some(edit) = &mut self.edit {
-                edit.marks = marks;
-            } else if self.selected.is_some() {
-                *action = Some(Action::Format(style, marks));
+            let partial = self
+                .edit
+                .as_mut()
+                .is_some_and(|e| e.apply_format(base, shown, InlineStyle { style, marks }));
+            if !partial {
+                self.ui.style = style;
+                self.ui.next_marks = marks;
+                if let Some(edit) = &mut self.edit {
+                    edit.marks = marks;
+                } else if self.selected.is_some() {
+                    *action = Some(Action::Format(style, marks));
+                }
             }
             ui.ctx().request_repaint();
         }
