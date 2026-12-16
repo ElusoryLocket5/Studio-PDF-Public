@@ -123,6 +123,10 @@ Ora puoi trascinare le foto ritagliate e quelle racchiuse in una cornice PDF sin
 
 L’editor foto ora si apre anche sulle immagini ritagliate e sulle foto racchiuse in una cornice PDF singola. Puoi ritoccare, regolare, ritagliare e rimuovere lo sfondo della sola foto selezionata. Studio PDF controlla che gli altri elementi della pagina e i campi dei moduli restino invariati. Il comando Ritaglia apre lo stesso editor sulle immagini con cornice.
 
+### 2.0.6
+
+In Modifica puoi selezionare loghi, icone e sfondi vettoriali riconosciuti, cambiarne i colori, spostarli o eliminarli. Per raggiungere un fondo coperto dalla foto, scegli la foto e poi Modifica sfondo nel pannello a destra. Il doppio clic apre l’editor foto. Solo se applichi un ritocco la grafica selezionata diventa un’immagine. Un singolo Annulla ripristina la modifica.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
