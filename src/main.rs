@@ -443,6 +443,7 @@ enum Action {
     Load(PathBuf),
     Arrange(studio_pdf::Arrangement),
     Transform([f32; 4], [f32; 4]),
+    MovePhoto(Selection, [f32; 4], [f32; 4]),
     ImageResize([f32; 2]),
     PhotoOpen,
     Zoom(f32),
@@ -605,7 +606,7 @@ struct Studio {
     edit: Option<Edit>,
     status: String,
     error: bool,
-    drag_start: Option<Pos2>,
+    drag_start: Option<sheet::PagePress>,
     // Last field: release ownership only after the session lock and documents.
     #[cfg(unix)]
     instance: Option<instance::Service>,
@@ -1114,6 +1115,13 @@ impl Studio {
                 let outcome = self.engine.arrange(&data, sel, how)?;
                 self.change(ctx, outcome, "Oggetti disposti sulla pagina.")?;
             }
+            MovePhoto(target, from, to) if writable => {
+                // Il pannello laterale cambia l'origine del foglio. Aprirlo solo
+                // dopo il rilascio, quando le coordinate PDF sono già definitive.
+                self.selected = Some(target);
+                self.prepare_image_editor()?;
+                self.action(ctx, Transform(from, to))?;
+            }
             Transform(from, to) if writable => {
                 if from.iter().zip(to).all(|(a, b)| (*a - b).abs() < 0.0001) {
                     return Ok(());
@@ -1161,7 +1169,7 @@ impl Studio {
                 };
                 let locks = self.ui.image_editors.clone();
                 let mut editor = if image {
-                    self.ui.image_edit.take()
+                    self.ui.image_edit.clone()
                 } else {
                     None
                 };

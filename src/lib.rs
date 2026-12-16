@@ -6,6 +6,7 @@ pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 pub mod fonts;
 pub mod image_layout;
+mod image_move;
 mod office;
 mod searchable;
 pub use searchable::OcrLine;
@@ -592,4 +593,258 @@ fn storico_limitato_per_byte_e_passaggi() {
     assert!(!h.can_redo());
     h.trim(1, 1);
     assert!(h.undo() && !h.undo());
+}
+
+impl Engine {
+    /// Confronta solo copie temporanee, senza rigenerare o salvare i contenuti
+    /// PDFium. I campi e le annotazioni devono rimanere visibili in entrambe
+    /// le prove, anche dove l'immagine copre il foglio.
+    fn verify_image_appearance(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        sel: &Selection,
+        from: [f32; 4],
+        to: [f32; 4],
+    ) -> Result<()> {
+        let &[index] = sel.indices() else {
+            return Err("Seleziona una sola immagine.".into());
+        };
+        if before != sel.snapshot.as_ref() || !operations::inside(from) || !operations::inside(to) {
+            return Err("Selezione immagine o posizione non valida.".into());
+        }
+        let original = self.open(before)?;
+        let candidate = self.open(after)?;
+        let mut source = original.pages().get(sel.page)?;
+        let mut result = candidate.pages().get(sel.page)?;
+        if original.pages().len() != candidate.pages().len()
+            || source.width() != result.width()
+            || source.height() != result.height()
+            || source.rotation()? != result.rotation()?
+            || source.objects().len() != result.objects().len()
+        {
+            return Err("La struttura della pagina è cambiata. Spostamento annullato.".into());
+        }
+        source.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        result.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        let mut photo = source.objects().get(index)?;
+        let mut saved = result.objects().get(index)?;
+        let dimensions = |object: &PdfPageObject<'_>| -> Result<_> {
+            let image = object.as_image_object().ok_or("Immagine non trovata.")?;
+            Ok((image.width()?, image.height()?))
+        };
+        if !photo.is_active()? || !saved.is_active()? || dimensions(&photo)? != dimensions(&saved)?
+        {
+            return Err("Immagine non riconoscibile. Spostamento annullato.".into());
+        }
+
+        // Stessa risoluzione della pagina nell'editor. Non mascherare i due
+        // riquadri: anche una variazione sotto la foto deve bloccare la modifica.
+        let render = |page: &PdfPage<'_>| -> Result<_> {
+            let bitmap = page.render_with_config(
+                &PdfRenderConfig::new()
+                    .set_target_width(1654)
+                    .set_maximum_height(2048)
+                    .render_form_data(true)
+                    .render_annotations(true),
+            )?;
+            Ok((bitmap.width(), bitmap.height(), bitmap.as_raw_bytes()))
+        };
+        photo.set_inactive()?;
+        saved.set_inactive()?;
+        if render(&source)? != render(&result)? {
+            return Err(
+                "Lo spostamento altererebbe la pagina o i campi del modulo. Modifica annullata."
+                    .into(),
+            );
+        }
+
+        // Trasforma solo la foto in memoria nella pagina originale. Verifica
+        // prima la destinazione richiesta, poi allinea gli ultimi decimali alla
+        // matrice serializzata. Un bordo a cavallo di un pixel può altrimenti
+        // cambiare di un pixel intero per un arrotondamento inferiore a 0,01 pt.
+        photo.set_active()?;
+        saved.set_active()?;
+        let sx = (to[2] - to[0]) / (from[2] - from[0]);
+        let sy = (to[3] - to[1]) / (from[3] - from[1]);
+        photo.transform(sx, 0., 0., sy, to[0] - sx * from[0], to[1] - sy * from[1])?;
+        let components = |m: PdfMatrix| [m.a(), m.b(), m.c(), m.d(), m.e(), m.f()];
+        let expected = components(photo.matrix()?);
+        let actual = saved.matrix()?;
+        let values = components(actual);
+        if !expected
+            .iter()
+            .zip(values)
+            .all(|(a, b)| (a - b).abs() <= 0.01)
+        {
+            return Err(
+                "La posizione o le dimensioni della foto non corrispondono. Modifica annullata."
+                    .into(),
+            );
+        }
+        if expected != values {
+            photo.reset_matrix(actual)?;
+        }
+        let (w, h, reference) = render(&source)?;
+        let (width, height, image) = render(&result)?;
+        if (w, h, reference.len()) != (width, height, image.len())
+            || (reference != image
+                && reference
+                    .iter()
+                    .zip(&image)
+                    .any(|(a, b)| a.abs_diff(*b) > 1))
+        {
+            return Err(
+                "L’aspetto della foto spostata non corrisponde all’anteprima. Modifica annullata."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod image_appearance_tests {
+    use super::*;
+    use image::{DynamicImage, Rgb, RgbImage};
+
+    const FROM: [f32; 4] = [60., 100., 280., 210.];
+    const TO: [f32; 4] = [104., 117., 280., 205.];
+
+    fn engine() -> Result<Engine> {
+        Engine::load(Path::new(
+            &std::env::var_os("PDFIUM_LIB").ok_or("PDFIUM_LIB")?,
+        ))
+    }
+
+    fn image() -> DynamicImage {
+        DynamicImage::ImageRgb8(RgbImage::from_fn(160, 80, |x, y| {
+            Rgb([x as u8, y as u8, 181])
+        }))
+    }
+
+    fn with_field(e: &Engine) -> Result<Snapshot> {
+        let data = e.annotate(
+            &e.blank()?,
+            0,
+            Mark::TextField,
+            [120., 132., 264., 157.],
+            "Importo",
+            &[],
+        )?;
+        let field = &e.fields(&data, 0)?[0];
+        e.fill(&data, 0, field.id, "123,45")
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn save_and_reopen_moved_photo_keeps_form_and_undo() -> Result<()> {
+        let engine = engine()?;
+        let base = with_field(&engine)?;
+        let original = engine.add_image(&base, 0, FROM, &image())?;
+        let mut history = History::new(original.clone());
+        let target = [300., 260., 520., 370.];
+        let selection = engine.select_item(&original, 0, 0)?;
+        history.apply(engine.transform(&original, &selection, FROM, target)?);
+        let path = std::env::temp_dir().join(format!(
+            "studio-photo-form-{}-{}.pdf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        history.save_copy(&path)?;
+        let read = fs::read(&path);
+        fs::remove_file(path)?;
+        let saved = read?;
+        assert_eq!(engine.fields(&saved, 0)?[0].value, "123,45");
+        let expected = engine.add_image(&base, 0, target, &image())?;
+        assert!(engine.draft_bitmap(&saved, 0)? == engine.draft_bitmap(&expected, 0)?);
+        assert!(history.undo());
+        assert!(Arc::ptr_eq(&original, history.current()));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn accepts_correct_move_resize_and_subpixel_rounding_with_forms() -> Result<()> {
+        let e = engine()?;
+        let base = with_field(&e)?;
+        let before = e.add_image(&base, 0, FROM, &image())?;
+        let sel = e.select_item(&before, 0, 0)?;
+        for dest in [TO, [300., 260., 520., 370.]] {
+            let after = e.add_image(&base, 0, dest, &image())?;
+            assert_eq!(e.fields(&after, 0)?[0].value, "123,45");
+            e.verify_image_appearance(&before, &after, &sel, FROM, dest)?;
+            let mut rounded = dest;
+            rounded[0] += 0.0004;
+            e.verify_image_appearance(&before, &after, &sel, FROM, rounded)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn rejects_a_black_widget_even_when_its_value_did_not_change() -> Result<()> {
+        let e = engine()?;
+        let base = with_field(&e)?;
+        let before = e.add_image(&base, 0, FROM, &image())?;
+        let after = e.add_image(&base, 0, TO, &image())?;
+        let sel = e.select_item(&before, 0, 0)?;
+        let field = &e.fields(&after, 0)?[0];
+        let mut d = lopdf::Document::load_mem(&after)?;
+        let appearance = d
+            .get_dictionary(field.id)?
+            .get(b"AP")?
+            .as_dict()?
+            .get(b"N")?
+            .as_reference()?;
+        d.get_object_mut(appearance)?
+            .as_stream_mut()?
+            .set_plain_content(b"q 0 g 0 0 144 25 re f Q".to_vec());
+        let black = e.write_structured(d, 1)?;
+        assert_eq!(e.fields(&black, 0)?[0].value, field.value);
+        let reason = e
+            .verify_image_appearance(&before, &black, &sel, FROM, TO)
+            .unwrap_err();
+        assert!(reason.to_string().contains("campi del modulo"), "{reason}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn checks_under_the_photo_and_also_checks_the_visible_image() -> Result<()> {
+        let e = engine()?;
+        let page = |gray: u8, picture: &DynamicImage, rect| -> Result<Snapshot> {
+            let mut d = lopdf::Document::load_mem(&e.blank()?)?;
+            let id = structure::page_id(&d, 0)?;
+            d.add_page_contents(
+                id,
+                format!("q {gray} g 140 142 30 22 re f Q\n").into_bytes(),
+            )?;
+            e.add_image(&e.write_structured(d, 1)?, 0, rect, picture)
+        };
+        let before = page(1, &image(), FROM)?;
+        let after = page(1, &image(), TO)?;
+        let hidden = page(0, &image(), TO)?;
+        let sel = e.select_item(&before, 0, 1)?;
+        assert_eq!(
+            e.render_page(&after, 0, 620)?,
+            e.render_page(&hidden, 0, 620)?
+        );
+        e.verify_image_appearance(&before, &after, &sel, FROM, TO)?;
+        let err = e
+            .verify_image_appearance(&before, &hidden, &sel, FROM, TO)
+            .unwrap_err();
+        assert!(err.to_string().contains("campi del modulo"), "{err}");
+        let wrong = page(1, &DynamicImage::new_rgb8(160, 80), TO)?;
+        let err = e
+            .verify_image_appearance(&before, &wrong, &sel, FROM, TO)
+            .unwrap_err();
+        assert!(err.to_string().contains("aspetto della foto"), "{err}");
+        assert!(e
+            .verify_image_appearance(&before, &before, &sel, FROM, TO)
+            .is_err());
+        Ok(())
+    }
 }

@@ -2564,3 +2564,127 @@ fn paragrafo_intervalli_unicode_dopo_modifica() -> Result<()> {
     assert!(!restored.valid_runs(12));
     Ok(())
 }
+
+fn photo_drag_page(t: &mut Pilot) -> Result<(Snapshot, Canvas)> {
+    let engine = &t.studio.engine;
+    let text = engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [196., 398.],
+        "Testo fermo",
+        TextStylePdf::default(),
+    )?;
+    let image = image_test_picture();
+    let behind = engine.add_image(&text, 0, [191., 382., 351., 462.], &image)?;
+    let page = engine.add_image(&behind, 0, [120., 360., 280., 440.], &image)?;
+    t.studio
+        .open_doc(&t.ctx, "Foto sovrapposte", page.clone())?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+    Ok((page, Canvas { rect, scale }))
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Result<()> {
+    for case in ["diretto", "altra foto", "riquadro", "rapido"] {
+        let mut t = image_test_pilot()?;
+        let (original, canvas) = photo_drag_page(&mut t)?;
+        let before = t.studio.engine.preview(&original, 0)?.items;
+        assert_eq!(before.len(), 3);
+        match case {
+            "riquadro" => {
+                t.studio
+                    .action(&t.ctx, Action::Box([190., 380., 270., 430.]))?;
+                assert_eq!(t.studio.selected.as_ref().unwrap().count(), 3);
+            }
+            "altra foto" => {
+                t.studio.action(&t.ctx, Action::Pick(1, false))?;
+                t.frame(vec![]);
+                t.frame(vec![]);
+            }
+            _ => {}
+        }
+        let canvas = Canvas {
+            rect: t.studio.ui.sheet_rect.unwrap(),
+            ..canvas
+        };
+        let start = canvas.screen(before[2].bounds).center() + vec2(16., 0.);
+        let end = start + vec2(60., -24.) * canvas.scale;
+        if case == "rapido" {
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            t.frame(vec![
+                Event::PointerMoved(start),
+                button(start, true),
+                Event::PointerMoved(end),
+                button(end, false),
+                Event::PointerMoved(start),
+            ]);
+            t.frame(vec![]);
+        } else {
+            t.drag(start, end);
+        }
+        t.ok();
+        let saved = t.studio.current().history.current().clone();
+        let after = t.studio.engine.preview(&saved, 0)?.items;
+        assert_eq!(after.len(), before.len());
+        for (i, (old, new)) in before.iter().zip(&after).enumerate() {
+            let delta = if i == 2 {
+                [60., 24., 60., 24.]
+            } else {
+                [0.; 4]
+            };
+            for ((a, b), d) in old.bounds.into_iter().zip(new.bounds).zip(delta) {
+                assert!(
+                    (b - a - d).abs() < 0.01,
+                    "{case}, oggetto {i}: {:?} -> {:?}",
+                    old.bounds,
+                    new.bounds
+                );
+            }
+        }
+        assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[2]);
+        assert_eq!(t.studio.ui.image_edit.as_ref().unwrap().object, 2);
+        t.shortcut(Key::Z, Modifiers::COMMAND);
+        t.ok();
+        assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+        t.shortcut(Key::Y, Modifiers::COMMAND);
+        t.ok();
+        assert!(Arc::ptr_eq(&saved, t.studio.current().history.current()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_foto_rispetta_un_gruppo_esplicito() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let (_, canvas) = photo_drag_page(&mut t)?;
+    t.studio
+        .action(&t.ctx, Action::Box([190., 420., 270., 430.]))?;
+    t.studio.action(&t.ctx, Action::Cmd("group-objects"))?;
+    t.studio.action(&t.ctx, Action::Clear)?;
+    t.frame(vec![]);
+    let initial = t.studio.current().history.current().clone();
+    let items = t.studio.engine.preview(&initial, 0)?.items;
+    let start = canvas.screen(items[2].bounds).center();
+    t.drag(start, start + vec2(30., 0.) * canvas.scale);
+    t.ok();
+    let sel = t.studio.selected.as_ref().unwrap();
+    assert!(sel.is_group());
+    assert_eq!(sel.indices(), &[1, 2]);
+    for (i, item) in t.studio.view.as_ref().unwrap().items.iter().enumerate() {
+        let dx = if i == 0 { 0. } else { 30. };
+        assert!((item.bounds[0] - items[i].bounds[0] - dx).abs() < 0.01);
+    }
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert!(Arc::ptr_eq(&initial, t.studio.current().history.current()));
+    Ok(())
+}

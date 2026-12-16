@@ -2023,7 +2023,7 @@ mod tests {
         );
         assert!(!directory.session().join("resume.json").exists());
         studio.ui.draw = "";
-        studio.drag_start = Some(point);
+        studio.drag_start = Some(sheet::PagePress::area(point, Rect::EVERYTHING, ""));
         assert!(
             store.checkpoint(&studio, true).is_err(),
             "Un trascinamento incompleto deve restare aperto"

@@ -131,6 +131,72 @@ fn pp(n: f32) -> PdfPoints {
     PdfPoints::new(n)
 }
 
+// PDF treats the entries of /Contents as a single instruction sequence.
+// In particular q, cm and Q may be in different streams. Regenerating just
+// the stream containing the image can leave the next one with a different
+// graphics state. Never replace an existing stream or array shared by pages.
+fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option<Vec<u8>>> {
+    use lopdf::{Dictionary, Document, Object, Stream};
+    use std::borrow::Cow;
+
+    let mut pdf = Document::load_mem(bytes)?;
+    let id = structure::page_id(&pdf, page)?;
+    let entries = match pdf.get_dictionary(id)?.get_deref(b"Contents", &pdf)? {
+        Object::Stream(_) => return Ok(None),
+        Object::Array(entries) if !entries.is_empty() => entries,
+        _ => return Err("Contenuto della pagina non valido. Documento invariato.".into()),
+    };
+    if entries.len() == 1 {
+        pdf.dereference(&entries[0])?.1.as_stream()?;
+        return Ok(None);
+    }
+    let mut content = Vec::new();
+    for entry in entries {
+        let stream = pdf.dereference(entry)?.1.as_stream()?;
+        if stream.dict.has(b"F") {
+            return Err("La pagina usa un flusso esterno. Documento invariato.".into());
+        }
+        let data = if stream.dict.has(b"Filter") {
+            Cow::Owned(
+                stream
+                    .decompressed_content()
+                    .map_err(|_| "Impossibile decodificare la pagina. Documento invariato.")?,
+            )
+        } else {
+            Cow::Borrowed(stream.content.as_slice())
+        };
+        if content.len().saturating_add(data.len()) >= 64 * 1024 * 1024 {
+            return Err("Contenuto della pagina troppo grande. Documento invariato.".into());
+        }
+        content.extend_from_slice(&data);
+        content.push(b'\n');
+    }
+    let stream = pdf.add_object(Stream::new(Dictionary::new(), content));
+    pdf.get_dictionary_mut(id)?.set("Contents", stream);
+    let mut prepared = Vec::new();
+    pdf.save_to(&mut prepared)?;
+    Ok(Some(prepared))
+}
+
+fn transform_matrix(from: [f32; 4], to: [f32; 4]) -> Result<PdfMatrix> {
+    if !inside(from) || !inside(to) {
+        return Err("Trasformazione non valida.".into());
+    }
+    let sx = (to[2] - to[0]) / (from[2] - from[0]);
+    let sy = (to[3] - to[1]) / (from[3] - from[1]);
+    if !(0.01..=100.).contains(&sx) || !(0.01..=100.).contains(&sy) {
+        return Err("Scala non valida.".into());
+    }
+    Ok(PdfMatrix::new(
+        sx,
+        0.,
+        0.,
+        sy,
+        to[0] - sx * from[0],
+        to[1] - sy * from[1],
+    ))
+}
+
 impl Engine {
     pub fn check_extraction(&self, bytes: &[u8]) -> Result<()> {
         if !self
@@ -399,30 +465,170 @@ impl Engine {
         from: [f32; 4],
         to: [f32; 4],
     ) -> Result<Snapshot> {
-        if bytes != sel.snapshot.as_ref() || !inside(from) || !inside(to) {
+        if bytes != sel.snapshot.as_ref() || sel.indices.is_empty() {
             return Err("Trasformazione non valida.".into());
         }
-        let d = self.editable(bytes)?;
+        let matrix = transform_matrix(from, to)?;
+        let has_image = {
+            let original = self.open(bytes)?;
+            let page = original.pages().get(sel.page)?;
+            let mut found = false;
+            for &idx in &sel.indices {
+                let o = page.objects().get(idx)?;
+                if o.as_image_object().is_none() {
+                    continue;
+                }
+                found = true;
+                // PDFium drops redundant rectangular clips, but keeps actual
+                // crops fixed in page space when transforming the image alone.
+                if o.get_clip_path().is_some_and(|clip| !clip.is_empty()) {
+                    return Err(
+                        "Il ritaglio di questa immagine resterebbe fermo. Documento invariato."
+                            .into(),
+                    );
+                }
+            }
+            found
+        };
+        let prepared = if has_image {
+            // Same protection check as editable(), without cloning and
+            // rewriting font dictionaries for the single-image path.
+            if !self.allows_replacement(bytes)? {
+                return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
+            }
+            if sel.count() == 1 {
+                return self.transform_image(bytes, sel, from, to);
+            }
+            joined_transform_streams(bytes, sel.page)?
+        } else {
+            None
+        };
+        let d = self.editable(prepared.as_deref().unwrap_or(bytes))?;
         let mut p = d.pages().get(sel.page)?;
         let lines = Lines::capture(&p, &sel.indices)?;
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        let sx = (to[2] - to[0]) / (from[2] - from[0]);
-        let sy = (to[3] - to[1]) / (from[3] - from[1]);
-        if !(0.01..=100.).contains(&sx) || !(0.01..=100.).contains(&sy) {
-            return Err("Scala non valida.".into());
-        }
         for &idx in &sel.indices {
             let mut o = p.objects().get(idx)?;
-            o.transform(sx, 0., 0., sy, to[0] - sx * from[0], to[1] - sy * from[1])?;
+            o.apply_matrix(matrix)?;
         }
         p.regenerate_content()?;
         drop(p);
-        let next = lines.follow(
-            self,
-            self.checked(d.save_to_bytes()?, d.pages().len())?,
-            sel.page,
-        )?;
-        self.carry_groups(bytes, next, sel.page, None)
+        let saved = d.save_to_bytes()?;
+        let count = d.pages().len();
+        drop(d);
+        drop(prepared);
+        let next = lines.follow(self, self.checked(saved, count)?, sel.page)?;
+        let next = self.carry_groups(bytes, next, sel.page, None)?;
+        if has_image {
+            self.verify_transform_geometry(bytes, &next, sel, from, to)?;
+        }
+        Ok(next)
+    }
+
+    /// Validate the serialized result, including groups and text marks, before
+    /// returning a snapshot to the caller. Reading the in-memory page before
+    /// saving misses changes caused by PDFium's stream regeneration.
+    pub(super) fn verify_transform_geometry(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        sel: &Selection,
+        from: [f32; 4],
+        to: [f32; 4],
+    ) -> Result<()> {
+        const ERROR: &str = "La trasformazione altererebbe la pagina. Documento invariato.";
+        let matrix = transform_matrix(from, to)?;
+        let original = self.open(before)?;
+        let saved = self.open(after)?;
+        let a = original.pages().get(sel.page)?;
+        let b = saved.pages().get(sel.page)?;
+        let count = a.objects().len();
+        if original.pages().len() != saved.pages().len()
+            || a.width() != b.width()
+            || a.height() != b.height()
+            || a.rotation()? != b.rotation()?
+            || count != b.objects().len()
+            || sel.indices.is_empty()
+            || sel.indices.iter().any(|&i| i >= count)
+        {
+            return Err(ERROR.into());
+        }
+        let corners = |q: PdfQuadPoints| {
+            [
+                q.x1(),
+                q.y1(),
+                q.x2(),
+                q.y2(),
+                q.x3(),
+                q.y3(),
+                q.x4(),
+                q.y4(),
+            ]
+        };
+        for i in 0..count {
+            let old = a.objects().get(i)?;
+            let new = b.objects().get(i)?;
+            if old.object_type() != new.object_type() {
+                return Err(ERROR.into());
+            }
+            let mut expected = old.bounds()?;
+            if sel.indices.binary_search(&i).is_ok() {
+                // Stroke widths and font metrics can change when scaling a
+                // group. For images the exact target quadrilateral is known.
+                if old.as_image_object().is_none() {
+                    continue;
+                }
+                expected = expected.transform(matrix);
+            }
+            if !corners(expected)
+                .into_iter()
+                .zip(corners(new.bounds()?))
+                .all(|(x, y)| (x.value - y.value).abs() <= 0.05)
+            {
+                return Err(ERROR.into());
+            }
+        }
+        if sel.count() > 1 {
+            Self::verify_group_appearance(&a, &b, sel)?;
+        }
+        Ok(())
+    }
+
+    // Text marks may follow a grouped line. Mask each original and final
+    // object separately, not the space between the members of the group.
+    fn verify_group_appearance(a: &PdfPage<'_>, b: &PdfPage<'_>, sel: &Selection) -> Result<()> {
+        const ERROR: &str =
+            "Lo spostamento del gruppo altererebbe altri elementi. Documento invariato.";
+        let ([width, height], mut before) = Self::display_bitmap(a)?;
+        let (size, mut after) = Self::display_bitmap(b)?;
+        if size != [width, height] {
+            return Err(ERROR.into());
+        }
+        let config = PdfRenderConfig::new()
+            .set_target_width(width as i32)
+            .set_target_height(height as i32);
+        let span = |u: i32, v: i32, extent: usize| {
+            let start = u.min(v).saturating_sub(2).clamp(0, extent as i32);
+            let end = u.max(v).saturating_add(2).clamp(0, extent as i32);
+            start as usize..end as usize
+        };
+        for &idx in &sel.indices {
+            for page in [a, b] {
+                let r = page.objects().get(idx)?.bounds()?.to_rect();
+                let (x0, y0) = page.points_to_pixels(r.left(), r.bottom(), &config)?;
+                let (x1, y1) = page.points_to_pixels(r.right(), r.top(), &config)?;
+                let x = span(x0, x1, width);
+                for y in span(y0, y1, height) {
+                    let row = 4 * (width * y + x.start)..4 * (width * y + x.end);
+                    before[row.clone()].fill(0);
+                    after[row].fill(0);
+                }
+            }
+        }
+        if before != after {
+            return Err(ERROR.into());
+        }
+        Ok(())
     }
 }
 
@@ -606,5 +812,227 @@ impl Engine {
             anchor,
             stops,
         })
+    }
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    const FROM: [f32; 4] = [10., 15., 40., 40.];
+    const TO: [f32; 4] = [30., 25., 60., 50.];
+    const FIRST: &[u8] = b"q 30 0 0 25 10 15 cm /Im Do ";
+    const MOVED: &[u8] = b"q 30 0 0 25 30 25 cm /Im Do ";
+    const REST: &[u8] = b"Q q 40 0 0 25 150 140 cm /Im Do Q BT /F1 12 Tf 25 220 Td (STOP) Tj ET 120 230 20 15 re f q 1 0 0 1 180 230 cm /Fm Do Q";
+
+    // Both pages share their resources and streams. A graphics state opened
+    // in the first stream is restored at the beginning of the second.
+    fn sample(first: &[u8], rest: &[u8]) -> Result<Snapshot> {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceRGB",
+                "Width" => 1, "Height" => 1, "BitsPerComponent" => 8,
+            },
+            vec![255, 0, 0],
+        ));
+        let form = doc.add_object(Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+            "Resources" => dictionary! {},
+        }, b"0 0 10 10 re f".to_vec()));
+        let font = doc.add_object(
+            dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"},
+        );
+        let resources = doc.add_object(dictionary! {
+            "XObject" => dictionary! {"Im" => image, "Fm" => form},
+            "Font" => dictionary! {"F1" => font},
+        });
+        let a = doc.add_object(Stream::new(dictionary! {}, first.to_vec()));
+        let b = doc.add_object(Stream::new(dictionary! {}, rest.to_vec()));
+        let contents = doc.add_object(Object::Array(vec![a.into(), b.into()]));
+        let page = dictionary! {
+            "Type" => "Page", "Parent" => pages, "Resources" => resources, "Contents" => contents,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+        };
+        let kids = vec![
+            doc.add_object(page.clone()).into(),
+            doc.add_object(page).into(),
+        ];
+        doc.objects.insert(
+            pages,
+            dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => 2}.into(),
+        );
+        let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", catalog);
+        let mut data = vec![];
+        doc.save_to(&mut data)?;
+        Ok(data.into())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn moving_one_image_isolates_shared_graphics_state() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let before = sample(FIRST, REST)?;
+        let expected = sample(MOVED, REST)?;
+        let selection = engine.select_item(&before, 0, 0)?;
+        let moved = engine.transform(&before, &selection, FROM, TO)?;
+        for (page, reference) in [(0, &expected), (1, &before)] {
+            let actual = engine.render_page(&moved, page, 300)?;
+            let wanted = engine.render_page(reference, page, 300)?;
+            let changed = actual
+                .pixels()
+                .zip(wanted.pixels())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 0, "pixel inattesi nella pagina {}", page + 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn join_only_the_target_page_and_reject_bad_streams() -> Result<()> {
+        let before = sample(FIRST, REST)?;
+        let joined = joined_transform_streams(&before, 0)?.unwrap();
+        assert!(joined_transform_streams(&joined, 0)?.is_none());
+        let mut doc = Document::load_mem(&joined)?;
+        let page1 = structure::page_id(&doc, 0)?;
+        let page2 = structure::page_id(&doc, 1)?;
+        assert_eq!(
+            doc.get_page_content(page1)?,
+            [FIRST, b"\n", REST, b"\n"].concat()
+        );
+        assert_eq!(doc.get_page_contents(page2).len(), 2);
+        assert_eq!(doc.get_page_content(page2)?, [FIRST, REST].concat());
+        let id = doc.get_page_contents(page2)[1];
+        doc.get_object_mut(id)?
+            .as_stream_mut()?
+            .dict
+            .set("Filter", "Unsupported");
+        let mut invalid = Vec::new();
+        doc.save_to(&mut invalid)?;
+        assert!(joined_transform_streams(&invalid, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn grouped_images_keep_their_group_and_do_not_change_the_next_objects() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let before = sample(FIRST, REST)?;
+        let mut selection = engine.select_item(&before, 0, 0)?;
+        selection.indices.push(1);
+        let grouped = engine.group_objects(&before, &selection, true)?;
+        let group = engine.expand_groups(engine.select_item(&grouped, 0, 1)?)?;
+        let moved = engine.transform(
+            &grouped,
+            &group,
+            [10., 15., 190., 165.],
+            [30., 25., 210., 175.],
+        )?;
+        let restored = engine.expand_groups(engine.select_item(&moved, 0, 0)?)?;
+        assert!(restored.is_group());
+        assert_eq!(restored.indices(), &[0, 1]);
+        let rest = String::from_utf8_lossy(REST).replace("150 140", "170 150");
+        let expected = sample(MOVED, rest.as_bytes())?;
+        assert!(engine.render_page(&moved, 0, 300)? == engine.render_page(&expected, 0, 300)?);
+        assert!(engine.render_page(&moved, 1, 300)? == engine.render_page(&before, 1, 300)?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn repeated_move_of_a_rotated_photo_is_local_to_one_draw() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let before = sample(b"q 0 25 -30 0 40 15 cm /Im Do ", REST)?;
+        let expected = sample(b"q 0 25 -30 0 60 25 cm /Im Do ", REST)?;
+        let mut current = before.clone();
+        for (from, to) in [(FROM, TO), (TO, FROM), (FROM, TO)] {
+            let selection = engine.select_item(&current, 0, 0)?;
+            current = engine.transform(&current, &selection, from, to)?;
+            let wanted = if to == TO { &expected } else { &before };
+            assert!(engine.render_page(&current, 0, 300)? == engine.render_page(wanted, 0, 300)?);
+            assert!(engine.render_page(&current, 1, 300)? == engine.render_page(&before, 1, 300)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn image_move_preserves_white_fields_in_rgb_and_cmyk() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        // The rectangle inherits white from the first stream. Regenerating
+        // that stream alone used to turn all 14,000 pixels of the field black.
+        let field = b"120 150 140 100 re f";
+        for color in [b"1 1 1 rg ".as_slice(), b"0 0 0 0 k "] {
+            let before = sample(&[color, FIRST, b"Q "].concat(), field)?;
+            let selection = engine.select_item(&before, 0, 0)?;
+            let moved = engine.transform(&before, &selection, FROM, TO)?;
+            let actual = engine.render_page(&moved, 0, 300)?;
+            let expected = sample(&[color, MOVED, b"Q "].concat(), field)?;
+            assert_eq!(actual.get_pixel(200, 100).0, [255, 255, 255, 255]);
+            assert!(actual == engine.render_page(&expected, 0, 300)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn reject_darkened_field_in_the_gap_between_group_members() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let before = sample(
+            FIRST,
+            b"Q q 40 0 0 25 150 140 cm /Im Do Q 1 g 80 70 40 40 re f",
+        )?;
+        let blackened = sample(
+            MOVED,
+            b"Q q 40 0 0 25 170 150 cm /Im Do Q 0 g 80 70 40 40 re f",
+        )?;
+        let mut selection = engine.select_item(&before, 0, 0)?;
+        selection.indices.push(1);
+        let err = engine
+            .verify_transform_geometry(
+                &before,
+                &blackened,
+                &selection,
+                [10., 15., 190., 165.],
+                [30., 25., 210., 175.],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("gruppo"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn reject_collateral_changes_and_refuse_to_lose_a_crop() -> Result<()> {
+        let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+        let before = sample(FIRST, REST)?;
+        let selection = engine.select_item(&before, 0, 0)?;
+        let rest = String::from_utf8_lossy(REST);
+        for altered in [
+            rest.replace("150 140", "151 140"),
+            rest.replace("25 220 Td", "25 225 Td"),
+            rest.replace("/Fm Do", "0 0 10 10 re f"),
+            rest.replace("/Fm Do", ""),
+        ] {
+            let after = sample(MOVED, altered.as_bytes())?;
+            assert!(engine
+                .verify_transform_geometry(&before, &after, &selection, FROM, TO)
+                .is_err());
+        }
+        let cropped = sample(b"q 10 15 15 25 re W n 30 0 0 25 10 15 cm /Im Do ", REST)?;
+        let selection = engine.select_item(&cropped, 0, 0)?;
+        assert!(engine.transform(&cropped, &selection, FROM, TO).is_err());
+        let whole = sample(b"q 0 0 300 300 re W n 30 0 0 25 10 15 cm /Im Do ", REST)?;
+        let selection = engine.select_item(&whole, 0, 0)?;
+        let moved = engine.transform(&whole, &selection, FROM, TO)?;
+        assert!(
+            engine.render_page(&moved, 0, 300)?
+                == engine.render_page(&sample(MOVED, REST)?, 0, 300)?
+        );
+        Ok(())
     }
 }

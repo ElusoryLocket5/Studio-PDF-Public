@@ -107,10 +107,48 @@ fn handles(r: Rect) -> [Pos2; 8] {
     ]
 }
 
+// La selezione rettangolare resta disponibile partendo dallo spazio vuoto.
+// Il gesto su una foto ne conserva l'indice, anche attraversando altri oggetti.
+enum DragTarget {
+    Area,
+    Selected,
+    Photo(usize),
+    Moving(Selection, Rect),
+}
+
+pub(super) struct PagePress {
+    point: Pos2,
+    sheet: Rect,
+    tool: &'static str,
+    target: DragTarget,
+}
+
+impl PagePress {
+    pub(super) fn area(point: Pos2, sheet: Rect, tool: &'static str) -> Self {
+        Self {
+            point,
+            sheet,
+            tool,
+            target: DragTarget::Area,
+        }
+    }
+}
+
+fn object_bounds(s: &Selection, view: &View, canvas: &Canvas) -> Rect {
+    s.indices().iter().fold(Rect::NOTHING, |r, &i| {
+        r.union(canvas.screen(view.items[i].bounds))
+    })
+}
+
 /// egui's click-and-drag response omits a drag whose movement and release arrive
 /// in one frame. Keep the primary press until its actual release position; a
 /// later hover event in the same frame must not change the committed geometry.
-fn primary_release(ui: &Ui, visible: Rect, start: &mut Option<Pos2>) -> Option<Pos2> {
+fn primary_release(
+    ui: &Ui,
+    visible: Rect,
+    start: &mut Option<PagePress>,
+    press: impl Fn(Pos2) -> PagePress,
+) -> Option<Pos2> {
     enum Pointer {
         Press(Pos2, bool),
         Release(Pos2),
@@ -145,7 +183,7 @@ fn primary_release(ui: &Ui, visible: Rect, start: &mut Option<Pos2>) -> Option<P
                     && visible.contains(pos)
                     && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
                     && !Popup::is_any_open(ui.ctx()))
-                .then_some(pos);
+                .then(|| press(pos));
                 released = None;
             }
             Pointer::Release(pos) => released = Some(pos),
@@ -365,11 +403,10 @@ impl Studio {
                 p.rect_stroke(rr, 1, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
             }
         }
-        let sel = self.selected.as_ref().map(|sel| {
-            sel.indices().iter().fold(Rect::NOTHING, |r, &i| {
-                r.union(canvas.screen(view.items[i].bounds))
-            })
-        });
+        let sel = self
+            .selected
+            .as_ref()
+            .map(|sel| object_bounds(sel, view, &canvas));
         let image_selection = self.selected.as_ref().is_some_and(|s| {
             s.indices()
                 .iter()
@@ -560,16 +597,60 @@ impl Studio {
             }
         }
         if (self.modify && !view.read_only) || matches!(tool, "snapshot" | "select" | "ocrarea") {
-            let before_press = self.drag_start;
+            let mut start = self
+                .drag_start
+                .take()
+                .filter(|s| s.sheet == rect && s.tool == tool);
             let release = primary_release(
                 ui,
                 rect.expand(6.).intersect(ui.clip_rect()),
-                &mut self.drag_start,
+                &mut start,
+                |a| {
+                    let mut press = PagePress::area(a, rect, tool);
+                    if !tool.is_empty() || under(a).is_some() {
+                        return press;
+                    }
+                    // Solo le maniglie già visibili possono iniziare un ridimensionamento.
+                    if sel.is_some_and(|r| handles(r.expand(3.)).iter().any(|h| h.distance(a) < 8.))
+                    {
+                        press.target = DragTarget::Selected;
+                        return press;
+                    }
+                    let front = view.items.iter().rposition(|item| {
+                        matches!(item.kind, Kind::Image | Kind::Text(_))
+                            && canvas.screen(item.bounds).contains(a)
+                    });
+                    let selected = self.selected.as_ref();
+                    if let Some(i) = front.filter(|&i| matches!(view.items[i].kind, Kind::Image)) {
+                        // Un riquadro accidentale non equivale a Raggruppa.
+                        let already = selected.is_some_and(|s| {
+                            (s.count() == 1 || s.is_group()) && s.indices().contains(&i)
+                        });
+                        press.target = if already {
+                            DragTarget::Selected
+                        } else {
+                            DragTarget::Photo(i)
+                        };
+                    } else if selected.is_some_and(|s| {
+                        front.map_or_else(
+                            || {
+                                s.indices()
+                                    .iter()
+                                    .any(|&i| canvas.screen(view.items[i].bounds).contains(a))
+                            },
+                            |i| s.indices().contains(&i),
+                        )
+                    }) {
+                        press.target = DragTarget::Selected;
+                    }
+                    press
+                },
             );
-            if self.drag_start != before_press {
+            self.drag_start = start;
+            if ui.input(|input| input.pointer.primary_pressed()) {
                 self.ui.points.clear();
-                if let Some(a) = self.drag_start {
-                    self.ui.points.push(canvas.point(a));
+                if let Some(s) = &self.drag_start {
+                    self.ui.points.push(canvas.point(s.point));
                 }
             }
             let threshold = ui
@@ -577,33 +658,70 @@ impl Studio {
                 .options(|options| options.input_options.max_click_dist);
             let quick_release = self
                 .drag_start
+                .as_ref()
                 .zip(release)
-                .is_some_and(|(a, b)| a.distance(b) > threshold);
+                .is_some_and(|(a, b)| a.point.distance(b) > threshold);
             let done = res.drag_stopped_by(PointerButton::Primary) || quick_release;
             if done || res.dragged_by(PointerButton::Primary) {
-                if let (Some(a), Some(z)) = (
-                    self.drag_start,
+                if let (Some(press), Some(z)) = (
+                    self.drag_start.as_mut(),
                     release.or_else(|| ui.input(|i| i.pointer.latest_pos())),
                 ) {
+                    let a = press.point;
                     let end = rect.clamp(z);
-                    if let Some((r, to)) = sel.filter(|_| tool.is_empty()).and_then(|r| {
+                    // Risolvi i gruppi una sola volta e solo dopo la soglia del clic.
+                    if let DragTarget::Photo(i) = press.target {
+                        let doc = &self.docs[self.active];
+                        match self
+                            .engine
+                            .select_item(doc.history.current(), doc.page, i)
+                            .and_then(|s| self.engine.expand_groups(s))
                         {
-                            let ratio = image_selection.then(|| {
-                                self.selected
-                                    .as_ref()
-                                    .filter(|s| s.count() == 1)
-                                    .and_then(|s| {
-                                        self.ui
-                                            .image_edit
-                                            .as_ref()
-                                            .filter(|e| e.object == s.indices()[0] && e.proportions)
-                                    })
-                                    .map_or_else(|| r.width() / r.height(), |e| e.original_ratio())
-                            });
-                            drag_to(r, a, end, ratio, size_locked)
+                            Ok(s) => {
+                                let bounds = object_bounds(&s, view, &canvas);
+                                press.target = DragTarget::Moving(s, bounds);
+                            }
+                            Err(e) => {
+                                self.error = true;
+                                self.status = e.to_string();
+                                self.drag_start = None;
+                                return;
+                            }
                         }
-                        .map(|d| (r, d))
-                    }) {
+                    }
+                    if let DragTarget::Moving(target, r) = &press.target {
+                        let to = r.translate(end - a);
+                        p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                        if done && to != *r && rect.expand(1.).contains_rect(to) {
+                            *action = Some(Action::MovePhoto(
+                                target.clone(),
+                                canvas.pdf(*r),
+                                canvas.pdf(to),
+                            ));
+                        }
+                    } else if let Some((r, to)) = sel
+                        .filter(|_| matches!(press.target, DragTarget::Selected))
+                        .and_then(|r| {
+                            {
+                                let ratio = image_selection.then(|| {
+                                    self.selected
+                                        .as_ref()
+                                        .filter(|s| s.count() == 1)
+                                        .and_then(|s| {
+                                            self.ui.image_edit.as_ref().filter(|e| {
+                                                e.object == s.indices()[0] && e.proportions
+                                            })
+                                        })
+                                        .map_or_else(
+                                            || r.width() / r.height(),
+                                            |e| e.original_ratio(),
+                                        )
+                                });
+                                drag_to(r, a, end, ratio, size_locked)
+                            }
+                            .map(|d| (r, d))
+                        })
+                    {
                         if to.is_positive() {
                             p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
                             if done && to != r && rect.expand(1.).contains_rect(to) {
