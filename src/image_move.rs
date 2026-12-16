@@ -6,6 +6,40 @@ use std::ops::Range;
 
 const UNSAFE: &str = "Impossibile isolare questa foto in sicurezza. Documento invariato.";
 
+struct Draw {
+    call: Range<usize>,
+    scope: Option<Range<usize>>,
+}
+
+// Accept only an isolated graphics state containing one drawing operation.
+// Inserting the page matrix immediately after its q moves all clipping paths
+// and the photo together, with the original Q restoring the surrounding state.
+fn clip_insertion(data: &[u8], draw: &Draw) -> Result<usize> {
+    const SHARED: &str =
+        "Il ritaglio della foto non è isolato dagli altri elementi. Documento invariato.";
+    let block = draw.scope.as_ref().ok_or(SHARED)?;
+    let operations = lopdf::content::Content::decode(&data[block.clone()])?.operations;
+    let mut mask = false;
+    let mut painted = false;
+    let mut depth = 0;
+    for op in &operations {
+        match op.operator.as_str() {
+            "q" if !painted => depth += 1,
+            "Q" if depth > 0 => depth -= 1,
+            "W" | "W*" if !painted => mask = true,
+            "Do" if mask && !painted && depth > 0 => painted = true,
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" | "n" | "cm" | "gs" | "g" | "G" | "k"
+            | "K" | "rg" | "RG" | "w" | "M" | "J" | "j" | "d" | "Tc" | "Tw" | "TL"
+                if !painted => {}
+            _ => return Err(SHARED.into()),
+        }
+    }
+    if !painted || depth != 0 {
+        return Err(SHARED.into());
+    }
+    Ok(block.start + 1)
+}
+
 fn space(b: u8) -> bool {
     matches!(b, 0 | b'\t' | b'\n' | 12 | b'\r' | b' ')
 }
@@ -17,8 +51,11 @@ fn delimiter(b: u8) -> bool {
 // Gli oggetti immagine e Form sono disegnati in ordine da /Nome Do. Conserviamo
 // gli offset nei byte originali (anche numeri, colori e stringhe rimangono
 // identici). Non cercare "Do" nel testo, nei commenti o in dati binari.
-fn draw_ranges(data: &[u8]) -> Result<Vec<Range<usize>>> {
-    let mut draws = vec![];
+fn draw_ranges(data: &[u8]) -> Result<Vec<Draw>> {
+    let mut depth = 0_i32;
+    let mut scope = None;
+    let mut page_space = true;
+    let mut draws: Vec<Draw> = vec![];
     let mut name = None;
     let mut i = 0;
     while i < data.len() {
@@ -60,7 +97,30 @@ fn draw_ranges(data: &[u8]) -> Result<Vec<Range<usize>>> {
                     i += 1;
                 }
                 match &data[start..i] {
-                    b"Do" => draws.push(name.ok_or(UNSAFE)?..i),
+                    b"q" => {
+                        if depth == 0 && page_space {
+                            scope = Some((start, draws.len()));
+                        }
+                        depth += 1;
+                    }
+                    b"Q" => {
+                        depth -= 1;
+                        if depth < 0 {
+                            page_space = false;
+                        }
+                        if depth == 0 {
+                            if let Some((begin, index)) = scope.take() {
+                                if draws.len() == index + 1 {
+                                    draws[index].scope = Some(begin..i);
+                                }
+                            }
+                        }
+                    }
+                    b"cm" | b"W" | b"W*" if depth == 0 => page_space = false,
+                    b"Do" => draws.push(Draw {
+                        call: name.ok_or(UNSAFE)?..i,
+                        scope: None,
+                    }),
                     // Never guess the end of binary inline image data.
                     b"BI" | b"ID" | b"EI" => return Err(UNSAFE.into()),
                     _ => {}
@@ -112,13 +172,14 @@ impl Engine {
         let &[index] = sel.indices() else {
             return Err(UNSAFE.into());
         };
-        let (pages, ordinal, count, matrix) = {
+        let (pages, ordinal, count, matrix, clipped) = {
             let original = self.open(bytes)?;
             let p = original.pages().get(sel.page)?;
             let selected = p.objects().get(index)?;
-            if selected.as_image_object().is_none() {
+            if selected.as_image_object().is_none() && !photo_form(&selected) {
                 return Err(UNSAFE.into());
             }
+            let clipped = selected.get_clip_path().is_some_and(|p| !p.is_empty());
             let mut ordinal = 0;
             let mut count = 0;
             for (i, obj) in p.objects().iter().enumerate() {
@@ -136,7 +197,16 @@ impl Engine {
                 original.pages().len(),
                 ordinal,
                 count,
-                local_matrix(selected.matrix()?, from, to)?,
+                local_matrix(
+                    if clipped {
+                        PdfMatrix::IDENTITY
+                    } else {
+                        selected.matrix()?
+                    },
+                    from,
+                    to,
+                )?,
+                clipped,
             )
         };
 
@@ -164,13 +234,21 @@ impl Engine {
             }
             let draws = draw_ranges(&data)?;
             if (seen..seen + draws.len()).contains(&ordinal) {
-                let range = &draws[ordinal - seen];
+                let draw = &draws[ordinal - seen];
                 let mut out = Vec::with_capacity(data.len() + 160);
-                out.extend_from_slice(&data[..range.start]);
-                out.extend_from_slice(format!("\nq {matrix} cm\n").as_bytes());
-                out.extend_from_slice(&data[range.clone()]);
-                out.extend_from_slice(b"\nQ\n");
-                out.extend_from_slice(&data[range.end..]);
+                if clipped {
+                    let at = clip_insertion(&data, draw)?;
+                    out.extend_from_slice(&data[..at]);
+                    out.extend_from_slice(format!("\n{matrix} cm\n").as_bytes());
+                    out.extend_from_slice(&data[at..]);
+                } else {
+                    let range = &draw.call;
+                    out.extend_from_slice(&data[..range.start]);
+                    out.extend_from_slice(format!("\nq {matrix} cm\n").as_bytes());
+                    out.extend_from_slice(&data[range.clone()]);
+                    out.extend_from_slice(b"\nQ\n");
+                    out.extend_from_slice(&data[range.end..]);
+                }
                 let mut updated = stream.clone();
                 updated.set_plain_content(out);
                 updated.compress()?;
@@ -213,7 +291,7 @@ mod tests {
            Do EMC /Im Do";
         let ranges = draw_ranges(raw)?;
         assert_eq!(ranges.len(), 2);
-        assert_eq!(&raw[ranges[1].clone()], b"/Im Do");
+        assert_eq!(&raw[ranges[1].call.clone()], b"/Im Do");
         assert!(draw_ranges(b"BI /BPC 8 ID /Im Do EI").is_err());
         assert!(draw_ranges(b"(unclosed /Im Do").is_err());
         Ok(())

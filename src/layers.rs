@@ -109,11 +109,11 @@ impl Engine {
         let page = doc.pages().get(selection.page)?;
         for &idx in &all {
             let object = page.objects().get(idx)?;
-            if !matches!(
+            let selectable = matches!(
                 object.object_type(),
                 PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
-            ) || object.as_text_object().is_some_and(|t| !t.is_visible())
-            {
+            ) || (all.len() == 1 && photo_form(&object));
+            if !selectable || object.as_text_object().is_some_and(|t| !t.is_visible()) {
                 return Err("Un oggetto del gruppo non è disponibile.".into());
             }
         }

@@ -226,7 +226,10 @@ impl Studio {
                         "{} × {} pixel",
                         state.pixels[0], state.pixels[1]
                     ));
-                    let photo = ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|view| view.read_only), Button::new("Apri editor foto…"));
+                    let photo = ui.add_enabled(!item.photo_form && self.modify && !self.view.as_ref().is_some_and(|view| view.read_only), Button::new("Apri editor foto…"));
+                    let photo = if item.photo_form {
+                        photo.on_disabled_hover_text("Puoi spostare e ridimensionare questa foto insieme alla sua cornice PDF.")
+                    } else { photo };
                     #[cfg(test)] interaction::record(ui, "Apri editor foto", photo.rect);
                     if photo.clicked() { *act = Some(Action::PhotoOpen); }
                     ui.add_space(8.);

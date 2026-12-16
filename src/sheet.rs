@@ -621,7 +621,28 @@ impl Studio {
                             && canvas.screen(item.bounds).contains(a)
                     });
                     let selected = self.selected.as_ref();
-                    if let Some(i) = front.filter(|&i| matches!(view.items[i].kind, Kind::Image)) {
+                    // Una didascalia sovrapposta resta modificabile con un clic.
+                    // Un trascinamento diretto sulla foto non deve invece aprire
+                    // un riquadro di selezione che cattura anche la didascalia.
+                    let photo = front.and_then(|i| {
+                        if matches!(view.items[i].kind, Kind::Image) {
+                            return Some(i);
+                        }
+                        if selected.is_some_and(|s| {
+                            s.indices().contains(&i) && (s.count() == 1 || s.is_group())
+                        }) {
+                            return None;
+                        }
+                        let caption = canvas.screen(view.items[i].bounds);
+                        view.items[..i].iter().rposition(|item| {
+                            if !matches!(item.kind, Kind::Image) {
+                                return false;
+                            }
+                            let r = canvas.screen(item.bounds);
+                            r.contains_rect(caption) && !r.contains_rect(rect.shrink(1.))
+                        })
+                    });
+                    if let Some(i) = photo {
                         // Un riquadro accidentale non equivale a Raggruppa.
                         let already = selected.is_some_and(|s| {
                             (s.count() == 1 || s.is_group()) && s.indices().contains(&i)

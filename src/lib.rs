@@ -67,8 +67,135 @@ pub enum Kind {
 
 pub struct Item {
     pub kind: Kind,
+    /// Una sola foto incapsulata in un Form, spostabile come unità senza
+    /// alterare le risorse condivise né esporre strumenti raster non supportati.
+    pub photo_form: bool,
     pub bounds: [f32; 4],
     pub font: Option<(String, f32)>,
+}
+
+fn photo_child<'a>(obj: &'a PdfPageObject<'a>) -> Result<PdfPageObject<'a>> {
+    let form = obj
+        .as_x_object_form_object()
+        .filter(|f| f.len() == 1)
+        .ok_or("Il gruppo non contiene una sola immagine.")?;
+    let child = form.get(0)?;
+    if child.as_image_object().is_none() {
+        return Err("Il gruppo non è una foto.".into());
+    }
+    Ok(child)
+}
+
+pub(crate) fn photo_form(obj: &PdfPageObject<'_>) -> bool {
+    obj.as_x_object_form_object().is_some() && photo_child(obj).is_ok()
+}
+
+pub(crate) fn photo_size(obj: &PdfPageObject<'_>) -> Result<[u32; 2]> {
+    let child;
+    let image = if let Some(image) = obj.as_image_object() {
+        image
+    } else {
+        child = photo_child(obj)?;
+        child.as_image_object().ok_or("Immagine non trovata.")?
+    };
+    Ok([image.width()?.try_into()?, image.height()?.try_into()?])
+}
+
+#[derive(Clone, Copy)]
+struct ClipPoint {
+    kind: PdfPathSegmentType,
+    close: bool,
+    x: f32,
+    y: f32,
+}
+
+type ClipPaths = Vec<Vec<ClipPoint>>;
+
+// PDFium fornisce i tracciati nello spazio del contenitore, non nello spazio
+// dei pixel. Solo i tracciati della foto interna richiedono la matrice del Form.
+fn clip_paths(obj: &PdfPageObject<'_>, parent: PdfMatrix) -> Result<ClipPaths> {
+    let mut paths = Vec::new();
+    let Some(clip) = obj.get_clip_path() else {
+        return Ok(paths);
+    };
+    let mut remaining = 65_536u32;
+    for i in clip.as_range() {
+        let path = clip.get(i)?;
+        if path.is_empty() || path.len() > remaining {
+            return Err("Ritaglio non verificabile.".into());
+        }
+        remaining -= path.len();
+        let mut points = Vec::with_capacity(path.len() as usize);
+        for j in path.as_range() {
+            let segment = path.get(j)?;
+            let (x, y) = segment.point();
+            let (x, y) = parent.apply_to_points(x, y);
+            let kind = segment.segment_type();
+            if kind == PdfPathSegmentType::Unknown || !x.value.is_finite() || !y.value.is_finite() {
+                return Err("Segmento di ritaglio non valido.".into());
+            }
+            points.push(ClipPoint {
+                kind,
+                close: segment.is_close(),
+                x: x.value,
+                y: y.value,
+            });
+        }
+        paths.push(points);
+    }
+    Ok(paths)
+}
+
+fn clip_matches(before: &ClipPaths, after: &ClipPaths, transform: PdfMatrix) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(a, b)| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    let (x, y) =
+                        transform.apply_to_points(PdfPoints::new(a.x), PdfPoints::new(a.y));
+                    a.kind == b.kind
+                        && a.close == b.close
+                        && (x.value - b.x).abs() <= 0.01
+                        && (y.value - b.y).abs() <= 0.01
+                })
+        })
+}
+
+pub(crate) fn photo_bounds(obj: &PdfPageObject<'_>) -> Result<[f32; 4]> {
+    let r = obj.bounds()?.to_rect();
+    let mut rect = [
+        r.left().value,
+        r.bottom().value,
+        r.right().value,
+        r.top().value,
+    ];
+    let mut paths = clip_paths(obj, PdfMatrix::IDENTITY)?;
+    if obj.as_image_object().is_none() {
+        let child = photo_child(obj)?;
+        paths.extend(clip_paths(&child, obj.matrix()?)?);
+    }
+    for path in paths {
+        let mut extent = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for point in path {
+            extent[0] = extent[0].min(point.x);
+            extent[1] = extent[1].min(point.y);
+            extent[2] = extent[2].max(point.x);
+            extent[3] = extent[3].max(point.y);
+        }
+        rect[0] = rect[0].max(extent[0]);
+        rect[1] = rect[1].max(extent[1]);
+        rect[2] = rect[2].min(extent[2]);
+        rect[3] = rect[3].min(extent[3]);
+    }
+    if !operations::inside(rect) {
+        return Err("L’immagine non ha una parte visibile selezionabile.".into());
+    }
+    Ok(rect)
 }
 
 pub struct Preview {
@@ -205,8 +332,21 @@ impl Engine {
             let page_text = std::cell::OnceCell::new();
             for o in p.objects().iter() {
                 let r = o.bounds()?.to_rect();
+                let form = photo_form(&o);
+                let mut bounds = [
+                    r.left().value,
+                    r.bottom().value,
+                    r.right().value,
+                    r.top().value,
+                ];
                 let kind = match o.object_type() {
-                    PdfPageObjectType::Image => Kind::Image,
+                    ty if ty == PdfPageObjectType::Image || form => match photo_bounds(&o) {
+                        Ok(visible) => {
+                            bounds = visible;
+                            Kind::Image
+                        }
+                        Err(_) => Kind::Other,
+                    },
                     PdfPageObjectType::Text => {
                         let text = o.as_text_object().unwrap();
                         // Invisible search layers are selectable via PDF text
@@ -228,15 +368,11 @@ impl Engine {
                 };
                 items.push(Item {
                     kind,
+                    photo_form: form,
                     font: o
                         .as_text_object()
                         .map(|t| (t.font().name(), t.scaled_font_size().value)),
-                    bounds: [
-                        r.left().value,
-                        r.bottom().value,
-                        r.right().value,
-                        r.top().value,
-                    ],
+                    bounds,
                 });
             }
         }
@@ -303,7 +439,8 @@ impl Engine {
         if !matches!(
             object.object_type(),
             PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
-        ) {
+        ) && !photo_form(&object)
+        {
             return Err("Tipo di oggetto non supportato.".into());
         }
         Ok(Selection {
@@ -629,11 +766,10 @@ impl Engine {
         result.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut photo = source.objects().get(index)?;
         let mut saved = result.objects().get(index)?;
-        let dimensions = |object: &PdfPageObject<'_>| -> Result<_> {
-            let image = object.as_image_object().ok_or("Immagine non trovata.")?;
-            Ok((image.width()?, image.height()?))
-        };
-        if !photo.is_active()? || !saved.is_active()? || dimensions(&photo)? != dimensions(&saved)?
+        if photo.object_type() != saved.object_type()
+            || !photo.is_active()?
+            || !saved.is_active()?
+            || photo_size(&photo)? != photo_size(&saved)?
         {
             return Err("Immagine non riconoscibile. Spostamento annullato.".into());
         }
@@ -667,7 +803,30 @@ impl Engine {
         saved.set_active()?;
         let sx = (to[2] - to[0]) / (from[2] - from[0]);
         let sy = (to[3] - to[1]) / (from[3] - from[1]);
-        photo.transform(sx, 0., 0., sy, to[0] - sx * from[0], to[1] - sy * from[1])?;
+        let movement = PdfMatrix::new(sx, 0., 0., sy, to[0] - sx * from[0], to[1] - sy * from[1]);
+        let source_clip = clip_paths(&photo, PdfMatrix::IDENTITY)?;
+        let result_clip = clip_paths(&saved, PdfMatrix::IDENTITY)?;
+        if !clip_matches(&source_clip, &result_clip, movement) {
+            return Err("Il ritaglio esterno della foto è cambiato. Modifica annullata.".into());
+        }
+        if photo_form(&photo) {
+            let old = photo_child(&photo)?;
+            let new = photo_child(&saved)?;
+            if old.matrix()? != new.matrix()?
+                || !old.is_active()?
+                || !new.is_active()?
+                || !clip_matches(
+                    &clip_paths(&old, photo.matrix()?)?,
+                    &clip_paths(&new, saved.matrix()?)?,
+                    movement,
+                )
+            {
+                return Err(
+                    "La foto o il suo ritaglio interno sono cambiati. Modifica annullata.".into(),
+                );
+            }
+        }
+        photo.apply_matrix(movement)?;
         let components = |m: PdfMatrix| [m.a(), m.b(), m.c(), m.d(), m.e(), m.f()];
         let expected = components(photo.matrix()?);
         let actual = saved.matrix()?;
@@ -684,6 +843,36 @@ impl Engine {
         }
         if expected != values {
             photo.reset_matrix(actual)?;
+        }
+        // FPDFPageObj_Transform può lasciare la maschera esterna nella
+        // posizione iniziale. Il rendering in memoria in quel caso non è
+        // il riferimento corretto. Abbiamo già confrontato l'intera pagina
+        // a foto nascosta, le matrici e ogni segmento nelle coordinate finali.
+        // Controlliamo anche che il raster sia esattamente lo stesso.
+        if !clip_matches(
+            &clip_paths(&photo, PdfMatrix::IDENTITY)?,
+            &result_clip,
+            PdfMatrix::IDENTITY,
+        ) {
+            let digest = |obj: &PdfPageObject<'_>| -> Result<_> {
+                use sha2::{Digest, Sha256};
+                let child;
+                let image = if let Some(image) = obj.as_image_object() {
+                    image
+                } else {
+                    child = photo_child(obj)?;
+                    child.as_image_object().ok_or("Foto non disponibile.")?
+                };
+                let bytes = image.get_raw_image_data()?;
+                if bytes.is_empty() {
+                    return Err("Impossibile verificare il contenuto della foto.".into());
+                }
+                Ok(Sha256::digest(bytes))
+            };
+            if digest(&photo)? != digest(&saved)? {
+                return Err("Il contenuto della foto è cambiato. Modifica annullata.".into());
+            }
+            return Ok(());
         }
         let (w, h, reference) = render(&source)?;
         let (width, height, image) = render(&result)?;
@@ -734,6 +923,123 @@ mod image_appearance_tests {
         )?;
         let field = &e.fields(&data, 0)?[0];
         e.fill(&data, 0, field.id, "123,45")
+    }
+
+    fn black_widget(e: &Engine, data: &[u8], id: lopdf::ObjectId) -> Result<Snapshot> {
+        let mut d = lopdf::Document::load_mem(data)?;
+        let appearance = d
+            .get_dictionary(id)?
+            .get(b"AP")?
+            .as_dict()?
+            .get(b"N")?
+            .as_reference()?;
+        d.get_object_mut(appearance)?
+            .as_stream_mut()?
+            .set_plain_content(b"q 0 g 0 0 144 25 re f Q".to_vec());
+        e.write_structured(d, 1)
+    }
+
+    // Una foto dietro a un campo compilato. Il tracciato esterno include
+    // un segmento curvo. Il Form ne aggiunge uno rettangolare locale.
+    fn clipped(e: &Engine, kind: &str, shift: &str, control: u8, fill: u8) -> Result<Snapshot> {
+        use lopdf::{dictionary, Document, Stream};
+        let mut pdf = Document::load_mem(&with_field(e)?)?;
+        let page = structure::page_id(&pdf, 0)?;
+        let raster = pdf.add_object(Stream::new(
+            dictionary! {
+                "Type"=>"XObject", "Subtype"=>"Image", "Width"=>16, "Height"=>8,
+                "BitsPerComponent"=>8,"ColorSpace"=>"DeviceRGB"
+            },
+            vec![fill; 16 * 8 * 3],
+        ));
+        let (target, call) = if kind == "direct" {
+            (raster, "160 0 0 80 20 100 cm /Photo Do")
+        } else {
+            let other = if kind == "mixed" {
+                "1 g 40 115 20 18 re f"
+            } else {
+                ""
+            };
+            let form = pdf.add_object(Stream::new(
+                dictionary! {
+                    "Type"=>"XObject","Subtype"=>"Form",
+                    "BBox"=>vec![0.into(),0.into(),300.into(),300.into()],
+                    "Resources"=>dictionary!{"XObject"=>dictionary!{"Img"=>raster}}
+                },
+                format!("q 30 110 130 60 re W n {other} 160 0 0 80 20 100 cm /Img Do Q")
+                    .into_bytes(),
+            ));
+            (form, "/Photo Do")
+        };
+        let draw = format!("q {shift} q 60 120 m {control} 128 80 124 90 120 c 190 120 l 190 154 l 60 154 l h W n q {call} Q Q Q");
+        let contents = pdf.add_object(Stream::new(lopdf::Dictionary::new(), draw.into_bytes()));
+        let dict = pdf.get_dictionary_mut(page)?;
+        dict.set("Contents", contents);
+        dict.set(
+            "Resources",
+            dictionary! {"XObject"=>dictionary!{"Photo"=>target}},
+        );
+        e.write_structured(pdf, 1)
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_clip_bounds_distinguish_direct_form_and_mixed_objects() -> Result<()> {
+        let e = engine()?;
+        for kind in ["direct", "form", "mixed"] {
+            let bytes = clipped(&e, kind, "", 70, 138)?;
+            let doc = e.open(&bytes)?;
+            let page = doc.pages().get(0)?;
+            let obj = page.objects().get(0)?;
+            let preview = e.preview(&bytes, 0)?;
+            let item = &preview.items[0];
+            assert_eq!(item.photo_form, kind == "form");
+            if kind == "mixed" {
+                assert!(matches!(item.kind, Kind::Other));
+                assert!(photo_size(&obj).is_err());
+                assert!(e.select_item(&bytes, 0, 0).is_err());
+            } else {
+                assert!(matches!(item.kind, Kind::Image));
+                assert_eq!(photo_size(&obj)?, [16, 8]);
+                assert_eq!(
+                    item.bounds,
+                    [60., 120., if kind == "form" { 160. } else { 180. }, 154.]
+                );
+                assert_eq!(e.select_item(&bytes, 0, 0)?.indices(), [0]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn photo_clip_verifies_curves_raster_and_fields_after_movement() -> Result<()> {
+        let e = engine()?;
+        for kind in ["direct", "form"] {
+            let before = clipped(&e, kind, "", 70, 138)?;
+            let sel = e.select_item(&before, 0, 0)?;
+            let from = e.preview(&before, 0)?.items[0].bounds;
+            let to = [from[0] + 22., from[1] + 35., from[2] + 22., from[3] + 35.];
+            let matrix = "1 0 0 1 22 35 cm";
+            let after = clipped(&e, kind, matrix, 70, 138)?;
+            assert_eq!(e.preview(&after, 0)?.items[0].bounds, to);
+            e.verify_image_appearance(&before, &after, &sel, from, to)?;
+            let wrong_shape = clipped(&e, kind, matrix, 75, 138)?;
+            assert_eq!(e.preview(&wrong_shape, 0)?.items[0].bounds, to);
+            assert!(e
+                .verify_image_appearance(&before, &wrong_shape, &sel, from, to)
+                .is_err());
+            let wrong_image = clipped(&e, kind, matrix, 70, 0)?;
+            assert!(e
+                .verify_image_appearance(&before, &wrong_image, &sel, from, to)
+                .is_err());
+            let black = black_widget(&e, &after, e.fields(&after, 0)?[0].id)?;
+            let err = e
+                .verify_image_appearance(&before, &black, &sel, from, to)
+                .unwrap_err();
+            assert!(err.to_string().contains("campi del modulo"), "{err}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -792,17 +1098,7 @@ mod image_appearance_tests {
         let after = e.add_image(&base, 0, TO, &image())?;
         let sel = e.select_item(&before, 0, 0)?;
         let field = &e.fields(&after, 0)?[0];
-        let mut d = lopdf::Document::load_mem(&after)?;
-        let appearance = d
-            .get_dictionary(field.id)?
-            .get(b"AP")?
-            .as_dict()?
-            .get(b"N")?
-            .as_reference()?;
-        d.get_object_mut(appearance)?
-            .as_stream_mut()?
-            .set_plain_content(b"q 0 g 0 0 144 25 re f Q".to_vec());
-        let black = e.write_structured(d, 1)?;
+        let black = black_widget(&e, &after, field.id)?;
         assert_eq!(e.fields(&black, 0)?[0].value, field.value);
         let reason = e
             .verify_image_appearance(&before, &black, &sel, FROM, TO)

@@ -2688,3 +2688,48 @@ fn trascinamento_foto_rispetta_un_gruppo_esplicito() -> Result<()> {
     assert!(Arc::ptr_eq(&initial, t.studio.current().history.current()));
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_della_foto_con_didascalia_lascia_fermo_il_testo() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let image = t.studio.engine.add_image(
+        t.studio.current().history.current(),
+        0,
+        [100., 350., 300., 450.],
+        &image_test_picture(),
+    )?;
+    let page = t.studio.engine.insert_text(
+        &image,
+        0,
+        [157., 398.],
+        "Didascalia",
+        TextStylePdf::default(),
+    )?;
+    t.studio
+        .open_doc(&t.ctx, "Immagine e testo", page.clone())?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let view = t.studio.view.as_ref().unwrap();
+    let canvas = Canvas {
+        rect,
+        scale: rect.width() / view.points.x,
+    };
+    let label = view.items[1].bounds;
+    let start = canvas.screen(label).center();
+    t.drag(start, start + vec2(32., -16.));
+    t.ok();
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[0]);
+    assert_eq!(t.studio.view.as_ref().unwrap().items[1].bounds, label);
+    assert!((selected_image_bounds(&t)[0] - 140.).abs() < 0.01);
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    t.ok();
+    assert!(Arc::ptr_eq(&page, t.studio.current().history.current()));
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.click(start.x, start.y);
+    t.ok();
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[1]);
+    Ok(())
+}

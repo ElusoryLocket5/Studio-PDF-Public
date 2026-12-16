@@ -290,8 +290,7 @@ impl Engine {
         let d = self.open(&sel.snapshot)?;
         let p = d.pages().get(sel.page)?;
         let obj = p.objects().get(sel.indices[0])?;
-        let image = obj.as_image_object().ok_or("Seleziona un’immagine.")?;
-        Ok([image.width()?.try_into()?, image.height()?.try_into()?])
+        photo_size(&obj)
     }
     pub fn crop_image(&self, bytes: &[u8], sel: &Selection, area: [f32; 4]) -> Result<Snapshot> {
         if bytes != sel.snapshot.as_ref() || sel.count() != 1 || !inside(area) {

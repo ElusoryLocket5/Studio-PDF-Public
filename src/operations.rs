@@ -475,13 +475,15 @@ impl Engine {
             let mut found = false;
             for &idx in &sel.indices {
                 let o = page.objects().get(idx)?;
-                if o.as_image_object().is_none() {
+                if o.as_image_object().is_none() && !photo_form(&o) {
                     continue;
                 }
                 found = true;
                 // PDFium drops redundant rectangular clips, but keeps actual
                 // crops fixed in page space when transforming the image alone.
-                if o.get_clip_path().is_some_and(|clip| !clip.is_empty()) {
+                if sel.count() > 1
+                    && (photo_form(&o) || o.get_clip_path().is_some_and(|clip| !clip.is_empty()))
+                {
                     return Err(
                         "Il ritaglio di questa immagine resterebbe fermo. Documento invariato."
                             .into(),
@@ -575,7 +577,7 @@ impl Engine {
             if sel.indices.binary_search(&i).is_ok() {
                 // Stroke widths and font metrics can change when scaling a
                 // group. For images the exact target quadrilateral is known.
-                if old.as_image_object().is_none() {
+                if old.as_image_object().is_none() && !photo_form(&old) {
                     continue;
                 }
                 expected = expected.transform(matrix);

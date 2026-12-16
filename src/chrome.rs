@@ -1873,6 +1873,11 @@ impl Studio {
                                             *act = Some(Action::Cmd("delete"));
                                         }
                                     } else if image {
+                                        let form = self.selected.as_ref().is_some_and(|s| {
+                                            self.view
+                                                .as_ref()
+                                                .is_some_and(|v| v.items[s.indices()[0]].photo_form)
+                                        });
                                         if ui.button("Modifica immagine").clicked() {
                                             *act = Some(Action::Cmd("imageproperties"));
                                         }
@@ -1885,8 +1890,10 @@ impl Studio {
                                             if cmd == "ocrselected" {
                                                 ui.separator();
                                             }
-                                            let ok = cfg!(target_os = "macos")
-                                                || !cmd.starts_with("ocr");
+                                            let ok = (cfg!(target_os = "macos")
+                                                || !cmd.starts_with("ocr"))
+                                                && !(form
+                                                    && matches!(cmd, "cropimage" | "ocrselected"));
                                             let (r, _) = ui.allocate_exact_size(
                                                 vec2(24., 26.),
                                                 Sense::hover(),
