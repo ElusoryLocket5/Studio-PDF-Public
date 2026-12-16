@@ -103,6 +103,10 @@ Liquid Glass usa grigi caldi opachi, riflessi satinati e selezioni arancioni. Le
 
 Le miniature si caricano in piccoli gruppi in background sui PDF non cifrati, con una cache limitata e separata per documento. Ricerca e anteprima evitano letture ripetute. Migliorati il contrasto dei comandi e la transizione del pannello foto. Restano invariati ordine, nomi e posizione dei comandi, con Liquid Glass e Classico selezionabili.
 
+### 2.0.1
+
+Liquid Glass ora piega e ingrandisce il contenuto dell’app, con dispersione RGB sui bordi. In Impostazioni → Aspetto trovi Luce, Rifrazione, Profondità, Dispersione, Satinatura e Apertura, con anteprima e ripristino. La scrivania resta nascosta. I comandi conservano posizione e nome e il recupero ricorda la barra delle miniature o dei segnalibri per le sessioni create da questa versione.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
