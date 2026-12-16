@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.13/Studio-PDF-2.0.13-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.13 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.1.0/Studio-PDF-2.1.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.1.0 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.1.0
+
+Apri Compila e Firma → Firma o E-Sign → La mia firma. In Trackpad porta il puntatore sul riquadro, premi Spazio e firma con il dito senza premere. In iPhone o iPad scegli Aggiungi disegno e tocca Fine sul dispositivo. Puoi usare Apple Pencil su un iPad compatibile. Per Continuity servono lo stesso account Apple con autenticazione a due fattori, Wi-Fi e Bluetooth.
+
+Puoi anche importare una foto, togliere il bianco della carta, ruotarla, ritagliare i margini o ripristinare l’originale. Controlla l’anteprima e scegli Posiziona. Un clic inserisce la firma, un trascinamento sceglie la dimensione. Il profilo si salva sul Mac solo su richiesta. La firma grafica è distinta dalla firma digitale con certificato.
 
 ### 2.0.13
 
