@@ -1,6 +1,9 @@
 //! Comandi che operano su una revisione immutabile. Il chiamante adotta solo il risultato verificato.
 use super::*;
+#[path = "paragraph.rs"]
+mod paragraph;
 use image::{DynamicImage, RgbaImage};
+pub use paragraph::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PageOp {

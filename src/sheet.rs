@@ -250,21 +250,30 @@ impl Studio {
         let p = ui.painter().clone();
         let canvas = Canvas { rect, scale };
         let settings_open = self.ui.settings_open;
-        let edit_output = self.edit.as_mut().filter(|_| !settings_open).map(|edit| {
-            let output = edit.input(ui, &canvas, self.ui.style, action);
-            let had_error = edit.problem().is_some();
-            edit.update(
-                ui.ctx(),
-                &self.engine,
-                &self.docs[self.active],
-                self.ui.style,
-            );
-            if had_error && edit.problem().is_none() {
-                self.status.clear();
-                self.error = false;
-            }
-            output
-        });
+        let edit_output = self
+            .edit
+            .as_mut()
+            .filter(|_| !settings_open)
+            .and_then(|edit| {
+                let output = if edit.is_paragraph() {
+                    edit.paragraph_window(ui.ctx(), view, action);
+                    None
+                } else {
+                    Some(edit.input(ui, &canvas, self.ui.style, action))
+                };
+                let had_error = edit.problem().is_some();
+                edit.update(
+                    ui.ctx(),
+                    &self.engine,
+                    &self.docs[self.active],
+                    self.ui.style,
+                );
+                if had_error && edit.problem().is_none() {
+                    self.status.clear();
+                    self.error = false;
+                }
+                output
+            });
         let page = self
             .edit
             .as_ref()
@@ -285,6 +294,10 @@ impl Studio {
         canvas.guides(&p, self.ui.grid, self.ui.rulers);
         if settings_open {
             self.drag_start = None;
+            return;
+        }
+        if let Some(edit) = self.edit.as_ref().filter(|e| e.is_paragraph()) {
+            edit.paint_paragraph(&p, &canvas);
             return;
         }
         if let (Some(edit), Some(out)) = (&self.edit, edit_output) {

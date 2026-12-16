@@ -819,7 +819,7 @@ impl Studio {
                         | "properties"
                         | "grid"
                         | "ruler")
-                    | Cmd("character")
+                    | Cmd("character" | "paragraph")
                     | Cmd("settings" | "updates" | "updateaccess")
             )
         {
@@ -866,6 +866,30 @@ impl Studio {
                 self.ui.angle = 0;
                 self.ui.facing = false;
                 self.ui.compare = false;
+            }
+            Cmd("paragraph") if writable => {
+                if self.edit.is_none() {
+                    let selection = self
+                        .selected
+                        .as_ref()
+                        .filter(|s| s.count() == 1)
+                        .ok_or("Seleziona una riga di testo.")?;
+                    let index = selection.indices()[0];
+                    if !self.view.as_ref().is_some_and(|view| {
+                        matches!(
+                            view.items.get(index).map(|item| &item.kind),
+                            Some(Kind::Text(_))
+                        )
+                    }) {
+                        return Err("Seleziona una riga di testo.".into());
+                    }
+                    self.action(ctx, Pick(index, true))?;
+                }
+                let edit = self.edit.as_mut().ok_or("Seleziona una riga di testo.")?;
+                let view = self.view.as_ref().ok_or("Pagina assente.")?;
+                edit.enable_paragraph(view.points.x);
+                self.status.clear();
+                ctx.request_repaint();
             }
             Cmd(name) => self.command(ctx, name)?,
             Choose(n) => {
@@ -1196,7 +1220,10 @@ impl Studio {
                 }) {
                     return Some(command);
                 }
-                return i.key_pressed(Key::Enter).then_some(Replace);
+                // Nel pannello Paragrafo il tasto Invio inserisce una nuova riga.
+                return (i.key_pressed(Key::Enter)
+                    && !self.edit.as_ref().is_some_and(Edit::is_paragraph))
+                .then_some(Replace);
             }
             if keyboard {
                 return None;

@@ -218,6 +218,7 @@ impl Studio {
                 MenuEntry::item("Incolla", "paste", true),
                 MenuEntry::Separator,
                 MenuEntry::item("Carattere…", "character", true),
+                MenuEntry::item("Paragrafo…", "paragraph", true),
                 MenuEntry::item("Seleziona tutto", "selectall", true),
             ]);
             return;
@@ -225,6 +226,13 @@ impl Studio {
         let selected = self.selected.is_some();
         let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
         let multi = self.selected.as_ref().is_some_and(|s| s.count() > 1) && editable;
+        let text = editable
+            && self.selected.as_ref().is_some_and(|selection| {
+                selection.count() == 1
+                    && self.view.as_ref().is_some_and(|v| {
+                        matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
+                    })
+            });
         let align = [
             MenuEntry::item("Allinea a sinistra", "align-left", multi),
             MenuEntry::item("Centra orizzontalmente", "align-hcenter", multi),
@@ -245,17 +253,8 @@ impl Studio {
             MenuEntry::item("Stampa selezione", "print-selection", false),
             MenuEntry::item("Elimina", "delete", selected && editable),
             MenuEntry::Separator,
-            MenuEntry::item(
-                "Carattere…",
-                "character",
-                editable
-                    && self.selected.as_ref().is_some_and(|selection| {
-                        selection.count() == 1
-                            && self.view.as_ref().is_some_and(|v| {
-                                matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
-                            })
-                    }),
-            ),
+            MenuEntry::item("Carattere…", "character", text),
+            MenuEntry::item("Paragrafo…", "paragraph", text),
             MenuEntry::item(
                 "Modifica immagine…",
                 "imageproperties",

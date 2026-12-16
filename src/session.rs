@@ -68,6 +68,8 @@ pub(super) struct SavedEdit {
     pub(super) original_style: SavedStyle,
     pub(super) style: SavedStyle,
     pub(super) marks: [bool; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) paragraph: Option<studio_pdf::Paragraph>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1488,6 +1490,62 @@ mod tests {
             "La bozza è ancora nell’editor, senza essere confermata nel PDF"
         );
         store.consume()?;
+        Ok(())
+    }
+
+    #[test]
+    fn paragrafo_ripristina_righe_e_misure_del_pannello() -> Result<()> {
+        let directory = TestDirectory::new("paragraph")?;
+        let ctx = Context::default();
+        let mut original = app()?;
+        let style = TextStylePdf::default();
+        let first = original.engine.insert_text(
+            &original.engine.blank()?,
+            0,
+            [42., 540.],
+            "Titolo",
+            style,
+        )?;
+        let second = original
+            .engine
+            .insert_text(&first, 0, [42., 510.], "Seconda riga", style)?;
+        original.open_doc(&ctx, "Testo su più righe", second.clone())?;
+        original.action(&ctx, Action::Pick(0, true))?;
+        let draft = "Lezione di vela\nNuovo paragrafo";
+        let mut saved = original.edit.as_ref().unwrap().persisted(style);
+        assert!(saved.paragraph.is_none());
+        let serialized = serde_json::to_string(&saved)?;
+        assert!(!serialized.contains("paragraph"));
+        let mut options = studio_pdf::Paragraph::new(280.);
+        options.alignment = studio_pdf::Alignment::Center;
+        options.spacing = 1.5;
+        options.following.push((1, "Seconda riga".to_owned()));
+        saved.paragraph = Some(options.clone());
+        saved.new = draft.into();
+        original.edit = Some(Edit::resume(&saved, &original.engine, original.current())?);
+        let mut writer = Store::open(directory.session())?;
+        writer.checkpoint(&original, true)?;
+        drop(writer);
+        let mut restored = app()?;
+        let mut reader = Store::open(directory.session())?;
+        reader
+            .restore(&ctx, &restored.engine)?
+            .ok_or("Bozza non riletta")?
+            .apply(&mut restored);
+        let edit = restored.edit.as_ref().unwrap();
+        assert_eq!(edit.new, draft);
+        assert!(edit.persisted(restored.ui.style).paragraph == Some(options));
+        assert_eq!(
+            restored.current().history.current().as_ref(),
+            second.as_ref()
+        );
+        restored.action(&ctx, Action::Replace)?;
+        let result = restored.current().history.current();
+        assert_eq!(restored.engine.object_count(result, 0)?, 2);
+        let top = restored.engine.line_geometry(result, 0, 0)?;
+        let bottom = restored.engine.line_geometry(result, 0, 1)?;
+        assert!(top.anchor[0] > 42. && (top.anchor[1] - bottom.anchor[1] - 24.).abs() < 0.1);
+        reader.consume()?;
         Ok(())
     }
 

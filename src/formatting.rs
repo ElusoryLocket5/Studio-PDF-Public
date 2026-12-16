@@ -178,7 +178,11 @@ impl Studio {
             ui.separator();
             if ui
                 .add_enabled(edit.problem().is_none(), Button::new("Fine"))
-                .on_hover_text("Termina la modifica (Invio)")
+                .on_hover_text(if edit.is_paragraph() {
+                    "Applica il paragrafo"
+                } else {
+                    "Termina la modifica (Invio)"
+                })
                 .clicked()
             {
                 *action = Some(Action::Replace);

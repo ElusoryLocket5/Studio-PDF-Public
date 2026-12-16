@@ -1699,6 +1699,20 @@ impl Studio {
                                     {
                                         *act = Some(Action::Clear);
                                     }
+                                    if self.edit.is_some() || text_selected {
+                                        let active =
+                                            self.edit.as_ref().is_some_and(Edit::is_paragraph);
+                                        let response = ui
+                                            .selectable_label(active, RichText::new("¶").size(17.))
+                                            .on_hover_text(
+                                                "Paragrafo · più righe, larghezza e interlinea",
+                                            );
+                                        #[cfg(test)]
+                                        interaction::record(ui, "paragrafo", response.rect);
+                                        if response.clicked() {
+                                            *act = Some(Action::Cmd("paragraph"));
+                                        }
+                                    }
                                 });
                             });
                         appearance::glass_edge(ui.painter(), toolbar.response.rect, 18.);
@@ -1734,6 +1748,16 @@ impl Studio {
                         .show(ui, |ui| {
                             ui.set_max_width((w - 410.).max(250.));
                             ui.label(RichText::new(message).color(WHITE));
+                            if let Some(face) = self.edit.as_ref().and_then(Edit::alternative) {
+                                let change =
+                                    ui.button(format!("Usa {} e mostra l’anteprima", face.label()));
+                                #[cfg(test)]
+                                interaction::record(ui, "font-alternativo", change.rect);
+                                if change.clicked() {
+                                    self.ui.style.face = face;
+                                    ctx.request_repaint();
+                                }
+                            }
                         });
                 });
             ctx.request_repaint_after(std::time::Duration::from_secs(1));

@@ -1974,3 +1974,203 @@ fn classico_e_vetro_conservano_tutte_le_barre_e_i_controlli() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn paragrafo_anteprima_con_invii_salvataggio_e_annulla() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::AddText([32., 720.]))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.tool("paragrafo");
+    t.frame(vec![]);
+    assert!(t.studio.edit.as_ref().unwrap().is_paragraph());
+    t.frame(vec![Event::Text("Viaggio in barca".into())]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.frame(vec![Event::Text("Città di Forlì".into())]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert_eq!(edit.new, "Viaggio in barca\nCittà di Forlì");
+    assert!(edit.texture().is_some(), "{:?}", edit.problem());
+    let saved = serde_json::to_vec(&edit.persisted(t.studio.ui.style))?;
+    let restored = Edit::resume(
+        &serde_json::from_slice(&saved)?,
+        &t.studio.engine,
+        t.studio.current(),
+    )?;
+    assert!(restored.is_paragraph());
+    assert_eq!(restored.new, edit.new);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    let proposed = edit
+        .finish(&t.studio.engine, t.studio.current(), t.studio.ui.style)?
+        .unwrap();
+    t.tool("paragrafo-applica");
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    assert!(Arc::ptr_eq(&proposed, t.studio.current().history.current()));
+    let view = t.studio.view.as_ref().unwrap();
+    assert_eq!(view.items.len(), 2);
+    assert!(matches!(&view.items[1].kind,Kind::Text(s) if s=="Città di Forlì"));
+    assert!(view.items[0].bounds[1] > view.items[1].bounds[3]);
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.tool("paragrafo");
+    t.frame(vec![]);
+    t.tool("paragrafo-unisci");
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_mut().unwrap();
+    assert_eq!(edit.new, "Viaggio in barca Città di Forlì");
+    edit.new = "Percorso riveduto".into();
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert!(edit.problem().is_none(), "{:?}", edit.problem());
+    t.studio.action(&t.ctx, Action::Replace)?;
+    let view = t.studio.view.as_ref().unwrap();
+    assert_eq!(view.items.len(), 1);
+    assert!(matches!(&view.items[0].kind,Kind::Text(s) if s=="Percorso riveduto"));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&proposed, t.studio.current().history.current()));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn paragrafo_metriche_pdf_allineamento_stili_e_limiti() -> Result<()> {
+    use studio_pdf::{Alignment, Paragraph, ParagraphEdit};
+    let engine = Engine::load(&library()?)?;
+    let blank = engine.blank()?;
+    let style = TextStylePdf {
+        face: Typeface::Bold,
+        size: 16.,
+        rgb: [25, 85, 200],
+    };
+    let first = engine.insert_text(&blank, 0, [45., 750.], "Prima", style)?;
+    let second = engine.insert_text(&first, 0, [45., 730.], "Seconda", style)?;
+    let other = engine.insert_text(&second, 0, [45., 50.], "Invariato", style)?;
+    let marked = engine.set_line_marks(other, 0, 0, [true, false, false])?;
+    let mut options = Paragraph::new(115.);
+    options.following.push((1, "Seconda".into()));
+    options.alignment = Alignment::Right;
+    options.spacing = 1.5;
+    let write = |opts: &Paragraph, text: &str| {
+        engine.edit_paragraph(
+            &marked,
+            0,
+            ParagraphEdit {
+                options: opts,
+                original: Some((0, "Prima")),
+                anchor: [45., 750.],
+                text,
+                style,
+                marks: [false, true, true],
+            },
+        )
+    };
+    let text = "Nuovo testo in italiano\n\nPietà";
+    let (result, layout) = write(&options, text)?;
+    let view = engine.preview(&result, 0)?;
+    assert!(view.items.len() >= 4);
+    assert!(matches!(&view.items[0].kind,Kind::Text(s) if s=="Invariato"));
+    let mut words = vec![];
+    for (i, item) in view.items.iter().enumerate().skip(1) {
+        let Kind::Text(s) = &item.kind else {
+            panic!("Riga assente")
+        };
+        words.push(s.as_str());
+        assert!((item.bounds[2] - 160.).abs() < 1., "{:?}", item.bounds);
+        assert!(item.bounds[0] >= 44.9 && item.bounds[1] >= layout.bounds[1] - 0.01);
+        let save_style = engine.style_at(&result, 0, i)?;
+        assert_eq!(save_style.face, style.face);
+        assert_eq!(save_style.rgb, style.rgb);
+        assert_eq!(
+            engine.line_geometry(&result, 0, i)?.marks,
+            [false, true, true]
+        );
+    }
+    assert_eq!(words.join(" "), text.replace("\n\n", " "));
+    let last = view.items.len() - 1;
+    let drop = engine.line_geometry(&result, 0, last - 1)?.anchor[1]
+        - engine.line_geometry(&result, 0, last)?.anchor[1];
+    assert!((drop - 48.).abs() < 0.1);
+    options.alignment = Alignment::Center;
+    options.width = 37.;
+    let (long, _) = write(&options, "Lunghissimaparola")?;
+    let rows = engine
+        .preview(&long, 0)?
+        .items
+        .into_iter()
+        .skip(1)
+        .map(|item| {
+            if let Kind::Text(s) = item.kind {
+                s
+            } else {
+                panic!()
+            }
+        })
+        .collect::<String>();
+    assert_eq!(rows, "Lunghissimaparola");
+    assert!(write(&options, &("\n".repeat(90) + "Testo")).is_err());
+    options.following[0].1 = "Sbagliata".into();
+    assert!(write(&options, text).is_err());
+    options.width = f32::NAN;
+    assert!(write(&options, text).is_err());
+    assert_eq!(engine.object_count(&marked, 0)?, 3);
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "richiede PDFIUM_LIB e font di macOS"]
+fn paragrafo_alternativa_font_con_anteprima_senza_applicazione_implicita() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::AddText([32., 640.]))?;
+    t.frame(vec![]);
+    let value = "Saldo 25 €";
+    t.frame(vec![Event::Text(value.into())]);
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    let font = edit
+        .alternative()
+        .ok_or("Manca alternativa compatibile con il simbolo euro.")?;
+    assert!(matches!(font, Typeface::System(_)));
+    assert!(edit.problem().is_some());
+    assert_eq!(t.studio.ui.style.face, Typeface::Regular);
+    t.tool("font-alternativo");
+    t.frame(vec![]);
+    assert_eq!(t.studio.ui.style.face, font);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert!(edit.texture().is_some(), "{:?}", edit.problem());
+    assert_eq!(edit.new, value);
+    t.tool("paragrafo");
+    t.frame(vec![]);
+    let s = "Saldo 25 €\nLunedì • 20 €";
+    t.studio.edit.as_mut().unwrap().new = s.into();
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert!(edit.texture().is_some(), "{:?}", edit.problem());
+    let saved = serde_json::to_vec(&edit.persisted(t.studio.ui.style))?;
+    let after = Edit::resume(
+        &serde_json::from_slice(&saved)?,
+        &t.studio.engine,
+        t.studio.current(),
+    )?;
+    assert!(after.is_paragraph());
+    assert_eq!(after.new, s);
+    let result = after
+        .finish(&t.studio.engine, t.studio.current(), t.studio.ui.style)?
+        .unwrap();
+    let view = t.studio.engine.preview(&result, 0)?;
+    assert_eq!(view.items.len(), 2);
+    assert!(matches!(&view.items[0].kind,Kind::Text(row) if row==value));
+    assert!(matches!(&view.items[1].kind,Kind::Text(row) if row=="Lunedì • 20 €"));
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.studio.action(&t.ctx, Action::Clear)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    Ok(())
+}

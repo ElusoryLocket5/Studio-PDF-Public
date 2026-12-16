@@ -1,7 +1,7 @@
 //! Modifica sul foglio. Il PDF temporaneo è anche quello che verrà confermato.
 //! I fotogrammi senza cambiamenti riutilizzano la texture e i dati dei caratteri.
 use super::*;
-use studio_pdf::LineGeometry;
+use studio_pdf::{Alignment, LineGeometry, Paragraph, ParagraphEdit};
 
 pub(super) fn editor_id() -> Id {
     Id::new("riga-in-modifica")
@@ -12,6 +12,8 @@ struct Draft {
     style: TextStylePdf,
     marks: [bool; 3],
     rendered: std::result::Result<Rendered, String>,
+    paragraph: Option<Paragraph>,
+    alternative: Option<Typeface>,
 }
 
 struct Rendered {
@@ -29,6 +31,7 @@ pub(super) struct Edit {
     pub(super) marks: [bool; 3],
     focus: bool,
     draft: Option<Draft>,
+    paragraph: Option<Paragraph>,
 }
 
 impl Edit {
@@ -43,6 +46,7 @@ impl Edit {
             original_style: super::session::SavedStyle::capture(self.original_style),
             style: super::session::SavedStyle::capture(style),
             marks: self.marks,
+            paragraph: self.paragraph.clone(),
         }
     }
 
@@ -84,6 +88,23 @@ impl Edit {
         let mut edit = Self::start(at, &saved.old, style, layout);
         edit.new = saved.new.clone();
         edit.marks = saved.marks;
+        if let Some(options) = &saved.paragraph {
+            if !options.width.is_finite()
+                || !(4.0..=100_000.).contains(&options.width)
+                || !(1.0..=3.).contains(&options.spacing)
+                || options.following.len() > 127
+            {
+                return Err("Dimensioni del paragrafo non valide nella bozza.".into());
+            }
+            if !options.following.is_empty() {
+                let preview = engine.preview(doc.history.current(), doc.page)?;
+                if !matches!(at,EditAt::Existing(_)) || options.following.iter().any(|(i,s)|
+                   !matches!(preview.items.get(*i).map(|o|&o.kind), Some(Kind::Text(t)) if t==s)) {
+                    return Err("Le righe del paragrafo non corrispondono alla bozza.".into());
+                }
+            }
+            edit.paragraph = Some(options.clone());
+        }
         Ok(edit)
     }
 
@@ -97,6 +118,7 @@ impl Edit {
             original_layout: layout,
             focus: true,
             draft: None,
+            paragraph: None,
         }
     }
 
@@ -104,11 +126,22 @@ impl Edit {
         (matches!(self.at, EditAt::New(_)) && self.new.trim().is_empty())
             || (self.old == self.new
                 && self.original_style == style
-                && self.marks == self.original_layout.marks)
+                && self.marks == self.original_layout.marks
+                && self.paragraph.as_ref().is_none_or(|o| {
+                    o.following.is_empty()
+                        && o.alignment == Alignment::Left
+                        && o.width
+                            >= self.original_layout.bounds[2]
+                                - self.original_layout.anchor[0]
+                                - 0.01
+                }))
     }
 
     fn matches(&self, d: &Draft, style: TextStylePdf) -> bool {
-        d.text == self.new && d.style == style && d.marks == self.marks
+        d.text == self.new
+            && d.style == style
+            && d.marks == self.marks
+            && d.paragraph == self.paragraph
     }
 
     fn layout(&self) -> &LineGeometry {
@@ -145,6 +178,24 @@ impl Edit {
     ) -> Result<(Snapshot, LineGeometry)> {
         let source = doc.history.current();
         let page = doc.page;
+        if let Some(options) = &self.paragraph {
+            let original = match self.at {
+                EditAt::New(_) => None,
+                EditAt::Existing(i) => Some((i, self.old.as_str())),
+            };
+            return engine.edit_paragraph(
+                source,
+                page,
+                ParagraphEdit {
+                    options,
+                    original,
+                    anchor: self.original_layout.anchor,
+                    text: &self.new,
+                    style,
+                    marks: self.marks,
+                },
+            );
+        }
         let (mut bytes, index) = match self.at {
             EditAt::Existing(i) if self.new.trim().is_empty() => {
                 let selection = engine.select_item(source, page, i)?;
@@ -231,7 +282,20 @@ impl Edit {
                     texture,
                 })
             });
+        if self.paragraph.is_some() {
+            ctx.request_repaint();
+        }
+        let alternative = result.as_ref().err().and_then(|error| {
+            let message = error.to_string().to_lowercase();
+            ["font", "caratter", "non si rilegge", "riga salvata"]
+                .iter()
+                .any(|token| message.contains(token))
+                .then(|| self.compatible_face(engine, doc, style))
+                .flatten()
+        });
         self.draft = Some(Draft {
+            paragraph: self.paragraph.clone(),
+            alternative,
             text: self.new.clone(),
             style,
             marks: self.marks,
@@ -377,4 +441,319 @@ impl Edit {
             }
         }
     }
+}
+
+impl Edit {
+    pub(super) fn is_paragraph(&self) -> bool {
+        self.paragraph.is_some()
+    }
+
+    pub(super) fn alternative(&self) -> Option<Typeface> {
+        self.draft.as_ref()?.alternative
+    }
+
+    /// Prima di suggerire un carattere riproviamo l'intera scrittura su una
+    /// copia, inclusi i controlli di rilettura. La scelta resta all'utente.
+    fn compatible_face(
+        &self,
+        engine: &Engine,
+        doc: &Document,
+        style: TextStylePdf,
+    ) -> Option<Typeface> {
+        if self.new.chars().count() > 8192 {
+            return None;
+        }
+        let current = style.face;
+        let mut choices = Vec::new();
+        if let Typeface::Document(id) = current {
+            choices.push(Typeface::System(id));
+        }
+        let base = if current.label().contains("Times") {
+            Typeface::Times
+        } else if current.label().contains("Courier") {
+            Typeface::Courier
+        } else {
+            Typeface::Regular
+        };
+        choices.push(base.with_traits(current.bold(), current.italic()));
+        for family in ["Arial", "Times New Roman", "Verdana", "Arial Unicode MS"] {
+            if let Some(font) = studio_pdf::fonts::installed()
+                .iter()
+                .filter(|f| f.family == family && f.unavailable.is_none())
+                .min_by_key(|f| (f.bold != current.bold(), f.italic != current.italic()))
+            {
+                choices.push(Typeface::System(font.id));
+            }
+        }
+        choices.into_iter().find(|&face| {
+            face != current
+                && self
+                    .revision(engine, doc, TextStylePdf { face, ..style })
+                    .is_ok()
+        })
+    }
+
+    pub(super) fn enable_paragraph(&mut self, page_width: f32) {
+        let x = self.original_layout.anchor[0];
+        let room = (page_width - x).max(4.);
+        let original = self.original_layout.bounds[2] - x;
+        let width = (room - 24.).max(original).clamp(4., room);
+        self.paragraph.get_or_insert_with(|| Paragraph::new(width));
+        self.focus = true;
+    }
+
+    fn next_row<'a>(&self, view: &'a View) -> Option<(usize, &'a str)> {
+        let EditAt::Existing(first) = self.at else {
+            return None;
+        };
+        let following = &self.paragraph.as_ref()?.following;
+        if following.len() >= 127 {
+            return None;
+        }
+        let last = following.last().map_or(first, |(i, _)| *i);
+        let reference = view.items.get(last)?;
+        let size = reference.font.as_ref()?.1;
+        view.items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let Kind::Text(s) = &item.kind else {
+                    return None;
+                };
+                let delta = reference.bounds[3] - item.bounds[3];
+                if i == first
+                    || following.iter().any(|(index, _)| *index == i)
+                    || s.trim().is_empty()
+                    || delta < size * 0.55
+                    || delta > size * 3.5
+                    || (item.bounds[0] - reference.bounds[0]).abs() > size * 2.
+                    || (item.font.as_ref()?.1 - size).abs() > size * 0.3
+                {
+                    return None;
+                }
+                Some((i, s.as_str(), delta))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(i, s, _)| (i, s))
+    }
+
+    // Preavviso non distruttivo. Nessuna riga esterna alla selezione verrà
+    // spostata per fare spazio, anche se la colonna attraversa una seconda riga.
+    fn column_meets_text(&self, view: &View) -> bool {
+        let Some(options) = self.paragraph.as_ref() else {
+            return false;
+        };
+        if self.texture().is_none() {
+            return false;
+        }
+        let [left, bottom, right, top] = self.layout().bounds;
+        view.items.iter().enumerate().any(|(index, item)| {
+            let [l, b, r, t] = item.bounds;
+            matches!(item.kind, Kind::Text(_))
+                && !matches!(self.at,EditAt::Existing(i) if i==index)
+                && !options.following.iter().any(|(i, _)| *i == index)
+                && l < right
+                && r > left
+                && b < top
+                && t > bottom
+        })
+    }
+
+    pub(super) fn paragraph_window(
+        &mut self,
+        ctx: &Context,
+        view: &View,
+        action: &mut Option<Action>,
+    ) {
+        let next = self.next_row(view);
+        let overlap = self.column_meets_text(view);
+        let bounds = ctx.content_rect();
+        let width = (bounds.width() - 36.).clamp(250., 320.);
+        let initial = pos2((bounds.right() - width - 58.).max(8.), 228.);
+        let mut open = true;
+        let Some(options) = self.paragraph.as_mut() else {
+            return;
+        };
+        let limit = (view.points.x - self.original_layout.anchor[0]).max(4.);
+        let original_width = options.width;
+        let frame = Frame::window(&ctx.style())
+            .fill(appearance::color(
+                ctx,
+                WHITE,
+                appearance::palette(ctx).panel,
+            ))
+            .stroke(Stroke::new(
+                1_f32,
+                appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
+            ))
+            .corner_radius(12)
+            .inner_margin(14);
+        Window::new("Paragrafo")
+            .id(Id::new("editor-paragrafo"))
+            .frame(frame)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(initial)
+            .max_height((bounds.height()-90.).max(240.))
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = vec2(7., 9.);
+                ui.label("Scrivi qui e controlla l’anteprima sulla pagina.");
+                let response = ScrollArea::vertical()
+                    .id_salt("testo-paragrafo-scroll")
+                    .max_height(154.)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        TextEdit::multiline(&mut self.new)
+                            .id(editor_id())
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(5)
+                            .font(FontId::proportional(15.))
+                            .hint_text("Invio inserisce una nuova riga")
+                            .show(ui)
+                            .response
+                    })
+                    .inner;
+                #[cfg(test)]
+                interaction::record(ui, "testo-paragrafo", response.rect);
+                if self.focus {
+                    let mut state = egui::text_edit::TextEditState::default();
+                    let end = text::CCursor::new(self.new.chars().count());
+                    state
+                        .cursor
+                        .set_char_range(Some(text::CCursorRange::one(end)));
+                    state.store(ctx, editor_id());
+                    response.request_focus();
+                    self.focus = false;
+                }
+                if response.changed() {
+                    if self.new.contains(['\r', '\t']) {
+                        self.new = self
+                            .new
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n")
+                            .replace('\t', "    ");
+                    }
+                    ctx.request_repaint();
+                }
+                #[cfg(target_os = "macos")]
+                if !cfg!(test) && context_click(&response) {
+                    use native_menu::MenuEntry;
+                    native_menu::popup_text_at_cursor(&[
+                        MenuEntry::item("Taglia", "cut", true),
+                        MenuEntry::item("Copia", "copy", true),
+                        MenuEntry::item("Incolla", "paste", true),
+                        MenuEntry::Separator,
+                        MenuEntry::item("Seleziona tutto", "selectall", true),
+                    ]);
+                }
+                if let Some((index, text)) = next {
+                    let add = ui.button("Includi la riga seguente").on_hover_text(text);
+                    #[cfg(test)]
+                    interaction::record(ui, "paragrafo-unisci", add.rect);
+                    if add.clicked() {
+                        if !self.new.is_empty() && !self.new.ends_with(char::is_whitespace) {
+                            self.new.push(' ');
+                        }
+                        self.new.push_str(text);
+                        options.following.push((index, text.to_owned()));
+                        self.focus = true;
+                        ctx.request_repaint();
+                    }
+                }
+                if !options.following.is_empty() {
+                    let count = 1 + options.following.len();
+                    ui.small(format!("{count} righe selezionate, un solo stile."));
+                }
+                ui.separator();
+                paragraph_controls(ui, options, limit);
+                if overlap {
+                    let hint = "Nella colonna c’è altro testo. Verifica le sovrapposizioni.";
+                    ui.colored_label(Color32::from_rgb(157, 69, 0), hint);
+                } else {
+                    ui.small("La barra in alto cambia lo stile del paragrafo. Le altre righe restano fisse.");
+                }
+                ui.separator();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let valid = self.draft.as_ref().is_none_or(|d| d.rendered.is_ok());
+                    let confirm = Button::new(RichText::new("Applica").color(WHITE)).fill(BLUE);
+                    let apply = ui.add_enabled(valid && !self.new.trim().is_empty(), confirm);
+                    #[cfg(test)]
+                    interaction::record(ui, "paragrafo-applica", apply.rect);
+                    if apply.clicked() {
+                        *action = Some(Action::Replace);
+                    }
+                    if ui.button("Annulla").clicked() {
+                        *action = Some(Action::Clear);
+                    }
+                    let single = options.following.is_empty() && !self.new.contains('\n');
+                    if single && ui.button("Riga singola").clicked() {
+                        open = false;
+                    }
+                });
+            });
+        if options.width != original_width {
+            ctx.request_repaint();
+        }
+        if !open {
+            self.paragraph = None;
+            self.focus = true;
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn paint_paragraph(&self, p: &Painter, canvas: &Canvas) {
+        let mut bounds = self.layout().bounds;
+        if let Some(options) = &self.paragraph {
+            bounds[0] = self.original_layout.anchor[0];
+            bounds[2] = bounds[0] + options.width;
+        }
+        let p = p.with_clip_rect(p.clip_rect().intersect(canvas.rect));
+        p.rect_stroke(
+            canvas.screen(bounds).expand(3.),
+            3,
+            Stroke::new(1_f32, if self.problem().is_some() { RED } else { BLUE }),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
+    Grid::new("misure-paragrafo")
+        .spacing(vec2(14., 8.))
+        .show(ui, |ui| {
+            ui.label("Larghezza");
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(&mut options.width)
+                        .speed(1.)
+                        .max_decimals(1)
+                        .range(4.0..=limit)
+                        .suffix(" pt"),
+                );
+                if ui.button("Fino al bordo").clicked() {
+                    options.width = limit;
+                }
+            });
+            ui.end_row();
+            ui.label("Interlinea");
+            ui.add(
+                DragValue::new(&mut options.spacing)
+                    .speed(0.01)
+                    .fixed_decimals(2)
+                    .range(1.0..=3.0)
+                    .suffix(" ×"),
+            );
+            ui.end_row();
+        });
+    ui.horizontal(|ui| {
+        for (value, label) in [
+            (Alignment::Left, "A sinistra"),
+            (Alignment::Center, "Al centro"),
+            (Alignment::Right, "A destra"),
+        ] {
+            ui.selectable_value(&mut options.alignment, value, label);
+        }
+    });
 }
