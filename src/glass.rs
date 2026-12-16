@@ -17,6 +17,7 @@ pub(super) struct Capabilities {
     pub kind: MaterialKind,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
+    pub reduce_motion: bool,
 }
 
 impl Capabilities {
@@ -25,6 +26,7 @@ impl Capabilities {
             kind: MaterialKind::Opaque,
             reduce_transparency: false,
             increase_contrast: false,
+            reduce_motion: false,
         }
     }
 }
@@ -193,11 +195,12 @@ mod native {
         let Some(workspace) = workspace() else {
             return Capabilities::opaque();
         };
-        // SAFETY: both documented BOOL properties are available since macOS 10.10.
-        let (reduce_transparency, increase_contrast): (bool, bool) = unsafe {
+        // SAFETY: standard display accessibility preferences on the AppKit thread.
+        let (reduce_transparency, increase_contrast, reduce_motion): (bool, bool, bool) = unsafe {
             (
                 msg_send![&*workspace, accessibilityDisplayShouldReduceTransparency],
                 msg_send![&*workspace, accessibilityDisplayShouldIncreaseContrast],
+                msg_send![&*workspace, accessibilityDisplayShouldReduceMotion],
             )
         };
         let kind = if reduce_transparency || increase_contrast {
@@ -214,6 +217,7 @@ mod native {
             kind,
             reduce_transparency,
             increase_contrast,
+            reduce_motion,
         }
     }
 

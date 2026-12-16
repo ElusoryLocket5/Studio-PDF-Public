@@ -1792,6 +1792,7 @@ impl Studio {
             material.kind == glass::MaterialKind::Opaque,
             self.ui.appearance.dark(),
         );
+        appearance::motion(ctx, !material.reduce_motion && self.ui.capture.is_none());
         appearance::begin_frame(ctx);
         #[cfg(target_os = "macos")]
         if self.ui.capture.is_none() && !cfg!(test) && self.ui.updates_ready.is_none() {

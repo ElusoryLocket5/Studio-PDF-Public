@@ -179,6 +179,10 @@ impl Studio {
         if c == "versions" {
             return self.show_versions();
         }
+        #[cfg(target_os = "macos")]
+        if c == "sharepicker" {
+            return sharing::show(self);
+        }
         if c == "settings" {
             self.ui.settings_open = true;
             return Ok(());

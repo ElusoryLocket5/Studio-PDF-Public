@@ -220,6 +220,22 @@ impl Palette {
         if !dark {
             return Self::for_mode(mode, opaque);
         }
+        if mode == ThemeMode::Glass {
+            return Self {
+                toolbar: Color32::from_rgb(44, 43, 43),
+                ribbon: Color32::from_rgb(50, 49, 48),
+                panel: Color32::from_rgb(47, 46, 46),
+                sidebar: Color32::from_rgb(45, 44, 43),
+                status: Color32::from_rgb(53, 51, 50),
+                input: Color32::from_rgb(62, 60, 58),
+                hover: Color32::from_rgb(82, 71, 63),
+                selected: Color32::from_rgb(105, 60, 39),
+                text: Color32::from_rgb(253, 251, 249),
+                secondary_text: Color32::from_rgb(226, 223, 220),
+                edge: Color32::from_rgb(174, 167, 163),
+                canvas: Color32::from_rgb(28, 27, 27),
+            };
+        }
         let surface = match (mode, opaque) {
             (ThemeMode::Classic, _) => Color32::from_rgb(39, 40, 44),
             (ThemeMode::Glass, true) => Color32::from_rgb(39, 44, 52),
@@ -264,33 +280,88 @@ impl Palette {
                 canvas: Color32::from_rgb(239, 241, 244),
             };
         }
-        let material = if opaque {
-            Color32::from_rgb(243, 246, 250)
+        let panel = if opaque {
+            Color32::from_rgb(248, 247, 246)
         } else {
-            // Optical rims and highlights provide the Glass appearance. The
-            // solid cool base never reveals the desktop or other windows.
-            Color32::from_rgb(248, 252, 255)
+            Color32::from_rgb(241, 240, 239)
         };
         Self {
-            toolbar: material,
-            ribbon: material,
-            panel: material,
-            sidebar: material,
-            status: material,
-            input: Color32::from_rgb(250, 253, 255),
-            hover: Color32::from_rgba_unmultiplied(195, 226, 251, if opaque { 255 } else { 142 }),
-            selected: Color32::from_rgba_unmultiplied(
-                157,
-                207,
-                249,
-                if opaque { 255 } else { 150 },
-            ),
-            text: Color32::from_rgb(12, 25, 40),
-            secondary_text: Color32::from_rgb(24, 31, 38),
-            edge: Color32::from_rgba_unmultiplied(255, 255, 255, if opaque { 255 } else { 204 }),
-            canvas: Color32::from_rgb(239, 242, 247),
+            toolbar: Color32::from_rgb(235, 234, 233),
+            ribbon: Color32::from_rgb(231, 230, 229),
+            panel,
+            sidebar: Color32::from_rgb(238, 237, 236),
+            status: panel,
+            input: Color32::from_rgb(248, 247, 246),
+            hover: Color32::from_rgb(255, 235, 219),
+            selected: Color32::from_rgb(255, 219, 192),
+            text: Color32::from_rgb(31, 29, 28),
+            secondary_text: Color32::from_rgb(67, 63, 60),
+            edge: Color32::from_rgb(190, 185, 180),
+            canvas: Color32::from_rgb(222, 221, 220),
         }
     }
+}
+
+pub(super) fn motion(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::new("studio-motion"), enabled));
+}
+
+fn can_animate(ctx: &Context) -> bool {
+    current(ctx) == ThemeMode::Glass
+        && ctx.data(|d| {
+            d.get_temp::<bool>(Id::new("studio-motion"))
+                .unwrap_or(false)
+        })
+}
+
+#[derive(Clone, Copy)]
+struct Transition {
+    key: usize,
+    began: f64,
+}
+
+fn ease(t: f32) -> f32 {
+    let v = t.clamp(0., 1.);
+    v * v * (3. - 2. * v)
+}
+
+// Animate paint only. Geometry, keyboard focus, clicks and scroll offsets
+// already belong to the destination on the first frame.
+pub(super) fn transition(ctx: &Context, slot: &'static str, key: usize) -> f32 {
+    let id = Id::new(("studio-panel", slot));
+    let now = ctx.input(|i| i.time);
+    let enabled = can_animate(ctx);
+    let began = ctx.data_mut(|d| {
+        let old = d.get_temp::<Transition>(id);
+        let began = match old {
+            None => now - 1.,
+            _ if !enabled => now - 1.,
+            Some(previous) if previous.key == key => previous.began,
+            Some(_) => now,
+        };
+        d.insert_temp(id, Transition { key, began });
+        began
+    });
+    let progress = ease(((now - began) / 0.19) as f32);
+    if progress < 1. {
+        ctx.request_repaint();
+    }
+    progress
+}
+
+pub(super) fn hover(ctx: &Context, id: Id, over: bool) -> f32 {
+    if current(ctx) == ThemeMode::Glass && !can_animate(ctx) {
+        return if over { 1. } else { 0. };
+    }
+    ctx.animate_bool_with_time(
+        id.with("hover"),
+        over,
+        if current(ctx) == ThemeMode::Glass {
+            0.12
+        } else {
+            0.10
+        },
+    )
 }
 
 fn state_id() -> Id {
@@ -342,8 +413,51 @@ fn night_color(c: Color32, colors: Palette) -> Color32 {
     }
 }
 
+pub(super) fn primary(ctx: &Context) -> Color32 {
+    if current(ctx) == ThemeMode::Glass {
+        Color32::from_rgb(181, 66, 15)
+    } else {
+        super::BLUE
+    }
+}
+
+// A small light travels below the active capsule. Only the light moves.
+pub(super) fn selection_light(p: &Painter, target: Rect) {
+    let ctx = p.ctx();
+    let t = can_animate(ctx);
+    let id = Id::new("selected-light");
+    let center = target.center().x;
+    let x = if t {
+        ctx.animate_value_with_time(id, center, 0.19)
+    } else {
+        center
+    };
+    let glow = Color32::from_rgb(222, 94, 34);
+    let point = pos2(x, target.bottom() + 2.);
+    p.rect_filled(Rect::from_center_size(point, egui::vec2(17., 2.)), 1, glow);
+}
+
+pub(super) fn accent(ctx: &Context) -> Color32 {
+    if dark(ctx) {
+        Color32::from_rgb(255, 168, 103)
+    } else {
+        Color32::from_rgb(168, 57, 9)
+    }
+}
+
 pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
     let state = state(ctx);
+    if state.mode == ThemeMode::Glass {
+        match light {
+            super::BLUE => return accent(ctx),
+            super::INK => return state.colors.text,
+            super::SLATE => return state.colors.secondary_text,
+            super::EDGE => return state.colors.edge,
+            super::TINT => return state.colors.hover,
+            super::PAPER => return state.colors.selected,
+            _ => {}
+        }
+    }
     if state.dark {
         night_color(light, state.colors)
     } else {
@@ -353,6 +467,9 @@ pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
 
 pub(super) fn color(ctx: &Context, classic: Color32, glass: Color32) -> Color32 {
     let state = state(ctx);
+    if state.mode == ThemeMode::Glass && glass == super::BLUE {
+        return accent(ctx);
+    }
     if state.dark {
         if classic == super::EDGE {
             state.colors.edge
@@ -392,7 +509,7 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
                 if dark {
                     colors.edge
                 } else {
-                    Color32::from_rgb(181, 197, 213)
+                    Color32::from_rgb(146, 141, 135)
                 },
             ),
             StrokeKind::Inside,
@@ -404,7 +521,7 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
     p.rect_stroke(
         rect,
         corner,
-        Stroke::new(1_f32, Color32::from_rgba_unmultiplied(44, 85, 121, 55)),
+        Stroke::new(1_f32, Color32::from_rgba_unmultiplied(72, 59, 49, 42)),
         StrokeKind::Inside,
     );
     if rect.width() > 1.6 && rect.height() > 1.6 {
@@ -435,9 +552,49 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
                 pos2(rect.left() + inset, rect.bottom() - 1.2),
                 pos2(rect.right() - inset, rect.bottom() - 1.2),
             ],
-            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(106, 188, 239, 97)),
+            Stroke::new(
+                0.8_f32,
+                Color32::from_white_alpha(if dark { 30 } else { 147 }),
+            ),
         );
     }
+}
+
+// A continuous highlight follows the curvature of each control. Its source
+// is the local opaque material; no window below the app is sampled.
+fn frost(p: &Painter, r: Rect, radius: f32, dark: bool) {
+    if r.width() < 6. || r.height() < 6. {
+        return;
+    }
+    let mut mesh = epaint::Mesh::default();
+    let mut row = 0;
+    for step in 0..=12 {
+        let t = step as f32 / 12.;
+        let y = r.height() * t;
+        let inside = (radius - y.min(r.height() - y)).max(0.);
+        let inset = radius - (radius * radius - inside * inside).max(0.).sqrt();
+        let shade = (t * std::f32::consts::PI).sin();
+        let glow = if dark { 21. } else { 105. };
+        let alpha = if t <= 0.25 { glow * (1. - t * 4.) } else { 0. };
+        let tint = if alpha > 0. {
+            Color32::from_white_alpha(alpha as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(
+                55,
+                43,
+                33,
+                (shade * if dark { 25. } else { 10. }) as u8,
+            )
+        };
+        mesh.colored_vertex(pos2(r.left() + inset, r.top() + y), tint);
+        mesh.colored_vertex(pos2(r.right() - inset, r.top() + y), tint);
+        if step != 0 {
+            mesh.add_triangle(row - 2, row - 1, row);
+            mesh.add_triangle(row, row - 1, row + 1);
+        }
+        row += 2;
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 /// A lens inside an existing control rectangle, without layout/style mutations.
@@ -452,7 +609,19 @@ pub(super) fn glass_surface(p: &Painter, rect: Rect, radius: f32, fill: Color32)
         .min(rect.height() * 0.5)
         .min(rect.width() * 0.5)
         .max(0.);
-    p.rect_filled(rect, CornerRadius::same(radius.round() as u8), fill);
+    let state = state(p.ctx());
+    let corner = CornerRadius::same(radius.round() as u8);
+    if !state.opaque {
+        p.rect_filled(
+            rect.translate(egui::vec2(0., 1.4)),
+            corner,
+            Color32::from_black_alpha(if state.dark { 36 } else { 12 }),
+        );
+    }
+    p.rect_filled(rect, corner, fill);
+    if !state.opaque {
+        frost(p, rect, radius, state.dark);
+    }
     glass_edge(p, rect, radius);
     true
 }
@@ -474,31 +643,31 @@ pub(super) fn apply_theme(
     if mode == ThemeMode::Glass {
         // Optical white rims belong to the decorative glass, not to form
         // controls: on a light opaque surface they hide fields and checkboxes.
-        let control_edge = Color32::from_rgb(128, 142, 158);
-        let hover_edge = Color32::from_rgb(78, 110, 146);
-        let focus = Color32::from_rgb(0, 83, 166);
+        let control_edge = Color32::from_rgb(128, 122, 116);
+        let hover_edge = Color32::from_rgb(151, 78, 36);
+        let focus = Color32::from_rgb(146, 55, 9);
         visuals.panel_fill = colors.panel;
         // Finestre e menu mantengono un fondo leggibile anche fuori dalle regioni native.
         visuals.window_fill = colors.panel;
         visuals.extreme_bg_color = colors.input;
         visuals.text_edit_bg_color = Some(colors.input);
-        visuals.faint_bg_color = Color32::from_rgb(235, 241, 248);
+        visuals.faint_bg_color = Color32::from_rgb(233, 231, 229);
         visuals.weak_text_color = Some(colors.secondary_text);
         visuals.disabled_alpha = 0.65;
         // TextEdit uses selection.stroke for its focused border; the app's
         // Classic selection has white ink, which disappears around a field.
-        visuals.selection.bg_fill = Color32::from_rgb(210, 230, 251);
+        visuals.selection.bg_fill = Color32::from_rgb(255, 228, 206);
         visuals.selection.stroke.color = focus;
         visuals.text_cursor.stroke.color = focus;
         visuals.window_corner_radius = CornerRadius::same(18);
         visuals.menu_corner_radius = CornerRadius::same(15);
-        visuals.hyperlink_color = Color32::from_rgb(0, 30, 64);
+        visuals.hyperlink_color = Color32::from_rgb(97, 46, 21);
         visuals.window_stroke.color = colors.edge;
         visuals.window_shadow = epaint::Shadow {
             offset: [0, 8],
             blur: 30,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(24, 42, 64, 52),
+            color: Color32::from_rgba_unmultiplied(53, 38, 29, 42),
         };
         visuals.popup_shadow = visuals.window_shadow;
         for widget in [
@@ -517,8 +686,8 @@ pub(super) fn apply_theme(
             // The decorative toolbar capsules use glass_surface separately.
             widget.corner_radius = CornerRadius::same(4);
         }
-        visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(148, 160, 175);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(235, 240, 246);
+        visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(158, 152, 146);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(235, 233, 231);
         visuals.widgets.hovered.bg_stroke.color = hover_edge;
         visuals.widgets.active.bg_stroke.color = focus;
         visuals.widgets.open.bg_stroke.color = focus;
@@ -532,7 +701,11 @@ pub(super) fn apply_theme(
         visuals.widgets.open.weak_bg_fill = colors.selected;
     }
     if dark {
-        let focus = night_color(super::BLUE, colors);
+        let focus = if mode == ThemeMode::Glass {
+            Color32::from_rgb(255, 171, 111)
+        } else {
+            night_color(super::BLUE, colors)
+        };
         visuals.dark_mode = true;
         visuals.override_text_color = None;
         visuals.panel_fill = colors.panel;
@@ -619,6 +792,35 @@ mod tests {
             channel(foreground.g(), background.g()),
             channel(foreground.b(), background.b()),
         )
+    }
+
+    #[test]
+    fn motion_respects_accessibility_and_never_plays_on_first_layout() {
+        let ctx = Context::default();
+        apply(&ctx, ThemeMode::Glass, &Visuals::light(), false);
+        motion(&ctx, true);
+        let sample = |time, key| {
+            let mut out = 0.;
+            let _ = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| out = transition(ctx, "test", key),
+            );
+            out
+        };
+        assert_eq!(sample(0., 0), 1.);
+        assert_eq!(sample(0.1, 1), 0.);
+        assert!((sample(0.195, 1) - 0.5).abs() < 0.01);
+        assert_eq!(sample(0.33, 1), 1.);
+        assert_eq!(sample(0.34, 2), 0.);
+        motion(&ctx, false);
+        assert_eq!(sample(0.35, 2), 1.);
+        assert_eq!(sample(0.36, 3), 1.);
+        motion(&ctx, true);
+        apply(&ctx, ThemeMode::Classic, &Visuals::light(), false);
+        assert_eq!(sample(0.37, 4), 1.);
     }
 
     #[test]

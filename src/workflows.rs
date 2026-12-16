@@ -267,7 +267,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 .add_enabled(
                     can_open,
                     Button::new(RichText::new("Apri in nuova scheda").color(WHITE))
-                        .fill(BLUE)
+                        .fill(appearance::primary(ui.ctx()))
                         .min_size(vec2(158., 26.)),
                 )
                 .clicked()
@@ -306,7 +306,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 .add_sized(
                     [70., 26.],
                     Button::new(RichText::new(title).color(WHITE))
-                        .fill(BLUE)
+                        .fill(appearance::primary(ui.ctx()))
                         .corner_radius(6),
                 )
                 .clicked();

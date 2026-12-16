@@ -137,6 +137,35 @@ fn picker(source: Source) -> Retained<NSSharingServicePicker> {
     unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &objects) }
 }
 
+/// The envelope opens the system chooser. It does not choose a service,
+/// recipient or account, and the user may close the picker without sharing.
+pub(super) fn show(studio: &Studio) -> studio_pdf::Result<()> {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize};
+    let source =
+        current(studio).ok_or("Apri un PDF e termina la modifica prima di condividerlo.")?;
+    if cfg!(test) || studio.ui.capture.is_some() {
+        return Ok(());
+    }
+    let mtm =
+        MainThreadMarker::new().ok_or("Condivisione disponibile nella finestra principale.")?;
+    let view = NSApplication::sharedApplication(mtm)
+        .keyWindow()
+        .and_then(|w| w.contentView())
+        .ok_or("Finestra non disponibile.")?;
+    let bounds = view.bounds();
+    let (top, edge) = if view.isFlipped() {
+        (4., NSRectEdge::MaxY)
+    } else {
+        (bounds.size.height - 44., NSRectEdge::MinY)
+    };
+    let anchor = NSRect::new(NSPoint::new(374., top), NSSize::new(40., 40.));
+    let active = picker(source);
+    active.showRelativeToRect_ofView_preferredEdge(anchor, &view, edge);
+    STATE.with_borrow_mut(|s| s.popup = Some(active));
+    Ok(())
+}
+
 pub(super) fn placeholder(menu: &NSMenu, mtm: MainThreadMarker) {
     let entry = item(mtm, None);
     entry.setTag(SHARE_TAG);

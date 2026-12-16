@@ -176,6 +176,7 @@ impl Studio {
         if state.bounds != item.bounds {
             state.sync_bounds(item.bounds);
         }
+        let reveal = appearance::transition(ctx, "photo", state.object + 1);
         let panel = SidePanel::right("modifica-immagine")
             .resizable(false)
             .exact_width(300.)
@@ -190,6 +191,7 @@ impl Studio {
                     }),
             )
             .show(ctx, |ui| {
+                ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Modifica immagine").strong().size(16.));

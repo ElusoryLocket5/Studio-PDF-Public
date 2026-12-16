@@ -772,7 +772,8 @@ impl Edit {
                 ui.separator();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let valid = self.draft.as_ref().is_none_or(|d| d.rendered.is_ok());
-                    let confirm = Button::new(RichText::new("Applica").color(WHITE)).fill(BLUE);
+                    let confirm = Button::new(RichText::new("Applica").color(WHITE))
+                        .fill(appearance::primary(ui.ctx()));
                     let apply = ui.add_enabled(valid && !self.new.trim().is_empty(), confirm);
                     #[cfg(test)]
                     interaction::record(ui, "paragrafo-applica", apply.rect);

@@ -3,6 +3,7 @@ use super::*;
 
 impl Studio {
     pub(super) fn settings_ui(&mut self, ctx: &Context, action: &mut Option<Action>) {
+        let reveal = appearance::transition(ctx, "preferences", self.ui.settings_open as usize);
         if !self.ui.settings_open {
             return;
         }
@@ -15,6 +16,7 @@ impl Studio {
             .collapsible(false).resizable(false).default_width(480.)
             .open(&mut open)
             .show(ctx, |ui| {
+                ui.multiply_opacity(0.65+0.35*reveal);
                 ui.spacing_mut().item_spacing.y = 12.;
                 ScrollArea::vertical().max_height((ctx.content_rect().height()-130.).max(260.)).show(ui, |ui| {
                 ui.label(RichText::new("Aspetto").strong());
