@@ -1892,8 +1892,7 @@ impl Studio {
                                             }
                                             let ok = (cfg!(target_os = "macos")
                                                 || !cmd.starts_with("ocr"))
-                                                && !(form
-                                                    && matches!(cmd, "cropimage" | "ocrselected"));
+                                                && !(form && cmd == "ocrselected");
                                             let (r, _) = ui.allocate_exact_size(
                                                 vec2(24., 26.),
                                                 Sense::hover(),

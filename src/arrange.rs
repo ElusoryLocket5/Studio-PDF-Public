@@ -123,9 +123,16 @@ impl Engine {
         }
         let page = doc.pages().get(sel.page)?;
         let mut object = page.objects().get(sel.indices[0])?;
-        if object.get_clip_path().is_some_and(|path| !path.is_empty()) {
-            return Err("Questa immagine usa un ritaglio PDF complesso. L’editor fotografico non può ancora modificarla senza alterarlo.".into());
+        if photo_form(&object) || object.get_clip_path().is_some_and(|path| !path.is_empty()) {
+            return self.isolated_photo(sel, &page, &object);
         }
+        Self::read_photo(&doc, &mut object)
+    }
+
+    pub(super) fn read_photo(
+        doc: &PdfDocument<'_>,
+        object: &mut PdfPageObject<'_>,
+    ) -> Result<RgbaImage> {
         let pixels = {
             let image = object.as_image_object().ok_or("Seleziona un’immagine.")?;
             if image.color_space()? == PdfColorSpace::Unknown {
@@ -153,7 +160,7 @@ impl Engine {
         let raster = object
             .as_image_object()
             .ok_or("Seleziona un’immagine.")?
-            .get_processed_image_with_size(&doc, pixels[0].try_into()?, pixels[1].try_into()?)?
+            .get_processed_image_with_size(doc, pixels[0].try_into()?, pixels[1].try_into()?)?
             .to_rgba8();
         if raster.dimensions() != (pixels[0], pixels[1]) {
             return Err("PDFium non ha restituito tutti i pixel originali dell’immagine.".into());
@@ -206,55 +213,7 @@ impl Engine {
             return Err("Selezione immagine scaduta.".into());
         }
         photo::validate_image(image)?;
-        let doc = self.editable(bytes)?;
-        let mut page = doc.pages().get(sel.page)?;
-        let object_count = page.objects().len();
-        page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        let mut object = page.objects().get(sel.indices[0])?;
-        let old = object.matrix()?;
-        let old = [old.a(), old.b(), old.c(), old.d(), old.e(), old.f()];
-        let matrix = editor.map_or(Ok(old), |editor| editor.placement(old))?;
-        object
-            .as_image_object_mut()
-            .ok_or("Seleziona un’immagine.")?
-            .set_image(&DynamicImage::ImageRgba8(image.clone()))?;
-        object.reset_matrix(PdfMatrix::new(
-            matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
-        ))?;
-        drop(object);
-        page.regenerate_content()?;
-        drop(page);
-        let next = self.checked(doc.save_to_bytes()?, doc.pages().len())?;
-        let check = self.open(&next)?;
-        let saved_page = check.pages().get(sel.page)?;
-        if saved_page.objects().len() != object_count {
-            return Err("La sostituzione dell’immagine ha cambiato l’ordine degli oggetti: modifica scartata.".into());
-        }
-        let saved = saved_page.objects().get(sel.indices[0])?;
-        let saved_matrix = saved.matrix()?;
-        let actual = [
-            saved_matrix.a(),
-            saved_matrix.b(),
-            saved_matrix.c(),
-            saved_matrix.d(),
-            saved_matrix.e(),
-            saved_matrix.f(),
-        ];
-        let saved_image = saved
-            .as_image_object()
-            .ok_or("L’immagine modificata non si rilegge: modifica scartata.")?;
-        if saved_image.width()? != i32::try_from(image.width())?
-            || saved_image.height()? != i32::try_from(image.height())?
-            || actual
-                .iter()
-                .zip(matrix)
-                .any(|(a, b)| (a - b).abs() > 0.001)
-        {
-            return Err("Le dimensioni o la posizione dell’immagine salvata sono cambiate: modifica scartata.".into());
-        }
-        drop(saved);
-        drop(saved_page);
-        drop(check);
+        let next = self.save_photo_object(sel, image, editor)?;
         // Verify the actual saved SMask and visible colours, not just the
         // in-memory bitmap. RGB under alpha zero is intentionally irrelevant.
         let restored = self.photo_image(&Selection {

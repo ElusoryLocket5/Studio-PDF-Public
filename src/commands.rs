@@ -477,6 +477,17 @@ impl Studio {
             }
             "rotpage" => self.op(ctx, Op::Rotate)?,
             "cropimage" => {
+                // Il ritaglio rapido lavora in coordinate di pagina e rigenera
+                // il contenuto. Per una cornice esistente usa i pixel originali.
+                let framed = self
+                    .selected
+                    .as_ref()
+                    .filter(|s| s.count() == 1)
+                    .and_then(|s| self.view.as_ref()?.items.get(s.indices()[0]))
+                    .is_some_and(|item| item.photo_form || item.photo_clipped);
+                if framed {
+                    return self.action(ctx, Action::PhotoOpen);
+                }
                 self.ui.draw = c;
                 self.status = "Traccia sulla foto il riquadro da conservare. Esc annulla.".into();
             }

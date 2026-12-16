@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod image_layout;
 mod image_move;
 mod office;
+mod photo_object;
 mod searchable;
 pub use searchable::OcrLine;
 mod operations;
@@ -67,9 +68,10 @@ pub enum Kind {
 
 pub struct Item {
     pub kind: Kind,
-    /// Una sola foto incapsulata in un Form, spostabile come unità senza
-    /// alterare le risorse condivise né esporre strumenti raster non supportati.
+    /// Una foto incapsulata in un Form con una sola immagine interna.
     pub photo_form: bool,
+    /// Un ritaglio esistente va conservato anche con il comando rapido.
+    pub photo_clipped: bool,
     pub bounds: [f32; 4],
     pub font: Option<(String, f32)>,
 }
@@ -369,6 +371,8 @@ impl Engine {
                 items.push(Item {
                     kind,
                     photo_form: form,
+                    photo_clipped: o.as_image_object().is_some()
+                        && o.get_clip_path().is_some_and(|p| !p.is_empty()),
                     font: o
                         .as_text_object()
                         .map(|t| (t.font().name(), t.scaled_font_size().value)),
@@ -732,6 +736,11 @@ fn storico_limitato_per_byte_e_passaggi() {
     assert!(h.undo() && !h.undo());
 }
 
+enum PhotoChange {
+    Move { from: [f32; 4], to: [f32; 4] },
+    Edit { matrix: [f32; 6], pixels: [u32; 2] },
+}
+
 impl Engine {
     /// Confronta solo copie temporanee, senza rigenerare o salvare i contenuti
     /// PDFium. I campi e le annotazioni devono rimanere visibili in entrambe
@@ -744,10 +753,23 @@ impl Engine {
         from: [f32; 4],
         to: [f32; 4],
     ) -> Result<()> {
+        if !operations::inside(from) || !operations::inside(to) {
+            return Err("Posizione non valida.".into());
+        }
+        self.verify_photo_change(before, after, sel, PhotoChange::Move { from, to })
+    }
+
+    fn verify_photo_change(
+        &self,
+        before: &[u8],
+        after: &[u8],
+        sel: &Selection,
+        change: PhotoChange,
+    ) -> Result<()> {
         let &[index] = sel.indices() else {
             return Err("Seleziona una sola immagine.".into());
         };
-        if before != sel.snapshot.as_ref() || !operations::inside(from) || !operations::inside(to) {
+        if before != sel.snapshot.as_ref() {
             return Err("Selezione immagine o posizione non valida.".into());
         }
         let original = self.open(before)?;
@@ -760,18 +782,22 @@ impl Engine {
             || source.rotation()? != result.rotation()?
             || source.objects().len() != result.objects().len()
         {
-            return Err("La struttura della pagina è cambiata. Spostamento annullato.".into());
+            return Err("La struttura della pagina è cambiata. Modifica annullata.".into());
         }
         source.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         result.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut photo = source.objects().get(index)?;
         let mut saved = result.objects().get(index)?;
+        let pixels = match change {
+            PhotoChange::Move { .. } => photo_size(&photo)?,
+            PhotoChange::Edit { pixels, .. } => pixels,
+        };
         if photo.object_type() != saved.object_type()
             || !photo.is_active()?
             || !saved.is_active()?
-            || photo_size(&photo)? != photo_size(&saved)?
+            || pixels != photo_size(&saved)?
         {
-            return Err("Immagine non riconoscibile. Spostamento annullato.".into());
+            return Err("Immagine non riconoscibile. Modifica annullata.".into());
         }
 
         // Stessa risoluzione della pagina nell'editor. Non mascherare i due
@@ -790,7 +816,7 @@ impl Engine {
         saved.set_inactive()?;
         if render(&source)? != render(&result)? {
             return Err(
-                "Lo spostamento altererebbe la pagina o i campi del modulo. Modifica annullata."
+                "La modifica altererebbe la pagina o i campi del modulo. Operazione annullata."
                     .into(),
             );
         }
@@ -801,6 +827,12 @@ impl Engine {
         // cambiare di un pixel intero per un arrotondamento inferiore a 0,01 pt.
         photo.set_active()?;
         saved.set_active()?;
+        let (from, to) = match change {
+            PhotoChange::Move { from, to } => (from, to),
+            PhotoChange::Edit { matrix, .. } => {
+                return photo_object::verify_edit(&photo, &saved, matrix)
+            }
+        };
         let sx = (to[2] - to[0]) / (from[2] - from[0]);
         let sy = (to[3] - to[1]) / (from[3] - from[1]);
         let movement = PdfMatrix::new(sx, 0., 0., sy, to[0] - sx * from[0], to[1] - sy * from[1]);
@@ -1036,6 +1068,35 @@ mod image_appearance_tests {
             let black = black_widget(&e, &after, e.fields(&after, 0)?[0].id)?;
             let err = e
                 .verify_image_appearance(&before, &black, &sel, from, to)
+                .unwrap_err();
+            assert!(err.to_string().contains("campi del modulo"), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn edit_a_framed_photo_preserves_form_fields_and_rejects_black_widgets() -> Result<()> {
+        let e = engine()?;
+        for kind in ["direct", "form"] {
+            let bytes = clipped(&e, kind, "", 70, 138)?;
+            let sel = e.select_item(&bytes, 0, 0)?;
+            let mut editor = photo::Editor::new(e.photo_image(&sel)?)?;
+            editor.erase_stroke(&[[7., 5.]], 2., 0.6)?;
+            let next = e.replace_photo(&bytes, &sel, &editor)?;
+            let fields = e.fields(&next, 0)?;
+            assert_eq!(fields.len(), 1);
+            let black = black_widget(&e, &next, fields[0].id)?;
+            let err = e
+                .verify_photo_change(
+                    &bytes,
+                    &black,
+                    &sel,
+                    PhotoChange::Edit {
+                        matrix: [160., 0., 0., 80., 20., 100.],
+                        pixels: editor.pixels(),
+                    },
+                )
                 .unwrap_err();
             assert!(err.to_string().contains("campi del modulo"), "{err}");
         }

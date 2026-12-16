@@ -1,13 +1,13 @@
 //! Trasforma una sola occorrenza della foto senza rigenerare colori, tracciati,
 //! maschere, testo o campi della pagina con FPDFPage_GenerateContent.
 use super::*;
-use lopdf::{Document, Object};
+use lopdf::{Document, Object, ObjectId, Stream};
 use std::ops::Range;
 
 const UNSAFE: &str = "Impossibile isolare questa foto in sicurezza. Documento invariato.";
 
-struct Draw {
-    call: Range<usize>,
+pub(super) struct Draw {
+    pub call: Range<usize>,
     scope: Option<Range<usize>>,
 }
 
@@ -51,7 +51,7 @@ fn delimiter(b: u8) -> bool {
 // Gli oggetti immagine e Form sono disegnati in ordine da /Nome Do. Conserviamo
 // gli offset nei byte originali (anche numeri, colori e stringhe rimangono
 // identici). Non cercare "Do" nel testo, nei commenti o in dati binari.
-fn draw_ranges(data: &[u8]) -> Result<Vec<Draw>> {
+pub(super) fn draw_ranges(data: &[u8]) -> Result<Vec<Draw>> {
     let mut depth = 0_i32;
     let mut scope = None;
     let mut page_space = true;
@@ -132,6 +132,98 @@ fn draw_ranges(data: &[u8]) -> Result<Vec<Draw>> {
     Ok(draws)
 }
 
+pub(super) fn draw_index(p: &PdfPage<'_>, index: usize) -> (usize, usize) {
+    let mut ordinal = 0;
+    let mut count = 0;
+    for (i, obj) in p.objects().iter().enumerate() {
+        if matches!(
+            obj.object_type(),
+            PdfPageObjectType::Image | PdfPageObjectType::XObjectForm
+        ) {
+            if i < index {
+                ordinal += 1;
+            }
+            count += 1;
+        }
+    }
+    (ordinal, count)
+}
+
+pub(super) fn content(stream: &Stream) -> Result<Vec<u8>> {
+    if stream.dict.has(b"F") {
+        return Err(UNSAFE.into());
+    }
+    let data = if stream.dict.has(b"Filter") {
+        stream.decompressed_content().map_err(|_| UNSAFE)?
+    } else {
+        stream.content.clone()
+    };
+    if data.len() > 64 * 1024 * 1024 {
+        return Err(UNSAFE.into());
+    }
+    Ok(data)
+}
+
+// Il flusso e l'array /Contents possono essere usati anche da un'altra pagina.
+// Scriviamo una copia solo per la chiamata individuata, senza rigenerare il resto.
+pub(super) struct PageDraw {
+    pub data: Vec<u8>,
+    pub draw: Draw,
+    slot: usize,
+    ids: Vec<ObjectId>,
+}
+
+impl PageDraw {
+    pub fn locate(pdf: &Document, page: ObjectId, ordinal: usize, count: usize) -> Result<Self> {
+        let ids = pdf.get_page_contents(page);
+        let mut found = None;
+        let mut seen = 0;
+        let mut total = 0usize;
+        for (slot, &id) in ids.iter().enumerate() {
+            let data = content(pdf.get_object(id)?.as_stream()?)?;
+            total = total.saturating_add(data.len());
+            if total > 64 * 1024 * 1024 {
+                return Err(UNSAFE.into());
+            }
+            let mut draws = draw_ranges(&data)?;
+            let end = seen + draws.len();
+            if (seen..end).contains(&ordinal) {
+                found = Some((slot, data, draws.remove(ordinal - seen)));
+            }
+            seen = end;
+        }
+        if seen != count {
+            return Err(UNSAFE.into());
+        }
+        let (slot, data, draw) = found.ok_or(UNSAFE)?;
+        Ok(Self {
+            data,
+            draw,
+            slot,
+            ids,
+        })
+    }
+
+    pub fn commit(self, pdf: &mut Document, page: ObjectId) -> Result<()> {
+        let mut ids = self.ids;
+        let old_id = ids[self.slot];
+        let mut updated = pdf.get_object(old_id)?.as_stream()?.clone();
+        updated.set_plain_content(self.data);
+        updated.compress()?;
+        ids[self.slot] = pdf.add_object(updated);
+        let contents = if ids.len() == 1 {
+            Object::Reference(ids[0])
+        } else {
+            Object::Array(ids.into_iter().map(Object::Reference).collect())
+        };
+        pdf.get_dictionary_mut(page)?.set("Contents", contents);
+        if !pdf.traverse_objects(|_| {}).contains(&old_id) {
+            pdf.objects.remove(&old_id);
+        }
+        Ok(())
+    }
+}
+
 // M maps the image's unit square into the page. Insert L at the call site,
 // so M * L = T * M for the requested page transformation T. This also handles
 // rotations, shears and flipped images. PDF numbers cannot use exponents.
@@ -180,19 +272,7 @@ impl Engine {
                 return Err(UNSAFE.into());
             }
             let clipped = selected.get_clip_path().is_some_and(|p| !p.is_empty());
-            let mut ordinal = 0;
-            let mut count = 0;
-            for (i, obj) in p.objects().iter().enumerate() {
-                if matches!(
-                    obj.object_type(),
-                    PdfPageObjectType::Image | PdfPageObjectType::XObjectForm
-                ) {
-                    if i < index {
-                        ordinal += 1;
-                    }
-                    count += 1;
-                }
-            }
+            let (ordinal, count) = draw_index(&p, index);
             (
                 original.pages().len(),
                 ordinal,
@@ -214,64 +294,22 @@ impl Engine {
         // image, content stream or indirect /Contents array.
         let mut pdf = Document::load_mem(bytes)?;
         let page = structure::page_id(&pdf, sel.page)?;
-        let mut ids = pdf.get_page_contents(page);
-        let mut found = None;
-        let mut seen = 0;
-        let mut total = 0usize;
-        for (slot, &id) in ids.iter().enumerate() {
-            let stream = pdf.get_object(id)?.as_stream()?;
-            if stream.dict.has(b"F") {
-                return Err(UNSAFE.into());
-            }
-            let data = if stream.dict.has(b"Filter") {
-                stream.decompressed_content().map_err(|_| UNSAFE)?
-            } else {
-                stream.content.clone()
-            };
-            total = total.saturating_add(data.len());
-            if total > 64 * 1024 * 1024 {
-                return Err(UNSAFE.into());
-            }
-            let draws = draw_ranges(&data)?;
-            if (seen..seen + draws.len()).contains(&ordinal) {
-                let draw = &draws[ordinal - seen];
-                let mut out = Vec::with_capacity(data.len() + 160);
-                if clipped {
-                    let at = clip_insertion(&data, draw)?;
-                    out.extend_from_slice(&data[..at]);
-                    out.extend_from_slice(format!("\n{matrix} cm\n").as_bytes());
-                    out.extend_from_slice(&data[at..]);
-                } else {
-                    let range = &draw.call;
-                    out.extend_from_slice(&data[..range.start]);
-                    out.extend_from_slice(format!("\nq {matrix} cm\n").as_bytes());
-                    out.extend_from_slice(&data[range.clone()]);
-                    out.extend_from_slice(b"\nQ\n");
-                    out.extend_from_slice(&data[range.end..]);
-                }
-                let mut updated = stream.clone();
-                updated.set_plain_content(out);
-                updated.compress()?;
-                found = Some((slot, updated));
-            }
-            seen += draws.len();
-        }
-        if seen != count {
-            return Err(UNSAFE.into());
-        }
-        let (slot, updated) = found.ok_or(UNSAFE)?;
-        let old_id = ids[slot];
-        ids[slot] = pdf.add_object(updated);
-        let contents = if ids.len() == 1 {
-            Object::Reference(ids[0])
+        let mut target = PageDraw::locate(&pdf, page, ordinal, count)?;
+        if clipped {
+            let at = clip_insertion(&target.data, &target.draw)?;
+            target
+                .data
+                .splice(at..at, format!("\n{matrix} cm\n").bytes());
         } else {
-            Object::Array(ids.into_iter().map(Object::Reference).collect())
-        };
-        pdf.get_dictionary_mut(page)?.set("Contents", contents);
-        // Keep shared streams. Avoid accumulating a full copy per drag.
-        if !pdf.traverse_objects(|_| {}).contains(&old_id) {
-            pdf.objects.remove(&old_id);
+            let call = target.draw.call.clone();
+            target
+                .data
+                .splice(call.end..call.end, b"\nQ\n".iter().copied());
+            target
+                .data
+                .splice(call.start..call.start, format!("\nq {matrix} cm\n").bytes());
         }
+        target.commit(&mut pdf, page)?;
         let next = self.write_structured(pdf, pages)?;
         let next = self.carry_groups(bytes, next, sel.page, None)?;
         self.verify_transform_geometry(bytes, &next, sel, from, to)?;
