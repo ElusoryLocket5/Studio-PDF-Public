@@ -308,15 +308,14 @@ impl Engine {
         &self,
         data: Snapshot,
         page: i32,
-        indices: std::ops::Range<usize>,
-        flags: [bool; 3],
+        marks: &[(usize, [bool; 3])],
     ) -> Result<Snapshot> {
         let doc = self.editable(&data)?;
         let p = doc.pages().get(page)?;
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;
         let mut entries = read_list(&d, d.get_dictionary(pg)?, b"Annots")?;
-        for index in indices {
+        for &(index, flags) in marks {
             let row = Row::read(&p, index)?.ok_or("Riga da decorare non trovata.")?;
             for (k, flag) in flags.into_iter().enumerate() {
                 if flag {
