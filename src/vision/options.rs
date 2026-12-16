@@ -112,23 +112,25 @@ impl Options {
 
     pub fn draw(&mut self, ui: &mut egui::Ui, cmd: &str) {
         section_title(ui, "Lingua da riconoscere per prima");
-        egui::ComboBox::from_id_salt("ocr-language")
-            .selected_text(LANGUAGES[self.prefs.language].0)
-            .width(164.)
-            .show_ui(ui, |ui| {
-                for (i, (name, _)) in LANGUAGES.iter().enumerate() {
-                    ui.selectable_value(&mut self.prefs.language, i, *name);
-                }
-            });
-        ui.checkbox(
+        crate::choices::popup(
+            ui,
+            "ocr-language",
+            164.,
+            &mut self.prefs.language,
+            &LANGUAGES.map(|(name, _)| name),
+        );
+        crate::preferences::check(
+            ui,
             &mut self.prefs.raw,
             "Disattiva la correzione linguistica per codici e numeri",
         );
-        ui.checkbox(
+        crate::preferences::check(
+            ui,
             &mut self.prefs.contrast,
             "Aumenta il contrasto delle scansioni sbiadite",
         );
-        ui.checkbox(
+        crate::preferences::check(
+            ui,
             &mut self.prefs.fine,
             "Alta risoluzione per caratteri piccoli (più lenta)",
         );
@@ -147,20 +149,16 @@ impl Options {
                 "180°",
                 "90° a sinistra",
             ];
-            egui::ComboBox::from_id_salt("ocr-turns")
-                .selected_text(choices[self.turns as usize])
-                .width(164.)
-                .show_ui(ui, |ui| {
-                    for (i, name) in choices.into_iter().enumerate() {
-                        ui.selectable_value(&mut self.turns, i as u8, name);
-                    }
-                });
+            let mut turns = usize::from(self.turns);
+            if crate::choices::popup(ui, "ocr-turns", 164., &mut turns, &choices).changed() {
+                self.turns = turns as u8;
+            }
         });
         if cmd == "ocr" {
             ui.separator();
             section_title(ui, "Area da riconoscere");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut self.area, false, "Pagina intera");
+                crate::preferences::radio(ui, &mut self.area, false, "Pagina intera");
                 if ui
                     .radio_value(&mut self.area, true, "Disegna un rettangolo")
                     .changed()
@@ -170,9 +168,14 @@ impl Options {
             });
             if self.total > 1 {
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.scope, Scope::All, "Tutte le pagine");
-                    ui.radio_value(&mut self.scope, Scope::Current, "Pagina corrente");
-                    ui.radio_value(&mut self.scope, Scope::Range, "Intervallo");
+                    crate::preferences::radio(ui, &mut self.scope, Scope::All, "Tutte le pagine");
+                    crate::preferences::radio(
+                        ui,
+                        &mut self.scope,
+                        Scope::Current,
+                        "Pagina corrente",
+                    );
+                    crate::preferences::radio(ui, &mut self.scope, Scope::Range, "Intervallo");
                 });
                 if self.scope == Scope::Range {
                     ui.horizontal(|ui| {
@@ -193,9 +196,9 @@ impl Options {
         }
         ui.separator();
         section_title(ui, "Formato di esportazione");
-        ui.radio_value(&mut self.output, Output::Pdf, "PDF ricercabile");
-        ui.radio_value(&mut self.output, Output::Text, "Solo testo (.txt)");
-        ui.radio_value(&mut self.output, Output::Excel, "Tabelle Excel (.xlsx)");
+        crate::preferences::radio(ui, &mut self.output, Output::Pdf, "PDF ricercabile");
+        crate::preferences::radio(ui, &mut self.output, Output::Text, "Solo testo (.txt)");
+        crate::preferences::radio(ui, &mut self.output, Output::Excel, "Tabelle Excel (.xlsx)");
         ui.small(match self.output {
             Output::Pdf=>"La copia mantiene tutte le pagine. Viene aggiunto solo il testo riconosciuto che non era già selezionabile.",
             Output::Text=>"Esporta il testo dell’area e delle pagine scelte in un file separato.",
