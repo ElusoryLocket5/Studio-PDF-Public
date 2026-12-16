@@ -1,4 +1,4 @@
-STUDIO PDF   /   1.0.0   /   macOS 13 o successivo
+STUDIO PDF   /   1.0.1   /   macOS 13 o successivo
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
