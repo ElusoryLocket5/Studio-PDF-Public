@@ -58,6 +58,9 @@ mod session;
 #[cfg(target_os = "macos")]
 mod sharing;
 mod sheet;
+#[cfg(target_os = "macos")]
+mod sign_trackpad;
+mod signature_ui;
 mod thumbnails;
 mod turbulence;
 #[cfg(target_os = "macos")]
@@ -538,6 +541,7 @@ struct UiState {
     brand: Option<TextureHandle>,
     esign_directory: Option<PathBuf>,
     signature: Option<studio_pdf::esign::Profile>,
+    signature_preview: Option<TextureHandle>,
     measure_unit: String,
     measure_ratio: f32,
     measure_precision: u8,
@@ -945,6 +949,10 @@ impl Studio {
             self.ui.mix.clear();
             self.ui.explicit_multi = false;
             self.ui.signature_widget = None;
+        }
+        if matches!(&action, Clear | Home | Tab(_)) {
+            self.ui.signature = None;
+            self.ui.signature_preview = None;
         }
         if matches!(&action, Tab(_) | ToggleElement(_) | SelectElements(_)) {
             self.ui.signature_widget = None;

@@ -3,7 +3,73 @@ use super::*;
 use continuity::{Delivery, Payload, Target};
 use studio_pdf::image_layout::{placement_center, ImageInfo};
 
+fn signature_image(engine: &Engine, payload: Payload) -> Result<DynamicImage> {
+    match payload {
+        Payload::Image(image) => Ok(image),
+        Payload::Pdf(bytes) => {
+            if engine.page_count(&bytes)? != 1 {
+                return Err("Per acquisire una firma scansiona una sola pagina.".into());
+            }
+            // I disegni e le scansioni possono arrivare come PDF. Renderizza
+            // una sola pagina in memoria, senza trasferire allegati o azioni.
+            Ok(DynamicImage::ImageRgba8(
+                engine.render_page(&bytes, 0, 1800)?,
+            ))
+        }
+    }
+}
+
 impl Studio {
+    fn signature_destination(&self) -> Option<(u64, Target)> {
+        let d = self.ui.dialog.as_ref()?;
+        if !matches!(d.cmd, "quick-signature" | "my_signature") {
+            return None;
+        }
+        let doc = self.docs.get(self.active)?;
+        Some((
+            d.extra.signature.session,
+            Target {
+                document: doc.id,
+                page: doc.page,
+                revision: doc.revision,
+            },
+        ))
+    }
+
+    pub(super) fn acquire_signature(&mut self, ctx: &Context) -> Result<()> {
+        let (session, target) = self
+            .signature_destination()
+            .ok_or("Apri prima il pannello Firma.")?;
+        let menu = continuity::signature_popup(ctx, session, target);
+        if let Some(d) = self.ui.dialog.as_mut() {
+            d.extra.signature.notice = match menu {
+                Ok(()) => "Dispositivo assente? Verifica Wi-Fi, Bluetooth e lo stesso account Apple su entrambi i dispositivi.".into(),
+                Err(e) => e.to_string(),
+            };
+        }
+        Ok(())
+    }
+
+    fn receive_signature(&mut self, ctx: &Context, delivery: Delivery) {
+        let Some((_, target)) = self.signature_destination() else {
+            return;
+        };
+        if delivery.target != target {
+            return;
+        }
+        if let Some(d) = self.ui.dialog.as_mut() {
+            let result = delivery
+                .result
+                .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+                .and_then(|payload| signature_image(&self.engine, payload))
+                .and_then(|image| crate::signature_ui::received(d, ctx, image));
+            if let Err(e) = result {
+                d.extra.signature.notice = e.to_string();
+            }
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn sync_acquisition(&self, ctx: &Context) -> Result<()> {
         let new_document = self.ui.home || self.ui.empty;
         let writable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
@@ -32,6 +98,11 @@ impl Studio {
     }
 
     pub(super) fn receive_acquisitions(&mut self, ctx: &Context, allow_apply: bool) {
+        // La firma resta nel pannello anche durante la finestra modale. Non
+        // passa mai dalla coda foto che può aprire nuovi documenti PDF.
+        if let Some(delivery) = continuity::take_signature(self.signature_destination()) {
+            self.receive_signature(ctx, delivery);
+        }
         let incoming = continuity::drain();
         if !incoming.is_empty() && (self.edit.is_some() || self.ui.dialog.is_some()) {
             self.status = "Acquisizione ricevuta: termina la modifica aperta per inserirla.".into();
@@ -179,6 +250,88 @@ impl Studio {
                 " Immagine adattata alla pagina mantenendo le proporzioni e i pixel originali.",
             );
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::image::{Rgba, RgbaImage};
+
+    fn sample() -> DynamicImage {
+        DynamicImage::ImageRgba8(RgbaImage::from_fn(160, 80, |x, y| {
+            if (20..140).contains(&x) && (x / 4 + 8..x / 4 + 16).contains(&y) {
+                Rgba([0, 0, 0, 255])
+            } else {
+                Rgba([255; 4])
+            }
+        }))
+    }
+
+    #[test]
+    fn disegno_continuity_solo_nella_finestra_firma() -> Result<()> {
+        let ctx = Context::default();
+        let mut s = Studio::new(Engine::load(&library()?)?, true, None);
+        let original = s.current().history.current().clone();
+        for cmd in ["quick-signature", "my_signature"] {
+            s.ui.dialog = Some(Dialog::new(cmd, "Firma", ""));
+            let (session, target) = s.signature_destination().unwrap();
+            let deliver = |s: &mut Studio, target| {
+                s.receive_signature(
+                    &ctx,
+                    Delivery {
+                        target,
+                        result: Ok(Payload::Image(sample())),
+                    },
+                );
+            };
+            for other in [
+                Target {
+                    page: target.page + 1,
+                    ..target
+                },
+                Target {
+                    document: target.document + 1,
+                    ..target
+                },
+                Target {
+                    revision: target.revision + 1,
+                    ..target
+                },
+            ] {
+                deliver(&mut s, other);
+                assert!(s.ui.dialog.as_ref().unwrap().extra.preview.is_none());
+            }
+            deliver(&mut s, target);
+            let d = s.ui.dialog.as_ref().unwrap();
+            assert!(d.extra.preview.is_some());
+            assert_eq!(d.extra.store.profile.mode, 2);
+            let processed = ::image::load_from_memory(&d.extra.store.profile.image)?.to_rgba8();
+            assert!(processed.pixels().any(|p| p[3] == 0));
+            assert!(processed.pixels().any(|p| p[3] > 200));
+            assert_ne!(s.signature_destination().unwrap().0, session);
+            s.ui.dialog = None;
+            deliver(&mut s, target);
+            assert!(s.signature_destination().is_none());
+            assert!(s.ui.signature.is_none());
+            assert!(s.ui.acquisitions.is_empty());
+            assert_eq!(s.docs.len(), 2);
+            assert!(Arc::ptr_eq(&original, s.current().history.current()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn firma_da_scansione_singola_e_rifiuto_di_piu_pagine() -> Result<()> {
+        let engine = Engine::load(&library()?)?;
+        let blank = engine.blank()?;
+        let scan = engine.add_image(&blank, 0, [100., 100., 260., 180.], &sample())?;
+        let image = signature_image(&engine, Payload::Pdf(scan.to_vec()))?;
+        assert!(image.to_rgba8().pixels().any(|p| p[0] < 20));
+        let multi = engine.import_pages(&scan, &blank, 1, false)?;
+        assert!(signature_image(&engine, Payload::Pdf(multi.to_vec())).is_err());
+        assert!(signature_image(&engine, Payload::Pdf(b"%PDF-".to_vec())).is_err());
         Ok(())
     }
 }

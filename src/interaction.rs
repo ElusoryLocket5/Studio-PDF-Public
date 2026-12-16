@@ -3430,3 +3430,56 @@ fn doppio_clic_su_blocco_testo_condiviso_e_annulla() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn firma_disegno_anteprima_annulla_ripeti_posiziona() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    t.studio.ui.esign_directory =
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/firme-test-non-salvate"));
+    t.studio.action(&t.ctx, Action::Tab(2))?;
+    t.studio.action(&t.ctx, Action::Cmd("signature"))?;
+    let original = t.studio.current().history.current().clone();
+    for _ in 0..8 {
+        t.frame(vec![]);
+    }
+    t.tool("Disegna");
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    let at = t
+        .ctx
+        .data(|data| data.get_temp::<Pos2>(Id::new(("comando-testo", "Riquadro della firma"))))
+        .unwrap();
+    t.drag(at - vec2(80., 17.), at + vec2(110., 13.));
+    let strokes = |t: &Pilot| {
+        t.studio
+            .ui
+            .dialog
+            .as_ref()
+            .unwrap()
+            .extra
+            .store
+            .profile
+            .strokes
+            .len()
+    };
+    assert_eq!(strokes(&t), 1);
+    t.tool("Annulla tratto");
+    assert_eq!(strokes(&t), 0);
+    t.tool("Ripeti tratto");
+    assert_eq!(strokes(&t), 1);
+    t.studio.action(&t.ctx, Action::Submit)?;
+    assert_eq!(t.studio.current().history.current(), &original);
+    t.frame(vec![]);
+    let at = t.studio.ui.sheet_rect.unwrap().center();
+    t.frame(vec![Event::PointerMoved(at)]);
+    assert_eq!(t.studio.current().history.current(), &original);
+    t.click(at.x, at.y);
+    t.ok();
+    assert_ne!(t.studio.current().history.current(), &original);
+    assert!(t.studio.ui.signature.is_none());
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &original);
+    Ok(())
+}

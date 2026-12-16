@@ -16,7 +16,8 @@ fn png(path: &Path, img: &DynamicImage) -> Result<()> {
     img.write_to(&mut buf, ::image::ImageFormat::Png)?;
     store(path, buf.get_ref())
 }
-fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::ImageInfo)>> {
+pub(super) fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::ImageInfo)>>
+{
     use std::io::Read;
     #[cfg(target_os = "macos")]
     let extensions = ["png", "jpg", "jpeg", "heic", "heif"];
@@ -53,6 +54,8 @@ impl Studio {
         self.ui.image_edit = None;
         self.ui.img_info = None;
         self.ui.signature_widget = None;
+        self.ui.signature = None;
+        self.ui.signature_preview = None;
         self.selected = None;
         self.edit = None;
         self.drag_start = None;
@@ -182,6 +185,13 @@ impl Studio {
         self.selected = None;
         self.ui.points.clear();
         self.ui.draw = cmd;
+        if !matches!(
+            cmd,
+            "quick-place" | "quick-text-place" | "quick-symbol" | "esignplace"
+        ) {
+            self.ui.signature = None;
+            self.ui.signature_preview = None;
+        }
         self.ui.angle = 0;
         self.modify = true;
         self.status = catalog::help(cmd).into();

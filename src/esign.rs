@@ -20,6 +20,13 @@ pub struct Profile {
     pub color: [u8; 3],
     pub strokes: Vec<Vec<[f32; 2]>>,
     pub image: Vec<u8>,
+    /// Rapporto larghezza/altezza del foglio di disegno. I vecchi profili
+    /// non lo salvavano e continuano ad adattarsi al riquadro di posa.
+    #[serde(default)]
+    pub aspect: f32,
+    /// Spessore in punti PDF. Zero conserva i 2 punti delle versioni precedenti.
+    #[serde(default)]
+    pub pen_width: f32,
 }
 impl Profile {
     pub fn validate(&self) -> Result<()> {
@@ -29,6 +36,12 @@ impl Profile {
             || self.mode > 2
         {
             return Err("Inserisci un nome valido per la firma.".into());
+        }
+        if self.mode == 1
+            && ((self.aspect != 0. && !(0.01..=100.).contains(&self.aspect))
+                || (self.pen_width != 0. && !(0.5..=6.).contains(&self.pen_width)))
+        {
+            return Err("Proporzioni o spessore della firma non validi.".into());
         }
         if self.mode == 1
             && (!self

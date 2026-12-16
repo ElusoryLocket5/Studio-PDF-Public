@@ -34,6 +34,7 @@ fn symbol(check: bool) -> Profile {
     Profile {
         name: name.into(),
         mode: 1,
+        aspect: 1.,
         strokes,
         ..Default::default()
     }
@@ -143,6 +144,7 @@ impl Studio {
                 return Ok(());
             }
             "quick-check" | "quick-cross" => {
+                self.ui.signature_preview = None;
                 self.ui.signature = Some(symbol(c == "quick-check"));
                 self.ui.dialog = None;
                 self.begin("quick-symbol");
@@ -186,10 +188,10 @@ impl Studio {
             }
             _ => return Err("Strumento di firma sconosciuto.".into()),
         };
-        if c == "signature" && !p.image.is_empty() {
-            d.extra.preview = workflows::signature_texture(ctx, &p.image).ok();
-        }
         d.extra.store = store;
+        if c == "signature" {
+            signature_ui::restore(&mut d, ctx)?;
+        }
         self.ui.dialog = Some(d);
         Ok(())
     }
@@ -215,8 +217,9 @@ impl Studio {
         };
         p.validate()?;
         if d.cmd == "quick-signature" && d.extra.flags[0] {
-            d.extra.store.save(directory)?;
+            signature_ui::save(d, directory)?;
         }
+        self.ui.signature_preview = d.extra.preview.clone().filter(|_| p.mode == 2);
         self.ui.signature = Some(p);
         self.begin(kind);
         self.status =

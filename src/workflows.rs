@@ -30,6 +30,7 @@ pub(super) struct Extra {
     pub comparison: Option<Box<review_ui::ComparePanel>>,
     pub comments: Option<Box<review_ui::CommentPanel>>,
     pub store: esign::Store,
+    pub signature: signature_ui::State,
     pub contact_name: String,
     pub contact_email: String,
     pub preview: Option<TextureHandle>,
@@ -391,6 +392,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
             let title = match d.cmd {
                 "quick-signature" | "quick-text" => "Posiziona",
+                "my_signature" => "Salva",
                 #[cfg(target_os = "macos")]
                 "ocr" if d.extra.recognition.area => "Disegna",
                 "ocr" | "ocrimage" | "ocrselected" => "Avvia",
@@ -410,7 +412,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                             .corner_radius(6),
                     )
                     .clicked();
-            let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text")
+            let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text" | "my_signature")
                 && !d.field.as_ref().is_some_and(|f| f.multiline);
             if show_ok && (accepted || (allow_enter && ui.input(|i| i.key_pressed(Key::Enter)))) {
                 *action = Some(Action::Submit);
@@ -479,94 +481,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             focused_field(ui, "Valore", &mut d.text, &mut d.focus);
             ui.small("Modifica il testo, poi scegli Posiziona e fai clic sulla pagina. Il profilo rimane invariato.");
         }
-        "my_signature" | "quick-signature" => {
-            if d.cmd == "quick-signature" {
-                fill_sign::signature_actions(ui, action);
-            }
-            section_title(ui, "Identità");
-            let p = &mut d.extra.store.profile;
-            field(ui, "Nome", &mut p.name, false);
-            field(ui, "Iniziali", &mut p.initials, false);
-            field(ui, "Email", &mut p.email, false);
-            ui.separator();
-            section_title(ui, "Aspetto della firma");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut p.mode, 0, "Digita");
-                ui.selectable_value(&mut p.mode, 1, "Disegna");
-                ui.selectable_value(&mut p.mode, 2, "Immagine");
-            });
-            formatting::color_field(ui, &mut p.color, "Colore della firma");
-            match p.mode {
-                1 => {
-                    let (r, response) = ui.allocate_exact_size(vec2(344., 110.), Sense::drag());
-                    ui.painter().rect_filled(r, 2, Color32::WHITE);
-                    ui.painter()
-                        .rect_stroke(r, 2, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
-                    if response.drag_started() {
-                        p.strokes.push(Vec::new());
-                    }
-                    if response.dragged() {
-                        if let Some(at) = response.interact_pointer_pos() {
-                            let at = r.clamp(at);
-                            if let Some(line) = p.strokes.last_mut() {
-                                line.push([
-                                    (at.x - r.left()) / r.width(),
-                                    (r.bottom() - at.y) / r.height(),
-                                ]);
-                            }
-                        }
-                    }
-                    for line in &p.strokes {
-                        if line.len() > 1 {
-                            ui.painter().add(Shape::line(
-                                line.iter()
-                                    .map(|q| {
-                                        pos2(
-                                            r.left() + q[0] * r.width(),
-                                            r.bottom() - q[1] * r.height(),
-                                        )
-                                    })
-                                    .collect(),
-                                Stroke::new(
-                                    2_f32,
-                                    Color32::from_rgb(p.color[0], p.color[1], p.color[2]),
-                                ),
-                            ));
-                        }
-                    }
-                    if ui.button("Cancella disegno").clicked() {
-                        p.strokes.clear();
-                    }
-                }
-                2 => {
-                    if ui.button("Carica immagine…").clicked() {
-                        *action = Some(Action::Cmd("signature_image"));
-                    }
-                    ui.label(if p.image.is_empty() {
-                        "Nessuna immagine caricata"
-                    } else {
-                        "Immagine pronta"
-                    });
-                    if let Some(texture) = &d.extra.preview {
-                        let size = texture.size_vec2();
-                        ui.image((texture.id(), size * (344.0 / size.x).min(110.0 / size.y)));
-                    }
-                }
-                _ => {
-                    ui.label(RichText::new(&p.name).italics().size(27.));
-                }
-            }
-            if d.cmd == "quick-signature" {
-                crate::preferences::check(
-                    ui,
-                    &mut d.extra.flags[0],
-                    "Aggiorna anche il profilo E-Sign su questo Mac",
-                );
-                ui.small("Scegli Posiziona, poi fai clic o trascina sul PDF.");
-            } else {
-                ui.small("Profilo di firma grafica salvato su questo computer. Per una firma crittografica usa Protezione → Firma digitale.");
-            }
-        }
+        "my_signature" | "quick-signature" => signature_ui::draw(ui, d, action),
         "signers" => {
             section_title(ui, "Nuovo firmatario");
             field(ui, "Nome firmatario", &mut d.extra.contact_name, false);
@@ -721,6 +636,9 @@ impl Studio {
                 | "sanitize"
                 | "my_signature"
                 | "signature_image"
+                | "signature_trackpad"
+                | "signature_device"
+                | "signature_forget"
                 | "signers"
                 | "addsigner"
                 | "esignrequest"
@@ -837,8 +755,8 @@ impl Studio {
                     },
                 );
                 d.extra.store = esign::Store::load(&sign_directory)?;
-                if !d.extra.store.profile.image.is_empty() {
-                    d.extra.preview = Some(signature_texture(ctx, &d.extra.store.profile.image)?);
+                if matches!(c, "my_signature" | "esignsign") {
+                    signature_ui::restore(&mut d, ctx)?;
                 }
                 if c == "esignrequest" {
                     d.extra.location = d
@@ -852,24 +770,15 @@ impl Studio {
                 }
                 self.ui.dialog = Some(d);
             }
-            "signature_image" => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Firma", &["png", "jpg", "jpeg"])
-                    .pick_file()
-                {
-                    if fs::metadata(&path)?.len() > 4 * 1024 * 1024 {
-                        return Err("Immagine oltre 4 MB.".into());
-                    }
-                    let bytes = fs::read(path)?;
-                    if bytes.len() > 4 * 1024 * 1024 {
-                        return Err("Immagine oltre 4 MB.".into());
-                    }
-                    let texture = signature_texture(ctx, &bytes)?;
-                    if let Some(d) = &mut self.ui.dialog {
-                        d.extra.preview = Some(texture);
-                        d.extra.store.profile.image = bytes;
-                    }
-                }
+            #[cfg(target_os = "macos")]
+            "signature_device" => self.acquire_signature(ctx)?,
+            "signature_image" | "signature_trackpad" | "signature_forget" => {
+                let d = self
+                    .ui
+                    .dialog
+                    .as_mut()
+                    .ok_or("Apri prima la finestra Firma.")?;
+                signature_ui::command(d, ctx, c, &sign_directory)?;
             }
             "addsigner" => {
                 let d = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
@@ -1160,8 +1069,7 @@ impl Studio {
             }
             "quick-signature" | "quick-text" => self.prepare_stamp(&sign_directory)?,
             "my_signature" => {
-                d.extra.store.profile.validate()?;
-                d.extra.store.save(&sign_directory)?;
+                signature_ui::save(d, &sign_directory)?;
                 self.status = "Profilo della firma salvato.".into();
             }
             "signers" => {
@@ -1185,6 +1093,7 @@ impl Studio {
                     }
                     profile.name = profile.initials.clone();
                 }
+                self.ui.signature_preview = d.extra.preview.clone().filter(|_| profile.mode == 2);
                 self.ui.signature = Some(profile);
                 self.begin("esignplace");
             }

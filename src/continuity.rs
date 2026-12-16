@@ -45,7 +45,26 @@ pub(super) struct Delivery {
     pub result: std::result::Result<Payload, String>,
 }
 
+// Il menu di Firma è un servizio di sola ricezione. AppKit può trattenere
+// il requestor fino a quando il disegno arriva dal dispositivo. Destinare
+// ogni tentativo a un oggetto diverso evita di riusare la coda del documento
+// se si annulla, si cambia scheda o si riapre la finestra nel frattempo.
+struct SignatureRequest {
+    session: u64,
+    receiver: Retained<Receiver>,
+}
+
+impl Drop for SignatureRequest {
+    fn drop(&mut self) {
+        let state = self.receiver.ivars();
+        state.requested.set(None);
+        state.target.set(None);
+        state.pending.borrow_mut().clear();
+    }
+}
+
 struct ReceiverIvars {
+    signature: RefCell<Option<SignatureRequest>>,
     enabled: Cell<bool>,
     target: Cell<Option<Target>>,
     requested: Cell<Option<Target>>,
@@ -66,16 +85,8 @@ define_class!(
     impl Receiver {
         #[unsafe(method_id(validRequestorForSendType:returnType:))]
         fn valid_requestor(&self, send: Option<&NSString>, returned: Option<&NSString>) -> Option<Retained<AnyObject>> {
-            if send.is_none()
-                && self.ivars().enabled.get()
-                && self.ivars().target.get().is_some()
-                && returned.is_some_and(|kind| TYPES.contains(&kind.to_string().as_str()))
-            {
-                self.ivars().requested.set(self.ivars().target.get());
-                // SAFETY: self is a live NSObject subclass. AppKit gets a retained
-                // requestor without changing ownership of the responder chain.
-                let this = unsafe { Retained::retain(self as *const Self as *mut Self) };
-                this.map(|this| unsafe { Retained::cast_unchecked(this) })
+            if let Some(receiver) = self.import_requestor(send, returned) {
+                Some(receiver)
             } else {
                 // SAFETY: this is NSResponder's documented method and argument contract.
                 unsafe { msg_send![super(self), validRequestorForSendType: send, returnType: returned] }
@@ -103,6 +114,7 @@ define_class!(
 impl Receiver {
     fn new(mtm: MainThreadMarker, context: &Context) -> Retained<Self> {
         let ivars = ReceiverIvars {
+            signature: RefCell::new(None),
             enabled: Cell::new(false),
             target: Cell::new(None),
             requested: Cell::new(None),
@@ -112,6 +124,57 @@ impl Receiver {
         let this = Self::alloc(mtm).set_ivars(ivars);
         // SAFETY: NSResponder initializer after initializing Rust ivars.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+impl Receiver {
+    fn import_requestor(
+        &self,
+        send: Option<&NSString>,
+        returned: Option<&NSString>,
+    ) -> Option<Retained<AnyObject>> {
+        if send.is_none() && returned.is_some_and(|kind| TYPES.contains(&kind.to_string().as_str()))
+        {
+            let state = self.ivars();
+            if let Some(request) = state.signature.borrow().as_ref() {
+                let child = request.receiver.ivars();
+                if child.target.get().is_some() && child.pending.borrow().is_empty() {
+                    child.requested.set(child.target.get());
+                    // SAFETY: Receiver is an NSObject subclass implementing NSServicesMenuRequestor.
+                    return Some(unsafe { Retained::cast_unchecked(request.receiver.clone()) });
+                }
+                return None;
+            }
+            if state.enabled.get() && state.target.get().is_some() {
+                state.requested.set(state.target.get());
+                // SAFETY: self is a live NSObject subclass. AppKit gets a retained
+                // requestor without changing ownership of the responder chain.
+                let this = unsafe { Retained::retain(self as *const Self as *mut Self) };
+                return this.map(|this| unsafe { Retained::cast_unchecked(this) });
+            }
+        }
+        None
+    }
+
+    fn begin_signature(&self, mtm: MainThreadMarker, session: u64, target: Target) {
+        let receiver = Receiver::new(mtm, &self.ivars().context);
+        receiver.ivars().target.set(Some(target));
+        self.ivars()
+            .signature
+            .replace(Some(SignatureRequest { session, receiver }));
+    }
+
+    fn take_signature(&self, current: Option<(u64, Target)>) -> Option<Delivery> {
+        let mut slot = self.ivars().signature.borrow_mut();
+        let request = slot.as_ref()?;
+        let state = request.receiver.ivars();
+        if current != state.target.get().map(|t| (request.session, t)) {
+            slot.take();
+            return None;
+        }
+        let delivery = state.pending.borrow_mut().pop()?;
+        slot.take();
+        Some(delivery)
     }
 }
 
@@ -275,7 +338,8 @@ pub(super) fn contextual_popup(menu: &NSMenu) -> bool {
     let Some(event) = event else { return false };
     let attached = CONTROLLER.with(|controller| {
         controller.borrow().as_ref().is_some_and(|controller| {
-            controller.receiver.ivars().enabled.get()
+            (controller.receiver.ivars().enabled.get()
+                || controller.receiver.ivars().signature.borrow().is_some())
                 && controller
                     .attached
                     .as_ref()
@@ -287,6 +351,46 @@ pub(super) fn contextual_popup(menu: &NSMenu) -> bool {
     }
     NSMenu::popUpContextMenu_withEvent_forView(menu, &event, &view);
     true
+}
+
+/// AppKit aggiunge al menu contestuale i propri dispositivi e le azioni
+/// disponibili, fra cui Aggiungi disegno, Scatta foto e Scansiona documenti.
+pub(super) fn signature_popup(context: &Context, session: u64, target: Target) -> Result<()> {
+    let mtm = MainThreadMarker::new().ok_or("Apri Firma dalla finestra del Mac.")?;
+    sync(context, false, None)?;
+    let receiver = CONTROLLER
+        .with(|controller| controller.borrow().as_ref().map(|c| c.receiver.clone()))
+        .ok_or("Ricevitore Continuity non disponibile.")?;
+    receiver.begin_signature(mtm, session, target);
+    let menu = NSMenu::new(mtm);
+    // SAFETY: this non-actionable heading only gives context when no device
+    // is reachable. AppKit inserts and owns the real import commands.
+    let title = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Firma con iPhone o iPad"),
+            None,
+            &NSString::from_str(""),
+        )
+    };
+    title.setEnabled(false);
+    menu.addItem(&title);
+    if !contextual_popup(&menu) {
+        receiver.take_signature(None);
+        return Err("Menu Continuity non disponibile. Riprova con la finestra attiva.".into());
+    }
+    context.request_repaint();
+    Ok(())
+}
+
+pub(super) fn take_signature(current: Option<(u64, Target)>) -> Option<Delivery> {
+    CONTROLLER.with(|controller| {
+        controller
+            .borrow()
+            .as_ref()?
+            .receiver
+            .take_signature(current)
+    })
 }
 
 fn read_payload(pasteboard: &NSPasteboard) -> std::result::Result<Payload, String> {
@@ -678,7 +782,51 @@ pub(super) fn probe(context: &Context) -> Result<String> {
     if item.identifier().as_deref() != Some(unsafe { NSMenuItemImportFromDeviceIdentifier }) {
         return Err("Identificatore Continuity Camera non corretto.".into());
     }
-    Ok("Continuity Camera: identificatore pubblico, responder chain, consegna PNG/PDF e destinazione immutabile verificati; nessun dispositivo fisico simulato".into())
+    // Come nell’app, con la finestra Firma in primo piano la ricezione su
+    // pagina è disabilitata. Verificare anche la consegna fuori ordine.
+    receiver.ivars().enabled.set(false);
+    let request = |session| -> Result<Retained<Receiver>> {
+        receiver.begin_signature(mtm, session, first);
+        receiver
+            .validRequestorForSendType_returnType(None, Some(&png))
+            .and_then(|object| object.downcast::<Receiver>().ok())
+            .filter(|child| !ptr::eq(&**child, &*receiver))
+            .ok_or_else(|| "Ricevitore Firma assente o condiviso con il documento.".into())
+    };
+    let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+    pasteboard.clearContents();
+    let wrote = pasteboard.setData_forType(Some(&NSData::with_bytes(&bytes)), &png);
+    let obsolete = request(1)?;
+    let active = request(1)?;
+    let valid = wrote
+        && !obsolete.readSelectionFromPasteboard(&pasteboard)
+        && active.readSelectionFromPasteboard(&pasteboard)
+        && !active.readSelectionFromPasteboard(&pasteboard)
+        && receiver
+            .take_signature(Some((1, first)))
+            .is_some_and(|d| d.target == first && matches!(d.result, Ok(Payload::Image(_))))
+        && receiver.take_signature(Some((1, first))).is_none();
+    let closed = request(2)?;
+    let closed_safe =
+        receiver.take_signature(None).is_none() && !closed.readSelectionFromPasteboard(&pasteboard);
+    let different_dialog = request(3)?;
+    let dialog_safe = different_dialog.readSelectionFromPasteboard(&pasteboard)
+        && receiver.take_signature(Some((4, first))).is_none()
+        && receiver.take_signature(Some((3, first))).is_none();
+    let changed = request(5)?;
+    let changed_safe = changed.readSelectionFromPasteboard(&pasteboard)
+        && receiver.take_signature(Some((5, second))).is_none();
+    // SAFETY: private pasteboard created solely for this smoke check.
+    let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
+    if !valid
+        || !closed_safe
+        || !dialog_safe
+        || !changed_safe
+        || !receiver.ivars().pending.borrow().is_empty()
+    {
+        return Err("Il disegno della firma non è rimasto isolato nella sua finestra.".into());
+    }
+    Ok("Continuity Camera: identificatore pubblico, responder chain, consegna PNG/PDF e destinazione immutabile verificati. Firma: ricevitore isolato, sostituzione, annullamento e ritardi verificati su dati sintetici.".into())
 }
 
 #[cfg(test)]

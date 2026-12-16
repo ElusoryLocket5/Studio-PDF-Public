@@ -556,6 +556,25 @@ impl Studio {
             Sense::click_and_drag(),
         );
         let tool = self.ui.draw;
+        let stamp = self
+            .ui
+            .signature
+            .as_ref()
+            .filter(|_| matches!(tool, "quick-place" | "esignplace"));
+        let stamp_rect = |pos: Pos2| {
+            let at = rect.clamp(pos);
+            let area = Rect::from_min_size(at, (vec2(180., 50.) * scale).min(rect.size()));
+            area.translate((rect.max - area.max).min(Vec2::ZERO))
+        };
+        if let (Some(profile), Some(pos)) = (stamp, res.hover_pos().filter(|_| !res.dragged())) {
+            signature_ui::placement(
+                &p,
+                stamp_rect(pos),
+                scale,
+                profile,
+                self.ui.signature_preview.as_ref(),
+            );
+        }
         if tool.starts_with("measure_") {
             if tool == "measure_distance" && self.ui.points.len() == 1 && context_click(&res) {
                 if let Some(pos) = res.interact_pointer_pos() {
@@ -717,7 +736,7 @@ impl Studio {
                     "text" => Some(Action::AddText([x, y])),
                     "note" | "check" => Some(Action::Paint(tool, default_rect(20., 20.))),
                     "esignplace" | "quick-place" => {
-                        Some(Action::Paint(tool, default_rect(180., 50.)))
+                        Some(Action::Paint(tool, canvas.pdf(stamp_rect(pos))))
                     }
                     "quick-text-place" => Some(Action::Paint(tool, default_rect(180., 22.))),
                     "quick-symbol" => Some(Action::Paint(tool, default_rect(16., 16.))),
@@ -1051,6 +1070,14 @@ impl Studio {
                                 .expand(3.)
                                 .intersect(rect);
                             p.add(Shape::line(pts, Stroke::new(2_f32, RED)));
+                        } else if let Some(profile) = stamp {
+                            signature_ui::placement(
+                                &p,
+                                area,
+                                scale,
+                                profile,
+                                self.ui.signature_preview.as_ref(),
+                            );
                         } else {
                             p.rect_filled(
                                 area,
