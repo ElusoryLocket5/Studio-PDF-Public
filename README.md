@@ -4,10 +4,36 @@ Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision
 
 - Modifica e trasferimento di testo, immagini e oggetti fra documenti.
 - Pannello immagini con misure, blocco delle dimensioni e proporzioni mantenute.
-- Editor fotografico locale: ritaglio, rotazione, timbro clone e maschera alpha.
+- Editor fotografico locale con ritaglio, timbro clone, maschera e correzione prospettica.
 - Menu macOS, inserimento da iPhone/iPad e comandi di zoom.
 - Aspetto Classico o Liquid Glass, conservando la disposizione dei comandi.
 - Aggiornamenti firmati tramite un canale pubblico, senza token GitHub.
+
+## Guida rapida
+
+| Operazione | Comando |
+| --- | --- |
+| Salva il PDF aperto | ⌘S |
+| Salva con nome e continua sul nuovo file | ⇧⌘S |
+| Salva una copia e continua sull’originale | ⌥⌘S |
+| Scegli intervallo di recupero, cronologia e aspetto | Studio PDF → Impostazioni |
+| Consulta una copia del documento corrente | Finestra → Apri istantanea in nuova finestra |
+| Riapri una versione salvata in una nuova scheda | File → Versioni precedenti |
+| Verifica e installa una versione firmata | Studio PDF → Verifica aggiornamenti… |
+
+Se il PDF è cambiato sul disco, scegli un nome nuovo per conservare le modifiche.
+La cronologia è facoltativa e inizialmente disattivata. Conserva sul Mac fino a 10 copie
+per file e 50 in totale, senza cifratura aggiuntiva. Il limite è 64 MiB a copia e
+256 MiB in totale. La pulizia dopo 30 giorni avviene all’avvio o al salvataggio.
+La cronologia dei salvataggi è separata dalle bozze automatiche per il recupero.
+
+Per una sessione di aggiornamento sono previsti al massimo 128 schede, 512 MiB per
+singolo PDF e 2 GiB complessivi contando le basi salvate e le revisioni correnti.
+Se la sessione non può essere verificata, salva il lavoro prima di riprovare.
+Controlla i risultati di OCR e conversione, soprattutto nomi, importi e tabelle.
+Per conservare la disposizione in Word puoi esportare ogni pagina come immagine.
+
+## Novità
 
 ### 0.8.7
 
@@ -28,6 +54,10 @@ L’OCR di Apple Vision crea PDF ricercabili o testo TXT da documenti e foto, co
 ### 0.9.3
 
 Modalità scura indipendente da Classico e Liquid Glass e barra scorrevole nelle finestre strette. Il menu File offre Condividi e Versioni precedenti con cronologia locale facoltativa. Il menu Finestra apre istantanee PDF in sola lettura. Word conserva anche le scansioni con scritte sovrapposte.
+
+### 1.0.0
+
+Il salvataggio rileva anche modifiche esterne della stessa lunghezza. Il recupero conserva i font di sistema e protegge le bozze anche se l’app si interrompe durante il riavvio. I PDF generati chiedono di essere salvati. Il controllo manuale cerca le release appena pubblicate. Categorie e comandi restano nelle stesse posizioni.
 
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
