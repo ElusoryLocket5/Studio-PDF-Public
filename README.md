@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.11/Studio-PDF-2.0.11-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.11 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.12/Studio-PDF-2.0.12-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.12 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,14 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.12
+
+Le Impostazioni riuniscono Aspetto, Recupero automatico, Versioni precedenti e Aggiornamenti in quattro schede. L’accento scelto fra Ambra, Blu e Giada si applica ai controlli in Classico e Liquid Glass.
+
+Dividi il PDF separa il metodo dalle pagine e mostra quante parti verranno create per i tagli manuali e a intervallo fisso. I pannelli di dialogo hanno titoli, margini, campi e pulsanti coordinati.
+
+Le tendine di scelta usano i menu di macOS. Da macOS 14 le tavolozze native offrono 56 colori e resta disponibile la scelta RGB. L’ordine dei comandi non cambia. Nessun invio di telemetria.
 
 ### 2.0.11
 
