@@ -91,6 +91,10 @@ OCR locale per pagina, intervallo o area da tracciare e ripetere su più pagine.
 
 Confronta due schede anche con modifiche in corso. Le pagine corrispondenti vengono affiancate e le differenze di testo e immagine evidenziate. In Commento → Avanzato puoi cercare, filtrare, rispondere, impostare lo stato ed esportare il riepilogo in TSV.
 
+### 1.8.0
+
+Controlli sui permessi e sui metadati, campo di firma digitale posizionabile e verifica dell’integrità delle revisioni. L’esportazione per archivio crea una copia immagine, senza testo selezionabile né moduli interattivi. La conformità PDF/A-2b richiede una verifica positiva con veraPDF locale.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
