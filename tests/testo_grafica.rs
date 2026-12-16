@@ -379,3 +379,171 @@ fn resize_vector_selection_keeps_spot_colors_masks_and_page_marks() -> Result<()
     }
     Ok(())
 }
+
+// The original stream is shared by both pages. A painted rectangle under
+// the text, and a stroke above it, must remain at their original depth.
+fn shared_text_boxes(parts: &[&str]) -> Result<Snapshot> {
+    let mut pdf = Document::load_mem(&sample(false, 0)?)?;
+    let streams: Vec<Object> =
+        std::iter::once("q 0.4 0.7 0.8 rg 23 111 210 83 re f Q\nBT /F 12 Tf ")
+            .chain(parts.iter().copied())
+            .chain(std::iter::once(
+                " ET\nq 1 0 0 RG 0.7 w 15 128 m 250 128 l S Q\n",
+            ))
+            .map(|code| {
+                pdf.add_object(Stream::new(dictionary! {}, code.as_bytes().to_vec()))
+                    .into()
+            })
+            .collect();
+    for id in pdf.get_pages().values() {
+        pdf.get_dictionary_mut(*id)?
+            .set("Contents", streams.clone());
+    }
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes)?;
+    Ok(bytes.into())
+}
+
+fn resize_box(engine: &Engine, doc: &Snapshot, index: usize, scale: f32) -> Result<Snapshot> {
+    let view = engine.preview(doc, 0)?;
+    let selection = engine.select_item(doc, 0, index)?;
+    let from = view.items[index].bounds;
+    let [l, b, r, t] = from;
+    let to = [l, b, l + (r - l) * scale, b + (t - b) * scale];
+    let updated = engine.transform(doc, &selection, from, to)?;
+    let after = engine.preview(&updated, 0)?;
+    assert_eq!(view.items.len(), after.items.len());
+    for (i, (a, b)) in view.items.iter().zip(&after.items).enumerate() {
+        let expected = if i == index { to } else { a.bounds };
+        assert!(
+            expected
+                .into_iter()
+                .zip(b.bounds)
+                .all(|(x, y)| (x - y).abs() < 0.001),
+            "wrong bounds at {i}: expected {expected:?}, got {:?}",
+            b.bounds
+        );
+    }
+    assert!(engine.draft_bitmap(doc, 1)? == engine.draft_bitmap(&updated, 1)?);
+    assert!(view.rgba != after.rgba);
+    Ok(updated)
+}
+
+#[test]
+fn resize_preserves_fractional_baselines_in_shared_streams() -> Result<()> {
+    let e = engine()?;
+    let src = shared_text_boxes(&[
+        "1 0 0 1 45.4 154.90701 Tm (Title A) Tj 0 -13.9 Td (Title B) Tj ",
+        "0 -13.9 Td (Title C) Tj 0 -13.9 Td (D) Tj ",
+        "0 -13.9 Td (Keep this line untouched) Tj",
+    ])?;
+    let index = line(&e, &src, 0, "D")?;
+    let saved = resize_box(&e, &src, index, 1.35)?;
+    let next = index + 1;
+    assert_eq!(
+        e.line_geometry(&src, 0, next)?.anchor,
+        e.line_geometry(&saved, 0, next)?.anchor
+    );
+    Ok(())
+}
+
+#[test]
+fn resize_independent_inline_fragments_preserves_kerning_and_leading() -> Result<()> {
+    let e = engine()?;
+    let src = shared_text_boxes(&[
+        "80 Tz 3 Ts 1 0 0 1 45 172 Tm (A) Tj [100 (B) 20 (b)] TJ ",
+        "/F 14 Tf 2 Ts [75 (C)] TJ (Keep) Tj 0 -18 TD (Next) Tj T* (Last) Tj",
+    ])?;
+    for index in 1..=4 {
+        let saved = resize_box(&e, &src, index, 1.23)?;
+        resize_box(&e, &saved, index, 0.86)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn resize_preserves_spacing_and_implicit_line_breaks() -> Result<()> {
+    let e = engine()?;
+    let src = shared_text_boxes(&[
+        "1 0 0 1 32 189 Tm (A) Tj 0 -18 TD (Title) Tj (Keep) ' ",
+        "1.25 0.3 (Change me) \" T* (Same spaces) Tj 0 -20 Td (Next line) Tj",
+    ])?;
+    for index in 2..=5 {
+        resize_box(&e, &src, index, 1.16)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn rotate_and_scale_text_then_set_font_size_numerically() -> Result<()> {
+    let e = engine()?;
+    for (matrix, scale) in [
+        ("1 0 0 1 32 189", 1.0),
+        ("0 1 -1 0 170 70", 1.0),
+        ("0 -1.5 1.5 0 170 130", 1.5),
+        ("0.8 0.6 -0.6 0.8 120 135", 1.0),
+        ("1.5 0 0 1.5 78 145", 1.5),
+    ] {
+        let code =
+            format!("/F 11 Tf 85 Tz 3 Ts {matrix} Tm (One) Tj 0 -21 TD (End) Tj T* (Bottom) Tj");
+        let source = shared_text_boxes(&[&code])?;
+        let resized = resize_box(&e, &source, 1, 1.15)?;
+        let before = e.preview(&resized, 0)?;
+        let mut style = e.style_at(&resized, 0, 1)?;
+        assert!((style.size - 11. * 1.15 * scale).abs() < 0.01);
+        assert_eq!(before.items[1].font.as_ref().unwrap().1, style.size);
+        style.size = 13.;
+        let saved = e.edit_line(&resized, 0, 1, "One", style)?;
+        let after = e.preview(&saved, 0)?;
+        assert!((e.style_at(&saved, 0, 1)?.size - 13.).abs() < 0.01);
+        assert!((after.items[1].font.as_ref().unwrap().1 - 13.).abs() < 0.01);
+        for i in [2, 3] {
+            assert_eq!(before.items[i].bounds, after.items[i].bounds);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_size_of_adjacent_fragments_preserves_encoded_spaces() -> Result<()> {
+    let e = engine()?;
+    let source = shared_text_boxes(&[
+        "/F 11 Tf 85 Tz 3 Ts 1.5 0 0 1.5 78 145 Tm (One) Tj 1 0 0 rg (Two) Tj ",
+        "/F 10 Tf 2 Ts (Three) Tj 0 -21 TD (End ) Tj T* (Bottom) Tj",
+    ])?;
+    let strings = |data: &Snapshot| -> Result<Vec<Vec<u8>>> {
+        let pdf = Document::load_mem(data)?;
+        let ops = pdf
+            .get_and_decode_page_content(pdf.get_pages()[&1])?
+            .operations;
+        Ok(ops
+            .iter()
+            .filter(|op| op.operator == "Tj")
+            .map(|op| op.operands[0].as_str().unwrap().to_vec())
+            .collect())
+    };
+    let original = strings(&source)?;
+    assert_eq!(original[3], b"End ");
+    for index in [1, 2, 4] {
+        let resized = resize_box(&e, &source, index, 1.15)?;
+        let mut style = e.style_at(&resized, 0, index)?;
+        let mut data = resized.clone();
+        for size in [13., style.size] {
+            let before = e.preview(&data, 0)?;
+            let Kind::Text(text) = &before.items[index].kind else {
+                panic!("missing text")
+            };
+            style.size = size;
+            data = e.edit_line(&data, 0, index, text, style)?;
+            assert_eq!(strings(&data)?, original);
+            assert!((e.style_at(&data, 0, index)?.size - size).abs() < 0.01);
+            let after = e.preview(&data, 0)?;
+            for other in 1..=5 {
+                if other != index {
+                    assert_eq!(before.items[other].bounds, after.items[other].bounds);
+                }
+            }
+        }
+    }
+    Ok(())
+}
