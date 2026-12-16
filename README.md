@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.8/Studio-PDF-2.0.8-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.7 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.9/Studio-PDF-2.0.9-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.9 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -82,6 +82,8 @@ La cronologia dei salvataggi è separata dalle bozze automatiche. È facoltativa
 <details>
 <summary><strong>Aggiornamenti e documenti aperti</strong></summary>
 
+Dalla versione 2.0.9, a ogni avvio Studio PDF controlla in background se ci sono aggiornamenti. Se trovi una nuova versione puoi installarla subito oppure rimandare. Il **pallino rosso con !** in alto a destra permette di riaprire la proposta. Puoi sempre usare **Studio PDF → Verifica aggiornamenti…**.
+
 Gli aggiornamenti sono firmati e arrivano dal canale pubblico. Non servono un account GitHub, un token o l’accesso al Portachiavi. La firma dell’app è locale e il pacchetto non è notarizzato da Apple.
 
 Prima di installare un aggiornamento, applica o annulla i ritocchi dell’editor foto. L’app verifica la sessione prima del riavvio per ripristinare schede, modifiche e bozze di testo. La cronologia di Annulla riparte dalla versione salvata e dallo stato corrente.
@@ -102,6 +104,10 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.9
+
+All’apertura compare un avviso se è disponibile una nuova versione. Se rimandi, fai clic sul **pallino rosso con !** in alto a destra per rivedere le novità e scegliere quando aggiornare.
 
 ### 2.0.8
 
