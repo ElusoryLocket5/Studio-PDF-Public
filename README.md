@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.10/Studio-PDF-2.0.10-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.10 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.11/Studio-PDF-2.0.11-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.11 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.11
+
+Senza un PDF aperto, Studio PDF resta nella Home. Le categorie rimangono al loro posto e si attivano quando apri o crei un documento. Chiudendo l’ultimo PDF torni alla Home.
+
+Classico e Liquid Glass condividono icone, gruppi di comandi e animazioni. File e Home hanno lo stesso diametro dei comandi rapidi. Nella scheda Pagina le icone di Dimensione, Margine ed Esporta immagini sono equidistanti. I nomi dei PDF sono centrati nelle schede finché la × è nascosta. L’illustrazione della Home e il pulsante Apri un file seguono il colore scelto in entrambi gli stili.
 
 ### 2.0.10
 
