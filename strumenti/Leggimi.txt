@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.0.10   /   macOS 13 o successivo
+STUDIO PDF   /   2.0.11   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.0.11
+
+Senza un PDF aperto, Studio PDF resta nella Home. Le categorie rimangono al loro posto e si attivano quando apri o crei un documento. Chiudendo l’ultimo PDF torni alla Home.
+
+Classico e Liquid Glass condividono icone, gruppi di comandi e animazioni. File e Home hanno lo stesso diametro dei comandi rapidi. Nella scheda Pagina le icone di Dimensione, Margine ed Esporta immagini sono equidistanti. I nomi dei PDF sono centrati nelle schede finché la × è nascosta. L’illustrazione della Home e il pulsante Apri un file seguono il colore scelto in entrambi gli stili.
 
 NOVITÀ DELLA VERSIONE 2.0.10
 
