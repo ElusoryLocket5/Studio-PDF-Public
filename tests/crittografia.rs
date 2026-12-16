@@ -262,3 +262,92 @@ fn protezione_password_ambigue_o_vuote() {
         .is_err());
     }
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB e OpenSSL"]
+fn campo_firma_vuoto_salva_riapre_e_protegge_le_firme_verificate() -> Result<()> {
+    use studio_pdf::{Engine, History, Mark, SignatureFieldEdit::*};
+    let _guard = PDFIUM_LOCK.lock().unwrap();
+    let engine = Engine::load(Path::new(&std::env::var_os("PDFIUM_LIB").unwrap()))?;
+    let (_fixture, identity) = identity()?;
+    let blank = engine.blank()?;
+    let a = [45., 600., 235., 635.];
+    let b = [62., 520., 265., 557.];
+    let base = engine.annotate(
+        &blank,
+        0,
+        Mark::TextField,
+        [50., 220., 340., 250.],
+        "Importo",
+        &[],
+    )?;
+    let input_id = engine.fields(&base, 0)?[0].id;
+    let base = engine.fill(&base, 0, input_id, "123,45")?;
+    let first = engine.annotate(&base, 0, Mark::SignatureField, a, "Firma del cliente", &[])?;
+    let id = engine.fields(&first, 0)?[1].id;
+    assert!(engine.allows_replacement(&first)?);
+    assert!(!engine.preview(&first, 0)?.read_only);
+    assert!(engine.fill(&first, 0, id, "Testo").is_err());
+    assert!(engine
+        .edit_signature_field(&first, 0, id, Rename("Importo"))
+        .is_err());
+    assert!(engine
+        .edit_signature_field(&first, 0, id, Place([-1., 9., 140., 23.]))
+        .is_err());
+    let last = engine.edit_signature_field(&first, 0, id, Rename("Firma società"))?;
+    let label_a = engine.render_page(&first, 0, 800)?;
+    let label_b = engine.render_page(&last, 0, 800)?;
+    assert!(label_a != label_b, "L’etichetta visibile deve cambiare.");
+    let moved = engine.edit_signature_field(&last, 0, id, Place(b))?;
+    let path = identity.pkcs12.with_file_name("campo-firma.pdf");
+    History::new(moved).save_copy(&path)?;
+    let saved = fs::read(path)?;
+    assert!(engine.allows_replacement(&saved)?);
+    let fs = engine.fields(&saved, 0)?;
+    assert_eq!(fs.len(), 2);
+    assert_eq!(fs[0].value, "123,45");
+    assert_eq!(fs[1].rect, b);
+    assert_eq!(fs[1].name, "Firma società");
+    assert!(fs[1].empty_signature && !fs[1].editable && fs[1].value.is_empty());
+    let expected = engine.annotate(&base, 0, Mark::SignatureField, b, "Firma società", &[])?;
+    assert!(engine.render_page(&saved, 0, 800)? == engine.render_page(&expected, 0, 800)?);
+    // La 2.0.12 conservava il nome nel campo ma mostrava sempre «Firma».
+    let old = engine.annotate(&base, 0, Mark::SignatureField, a, "Firma", &[])?;
+    let legacy_id = engine.fields(&old, 0)?[1].id;
+    let mut legacy = lopdf::Document::load_mem(&old)?;
+    legacy
+        .get_dictionary_mut(legacy_id)?
+        .set("T", lopdf::Object::string_literal("Firma del cliente"));
+    let mut bytes = Vec::new();
+    legacy.save_to(&mut bytes)?;
+    let corrected = engine.edit_signature_field(&bytes, 0, legacy_id, Place(b))?;
+    let expected = engine.annotate(&base, 0, Mark::SignatureField, b, "Firma del cliente", &[])?;
+    assert!(engine.render_page(&corrected, 0, 800)? == engine.render_page(&expected, 0, 800)?);
+    let removed = engine.edit_signature_field(&saved, 0, id, Remove)?;
+    assert_eq!(engine.fields(&removed, 0)?.len(), 1);
+    assert!(engine.render_page(&removed, 0, 800)? == engine.render_page(&base, 0, 800)?);
+    let signed = sign_pdf(
+        &saved,
+        &identity,
+        &SignatureOptions {
+            name: "Certificato di prova".into(),
+            ..Default::default()
+        },
+    )?;
+    assert!(verify_signatures(&signed)?[0].integrity_valid);
+    assert!(!engine.allows_replacement(&signed)?);
+    assert!(engine.preview(&signed, 0)?.read_only);
+    assert!(engine
+        .edit_signature_field(&signed, 0, id, Place(a))
+        .is_err());
+    assert!(engine.fill(&signed, 0, input_id, "9").is_err());
+    for key in ["V", "DV", "Lock", "Parent"] {
+        let mut d = lopdf::Document::load_mem(&saved)?;
+        d.get_dictionary_mut(id)?.set(key, lopdf::Dictionary::new());
+        let mut data = Vec::new();
+        d.save_to(&mut data)?;
+        assert!(!engine.allows_replacement(&data)?, "chiave {key}");
+        assert!(engine.edit_signature_field(&data, 0, id, Remove).is_err());
+    }
+    Ok(())
+}
