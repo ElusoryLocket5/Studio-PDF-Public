@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.1.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.2.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.2.0
+
+In Compila e Firma → Riconosci campi puoi esaminare la pagina corrente, compilare campi PDF vuoti e trasformare righe o caselle riconosciute in campi modificabili. I suggerimenti usano il profilo locale solo quando li richiedi. Controlla l’anteprima e scegli Applica. Un solo Annulla ripristina la pagina.
+
+Il controllo confronta anche le aree esterne ai campi. Il riconoscimento esclude scansioni, moduli XFA dinamici e campi condivisi, protetti o già compilati.
 
 NOVITÀ DELLA VERSIONE 2.1.0
 
