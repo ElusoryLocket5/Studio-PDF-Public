@@ -173,6 +173,9 @@ impl Studio {
             self.ask("batch", "In lotto", "");
             return Ok(());
         }
+        if c == "compare" || c.starts_with("review_") {
+            return self.review_action(ctx, c);
+        }
         if c == "versions" {
             return self.show_versions();
         }
@@ -442,15 +445,13 @@ impl Studio {
                 self.ui.width_fit = c == "width";
                 self.zoom = if c == "actual" { 1. } else { 0. };
             }
-            "single" | "compare" | "spread" => {
-                if c == "compare" && self.docs.len() < 2 {
-                    return Err("Apri un secondo documento da confrontare.".into());
-                }
+            "single" | "spread" => {
                 if c == "spread" && n < 2 {
                     return Err("Serve un documento di almeno due pagine.".into());
                 }
                 self.ui.facing = c == "spread";
-                self.ui.compare = c == "compare";
+                self.ui.compare = false;
+                self.ui.compare_with = None;
                 self.ui.partner = None;
                 self.zoom = 0.;
                 self.ui.width_fit = false;
@@ -838,6 +839,14 @@ impl Studio {
         }
         if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.cmd == "batch") {
             return batch::submit(dialog);
+        }
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.cmd, "review_compare" | "review_comments"))
+        {
+            return Ok(());
         }
         if self.special_submit(ctx)? {
             return Ok(());

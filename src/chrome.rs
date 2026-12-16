@@ -1869,14 +1869,17 @@ impl Studio {
         if let Some(d) = &mut self.ui.dialog {
             let mut cancel = false;
             let modal = Modal::new(Id::new("dialogo")).show(ctx, |ui| {
-                ui.set_width(480.);
+                let width=if matches!(d.cmd,"review_compare"|"review_comments"){(ctx.content_rect().width()-70.).clamp(480.,760.)}else{480.};
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 10.;
                 ui.add_space(4.);
                 ui.heading(&d.title);
                 ui.separator();
                 ScrollArea::vertical().id_salt("contenuto-dialogo").max_height((ctx.content_rect().height()-190.).max(260.)).show(ui, |ui| {
-                    ui.set_min_width(464.);
+                    ui.set_min_width(width-16.);
                     match d.cmd {
+                        "review_compare"=>if let Some(panel)=d.extra.comparison.as_mut(){panel.show(ui,&self.engine,act);},
+                        "review_comments"=>if let Some(panel)=d.extra.comments.as_mut(){panel.show(ui,act);},
                         _ if workflows::is_dialog(d.cmd) => workflows::draw_dialog(ui, d, act),
                         #[cfg(target_os = "macos")]
                         "ocrsettings" | "ocr" | "ocrselected" | "ocrimage" => {
@@ -2020,7 +2023,9 @@ impl Studio {
                 ui.separator();
                 cancel |= workflows::dialog_footer(ui, d, act);
             });
-            if cancel || modal.should_close() {
+            if cancel
+                || (modal.should_close() && !d.extra.comments.as_ref().is_some_and(|c| c.dirty()))
+            {
                 self.ui.dialog = None;
                 self.ui.draw = "";
                 self.status.clear();

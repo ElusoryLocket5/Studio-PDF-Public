@@ -12,6 +12,7 @@ pub use searchable::OcrLine;
 mod operations;
 pub mod pages;
 pub mod photo;
+pub mod review;
 pub use arrange::Arrangement;
 mod overlays;
 pub use office::{OcrWorkbook, Office};

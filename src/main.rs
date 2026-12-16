@@ -42,6 +42,7 @@ mod open_events;
 mod photo_background;
 mod photo_editor;
 mod preferences;
+mod review_ui;
 mod saving;
 #[cfg(target_os = "macos")]
 mod scanner;
@@ -488,6 +489,7 @@ struct UiState {
     width_fit: bool,
     facing: bool,
     compare: bool,
+    compare_with: Option<review_ui::Partner>,
     search_open: bool,
     focus_search: bool,
     query: String,

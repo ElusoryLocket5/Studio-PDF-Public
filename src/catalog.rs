@@ -206,7 +206,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "advanced_comment",
-        "Distanza, perimetro, area e calibrazione delle misure.",
+        "Misura, rivedi i commenti, aggiungi risposte e aggiorna gli stati.",
     ),
     (
         "measure_distance",
@@ -298,7 +298,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("images", "Estrai le immagini originali di questa pagina."),
     (
         "compare",
-        "Affianca un secondo documento aperto alla pagina corrente.",
+        "Confronta due schede per testo, pagine e differenze visive o affiancale.",
     ),
     ("split", "Dividi dopo le pagine indicate, ogni N pagine o per segnalibri."),
     (
