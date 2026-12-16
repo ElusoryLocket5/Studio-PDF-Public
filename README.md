@@ -99,6 +99,10 @@ Controlli sui permessi e sui metadati, campo di firma digitale posizionabile e v
 
 Liquid Glass usa grigi caldi opachi, riflessi satinati e selezioni arancioni. Le transizioni di 190 ms rispettano Riduci movimento. Restano disponibili Classico e modalità scura, con le stesse posizioni dei comandi. Personalizza apre le Impostazioni e la busta apre la condivisione di macOS senza inviare nulla in automatico.
 
+### 2.0.0
+
+Le miniature si caricano in piccoli gruppi in background sui PDF non cifrati, con una cache limitata e separata per documento. Ricerca e anteprima evitano letture ripetute. Migliorati il contrasto dei comandi e la transizione del pannello foto. Restano invariati ordine, nomi e posizione dei comandi, con Liquid Glass e Classico selezionabili.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
