@@ -361,11 +361,12 @@ impl Engine {
         }
         p.regenerate_content()?;
         drop(p);
-        lines.removed(
+        let next = lines.removed(
             self,
             self.checked(d.save_to_bytes()?, d.pages().len())?,
             sel.page,
-        )
+        )?;
+        self.groups_after_removal(bytes, next, sel)
     }
     /// Trasformazione affine con centro nell'angolo inferiore sinistro del riquadro di partenza.
     pub fn transform(
@@ -393,11 +394,12 @@ impl Engine {
         }
         p.regenerate_content()?;
         drop(p);
-        lines.follow(
+        let next = lines.follow(
             self,
             self.checked(d.save_to_bytes()?, d.pages().len())?,
             sel.page,
-        )
+        )?;
+        self.carry_groups(bytes, next, sel.page, None)
     }
 }
 

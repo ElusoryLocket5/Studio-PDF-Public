@@ -52,6 +52,7 @@ impl Studio {
         self.edit = None;
         self.drag_start = None;
         self.ui.thumbs.clear();
+        self.ui.bookmarks = None;
         self.ui.partner = None;
         self.ui.draw = "";
         self.ui.points.clear();
@@ -413,7 +414,19 @@ impl Studio {
                 self.ui.search_open = true;
                 self.ui.home = false;
             }
-            "sidebar" => self.ui.sidebar = !self.ui.sidebar,
+            "sidebar" => {
+                self.ui.sidebar = !self.ui.sidebar;
+                self.ui.bookmarks_open = false;
+            }
+            "bookmarks" => {
+                self.ui.bookmarks_open = !self.ui.bookmarks_open;
+                self.ui.sidebar = false;
+            }
+            "bookmark-add" => self.ask(
+                "bookmark-add",
+                "Nuovo segnalibro",
+                &format!("Pagina {}", page + 1),
+            ),
             "properties" => self.ui.properties = !self.ui.properties,
             "full" => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
                 !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
@@ -459,6 +472,66 @@ impl Studio {
                 self.ui.style = self.engine.style_at(&bytes, page, sel.indices()[0])?;
                 self.begin("text");
             }
+            "group-objects" | "ungroup-objects" | "order-front" | "order-forward"
+            | "order-backward" | "order-back" => {
+                if view_only || !self.modify {
+                    return Err("Pagina in sola lettura.".into());
+                }
+                let sel = self.selected.as_ref().ok_or("Seleziona gli oggetti.")?;
+                let first = sel.indices()[0];
+                if matches!(c, "group-objects" | "ungroup-objects") {
+                    let join = c == "group-objects";
+                    let next = self.engine.group_objects(&bytes, sel, join)?;
+                    let selected = if join {
+                        Some(
+                            self.engine
+                                .expand_groups(self.engine.select_item(&next, page, first)?)?,
+                        )
+                    } else {
+                        None
+                    };
+                    let locks = self.ui.image_editors.clone();
+                    self.change(
+                        ctx,
+                        next,
+                        if join {
+                            "Oggetti raggruppati."
+                        } else {
+                            "Oggetti separati."
+                        },
+                    )?;
+                    self.selected = selected;
+                    self.ui.image_editors = locks;
+                } else {
+                    use studio_pdf::LayerOrder;
+                    let order = match c {
+                        "order-front" => LayerOrder::Front,
+                        "order-forward" => LayerOrder::Forward,
+                        "order-backward" => LayerOrder::Backward,
+                        _ => LayerOrder::Back,
+                    };
+                    let result = self.engine.order_objects(&bytes, sel, order)?;
+                    let doc = self.current().id;
+                    let editors = self
+                        .ui
+                        .image_editors
+                        .clone()
+                        .into_iter()
+                        .filter_map(|((id, p, i), mut editor)| {
+                            let j = if (id, p) == (doc, page) {
+                                *result.positions.get(i)?
+                            } else {
+                                i
+                            };
+                            editor.object = j;
+                            Some(((id, p, j), editor))
+                        })
+                        .collect();
+                    self.change(ctx, result.snapshot, "Ordine degli oggetti aggiornato.")?;
+                    self.selected = Some(result.selection);
+                    self.ui.image_editors = editors;
+                }
+            }
             "delete" | "cut" => {
                 let sel = self
                     .selected
@@ -491,7 +564,7 @@ impl Studio {
             }
             "split" => self.ask(
                 c,
-                "Dividi dopo la pagina",
+                "Dividi il PDF",
                 &(page + 1).min((n - 1).max(1)).to_string(),
             ),
             "merge" | "fromfile" | "replace" => {
@@ -880,19 +953,45 @@ impl Studio {
                 self.ui.dialog = None;
                 return Ok(());
             }
+            "bookmark-add" => self.engine.add_bookmark(&bytes, page, a)?,
             "extract" => {
-                let part = self.engine.extract_range(&bytes, index(a)?, index(b)?)?;
+                let part = if ask.extra.choice == 0 {
+                    self.engine.extract_range(&bytes, index(a)?, index(b)?)?
+                } else {
+                    self.engine.extract_pages(&bytes, a)?
+                };
                 self.open_generated(ctx, "Pagine estratte", part)?;
                 self.ui.dialog = None;
                 return Ok(());
             }
             "split" => {
-                let cut = index(a)?;
-                let first = self.engine.extract_range(&bytes, 0, cut)?;
-                let second = self.engine.extract_range(&bytes, cut + 1, n - 1)?;
-                self.open_generated(ctx, "Parte 1", first)?;
-                self.open_generated(ctx, "Parte 2", second)?;
+                use studio_pdf::pages::Split;
+                let how = match ask.extra.choice {
+                    0 => Split::After(a),
+                    1 => Split::Every(
+                        a.parse()
+                            .map_err(|_| "Indica il numero di pagine per parte.")?,
+                    ),
+                    _ => Split::Bookmarks,
+                };
+                let mut parts = self.engine.split_pages(&bytes, how)?;
+                if self.docs.len() + parts.len() > 128 {
+                    return Err("Chiudi alcune schede prima di aprire tutte le parti.".into());
+                }
+                // Validate the active view before publishing any tabs. The other
+                // parts are already verified PDF snapshots, loaded on demand.
+                let count = parts.len();
+                let last = parts.pop().ok_or("Nessuna parte da aprire.")?;
+                let docs = parts.into_iter().enumerate().map(|(i, data)| {
+                    let mut doc = Document::new(&format!("Parte {}", i + 1), data);
+                    doc.needs_save = true;
+                    doc
+                });
+                self.open_generated(ctx, &format!("Parte {count}"), last)?;
+                self.docs.splice(self.active..self.active, docs);
+                self.active = self.docs.len() - 1;
                 self.ui.dialog = None;
+                self.status = format!("Aperte {count} parti in schede separate.");
                 return Ok(());
             }
             "number" | "bates" => self.engine.decorate(&bytes, a, 0)?,
@@ -941,6 +1040,67 @@ impl Studio {
         };
         self.change(ctx, result, "Modifica applicata.")?;
         self.ui.dialog = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod page_commands {
+    use super::*;
+    #[test]
+    fn sidebar_and_bookmark_actions_keep_the_original_and_undo() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let source = studio.engine.blank()?;
+        studio.open_doc(&ctx, "Segnalibri", source.clone())?;
+        studio.action(&ctx, Action::Cmd("bookmarks"))?;
+        studio.action(&ctx, Action::Cmd("bookmark-add"))?;
+        studio.ui.dialog.as_mut().unwrap().text = "Primo capitolo".into();
+        studio.action(&ctx, Action::Submit)?;
+        assert!(studio.current().dirty());
+        let _ = ctx.run(RawInput::default(), |ctx| studio.panels(ctx, &mut None));
+        let links = studio.ui.bookmarks.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(links[0].title, "Primo capitolo");
+        assert_eq!(links[0].page, Some(0));
+        studio.action(&ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(studio.current().history.current(), &source));
+        assert!(studio.ui.bookmarks.is_none());
+        studio.action(&ctx, Action::Cmd("sidebar"))?;
+        assert!(studio.ui.sidebar && !studio.ui.bookmarks_open);
+        Ok(())
+    }
+
+    #[test]
+    fn object_commands_group_sort_select_and_ungroup() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let mut data = studio.engine.blank()?;
+        for i in 1..=3 {
+            data = studio.engine.insert_text(
+                &data,
+                0,
+                [30., 100. * i as f32],
+                &format!("Riga {i}"),
+                TextStylePdf::default(),
+            )?;
+        }
+        studio.open_doc(&ctx, "Gruppi", data)?;
+        studio.action(&ctx, Action::Box([20., 70., 200., 230.]))?;
+        studio.action(&ctx, Action::Cmd("group-objects"))?;
+        studio.action(&ctx, Action::Clear)?;
+        studio.action(&ctx, Action::Pick(1, true))?;
+        assert!(studio.selected.as_ref().unwrap().is_group());
+        assert!(studio.edit.is_none());
+        studio.action(
+            &ctx,
+            Action::Transform([20., 70., 200., 230.], [40., 70., 220., 230.]),
+        )?;
+        assert!(studio.selected.as_ref().unwrap().is_group());
+        studio.action(&ctx, Action::Cmd("order-front"))?;
+        assert_eq!(studio.selected.as_ref().unwrap().indices(), &[1, 2]);
+        studio.action(&ctx, Action::Cmd("ungroup-objects"))?;
+        studio.action(&ctx, Action::Pick(2, false))?;
+        assert_eq!(studio.selected.as_ref().unwrap().count(), 1);
         Ok(())
     }
 }

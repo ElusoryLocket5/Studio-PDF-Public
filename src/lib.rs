@@ -1,6 +1,8 @@
 //! Nucleo del prototipo. Tutte le modifiche sono eseguite su copie in memoria.
 use pdfium_render::prelude::*;
 mod arrange;
+mod layers;
+pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 pub mod fonts;
 pub mod image_layout;
@@ -8,6 +10,7 @@ mod office;
 mod searchable;
 pub use searchable::OcrLine;
 mod operations;
+pub mod pages;
 pub mod photo;
 pub use arrange::Arrangement;
 mod overlays;
@@ -38,6 +41,7 @@ pub struct Selection {
     snapshot: Snapshot,
     page: i32,
     indices: Vec<usize>,
+    grouped: bool,
 }
 
 impl Selection {
@@ -71,6 +75,7 @@ pub struct Preview {
     pub pages: i32,
     pub items: Vec<Item>,
     pub read_only: bool,
+    pub pages_editable: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,14 +171,16 @@ impl Engine {
                 && b.bounds.right().value == points[0]
                 && b.bounds.top().value == points[1]
         };
-        let read_only = p.rotation()? != PdfPageRenderRotation::None
-            || !p.boundaries().media().is_ok_and(simple_box)
-            || p.boundaries().crop().is_ok_and(|b| !simple_box(b))
-            || !doc.signatures().is_empty()
+        let protected = !doc.signatures().is_empty()
             || doc
                 .permissions()
                 .security_handler_revision()
                 .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected);
+        // Structural page operations do not use pointer coordinates.
+        let read_only = protected
+            || p.rotation()? != PdfPageRenderRotation::None
+            || !p.boundaries().media().is_ok_and(simple_box)
+            || p.boundaries().crop().is_ok_and(|b| !simple_box(b));
         let mut items = Vec::new();
         if !read_only {
             for o in p.objects().iter() {
@@ -215,6 +222,7 @@ impl Engine {
             pages,
             items,
             read_only,
+            pages_editable: !protected,
         })
     }
 
@@ -258,6 +266,7 @@ impl Engine {
             snapshot: snapshot.clone(),
             page,
             indices: vec![index],
+            grouped: false,
         })
     }
 
@@ -342,6 +351,7 @@ impl Engine {
             snapshot: snapshot.clone(),
             page,
             indices,
+            grouped: false,
         })
     }
 
@@ -410,7 +420,8 @@ impl Engine {
                 "Gli oggetti non sono stati mantenuti distinti dopo il salvataggio.".into(),
             );
         }
-        self.copy_line_marks(selection, Arc::from(result.as_slice()), page, count)
+        let next = self.copy_line_marks(selection, Arc::from(result.as_slice()), page, count)?;
+        self.groups_after_paste(bytes, next, page, count, selection)
     }
 
     pub fn move_image(

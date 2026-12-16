@@ -757,8 +757,12 @@ impl Studio {
                 && match cmd {
                     "format" => self.selected.is_some(),
                     "clipboard" => self.clip.is_some(),
-                    "split" | "reverse" | "move" | "spread" => {
-                        self.view.as_ref().is_some_and(|v| v.pages > 1)
+                    "split" | "reverse" | "move" | "spread" => self
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| v.pages > 1 && (cmd == "spread" || v.pages_editable)),
+                    "extract" | "rotpage" | "insert" | "deletepage" | "merge" => {
+                        self.view.as_ref().is_some_and(|v| v.pages_editable)
                     }
                     "compare" => self.docs.len() > 1,
                     "reset" => self
@@ -1190,7 +1194,7 @@ impl Studio {
     pub(super) fn panels(&mut self, ctx: &Context, act: &mut Option<Action>) {
         let Some(v) = &self.view else { return };
         let (page, n) = (self.current().page, v.pages);
-        if self.ui.sidebar {
+        if self.ui.sidebar || self.ui.bookmarks_open {
             let bytes = self.current().history.current().clone();
             SidePanel::left("miniature")
                 .resizable(true)
@@ -1218,6 +1222,64 @@ impl Studio {
                         0.,
                         glass::Role::Sidebar,
                     );
+                    if self.ui.bookmarks_open {
+                        ui.heading("Segnalibri");
+                        ui.add_space(6.);
+                        if ui
+                            .add_enabled(v.pages_editable, Button::new("+ Aggiungi").wrap())
+                            .on_hover_text("Aggiungi un segnalibro alla pagina corrente")
+                            .clicked()
+                        {
+                            *act = Some(Action::Cmd("bookmark-add"));
+                        }
+                        ui.separator();
+                        let rows = self.ui.bookmarks.get_or_insert_with(|| {
+                            self.engine.bookmarks(&bytes).map_err(|e| e.to_string())
+                        });
+                        match rows {
+                            Err(error) => {
+                                ui.label(error.as_str());
+                            }
+                            Ok(rows) if rows.is_empty() => {
+                                ui.small("Nessun segnalibro.");
+                            }
+                            Ok(rows) => {
+                                ScrollArea::vertical()
+                                    .id_salt("segnalibri-pdf")
+                                    .show(ui, |ui| {
+                                        for (i, entry) in rows.iter().enumerate() {
+                                            ui.push_id(i, |ui| {
+                                                ui.horizontal_top(|ui| {
+                                                    ui.add_space(6. * entry.depth.min(5) as f32);
+                                                    let title = match entry.page {
+                                                        Some(target) => format!(
+                                                            "{}   {}",
+                                                            target + 1,
+                                                            entry.title
+                                                        ),
+                                                        None => entry.title.clone(),
+                                                    };
+                                                    if ui
+                                                        .add_enabled(
+                                                            entry.page.is_some(),
+                                                            Button::selectable(
+                                                                entry.page == Some(page),
+                                                                title,
+                                                            )
+                                                            .wrap(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        *act = entry.page.map(Action::Page);
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    });
+                            }
+                        }
+                        return;
+                    }
                     ui.heading("Pagine");
                     ScrollArea::vertical().show_rows(ui, 165., n as usize, |ui, range| {
                         for k in range {
@@ -1293,7 +1355,8 @@ impl Studio {
                                 use native_menu::MenuEntry;
                                 self.ui.native_thumbnail = Some(i);
                                 if page == i {
-                                    let editable = self.view.as_ref().is_some_and(|v| !v.read_only);
+                                    let editable =
+                                        self.view.as_ref().is_some_and(|v| v.pages_editable);
                                     native_menu::popup_at_cursor(&[
                                         MenuEntry::item("Inserimento…", "insert", editable),
                                         MenuEntry::item("Estrai…", "extract", editable),
@@ -1406,7 +1469,11 @@ impl Studio {
                         ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
                         ui.label(format!("{} campi", v.fields.len()));
                         if v.read_only {
-                            ui.label("Pagina in sola lettura");
+                            ui.label(if v.pages_editable {
+                                "Pagina ruotata o ritagliata. Restano disponibili le operazioni sulle pagine e i segnalibri."
+                            } else {
+                                "Pagina in sola lettura"
+                            });
                         }
                         for (i, f) in v.fields.iter().enumerate() {
                             if ui.button(format!("{}   {}", f.name, f.value)).clicked() {
@@ -1424,7 +1491,7 @@ impl Studio {
             for (i, buttons) in [
                 vec![
                     ("panel", "Pagine", "sidebar"),
-                    ("bookmark", "Segnalibri", ""),
+                    ("bookmark", "Segnalibri", "bookmarks"),
                 ],
                 vec![
                     ("search", "Cerca", "search"),
@@ -1893,6 +1960,38 @@ impl Studio {
                                 ui.radio_value(&mut d.text, value.to_owned(), title);
                             }
                         }
+                        "bookmark-add" => {
+                            workflows::section_title(ui,"Pagina corrente");
+                            workflows::focused_field(ui,"Titolo",&mut d.text,&mut d.focus);
+                        }
+                        "extract" => {
+                            workflows::section_title(ui, "Pagine da estrarre");
+                            ui.horizontal(|ui|{
+                                ui.radio_value(&mut d.extra.choice, 0, "Intervallo");
+                                ui.radio_value(&mut d.extra.choice, 1, "Elenco di pagine");
+                            });
+                            ui.add_space(8.);
+                            if d.extra.choice==0 {
+                                workflows::focused_field(ui,"Da pagina",&mut d.text,&mut d.focus);
+                                workflows::field(ui,"A pagina",&mut d.text2,false);
+                            } else {
+                                workflows::focused_field(ui,"Pagine",&mut d.text,&mut d.focus);
+                                ui.small("Esempio  1, 3-5, 8. Le pagine manterranno l’ordine indicato.");
+                            }
+                        }
+                        "split" => {
+                            workflows::section_title(ui, "Metodo di divisione");
+                            ui.radio_value(&mut d.extra.choice, 0,"Dopo le pagine indicate");
+                            ui.radio_value(&mut d.extra.choice, 1,"Parti di lunghezza fissa");
+                            ui.radio_value(&mut d.extra.choice, 2,"All’inizio di ogni segnalibro principale");
+                            ui.add_space(8.);
+                            if d.extra.choice!=2 {
+                                let label = if d.extra.choice==0 {"Dopo pagina"} else {"Pagine per parte"};
+                                workflows::focused_field(ui,label,&mut d.text,&mut d.focus);
+                                if d.extra.choice==0 {ui.small("Esempio  2, 5, 9. L’ultima pagina conclude sempre il documento.");}
+                            }
+                            ui.small("Si apriranno fino a 32 schede. L’originale resta invariato.");
+                        }
                         "deletepage" => { ui.label("Potrai annullare la modifica prima del salvataggio."); }
                         "background" => {
                             workflows::section_title(ui, "Colore della pagina");
@@ -1901,13 +2000,13 @@ impl Studio {
                         _ => {
                             workflows::section_title(ui, "Impostazioni");
                             let label = match d.cmd {
-                                "extract" => "Da pagina", "size" => "Larghezza", "footer" => "Intestazione",
+                                "size" => "Larghezza", "footer" => "Intestazione",
                                 "number" | "bates" => "Formato", "margin" => "Margine (pt)",
                                 "watermark" => "Testo", "url" => "Indirizzo", _ => "Valore",
                             };
                             workflows::focused_field(ui, label, &mut d.text, &mut d.focus);
-                            if matches!(d.cmd, "extract" | "size" | "footer") {
-                                let label = match d.cmd { "extract" => "A pagina", "size" => "Altezza", _ => "Piè di pagina" };
+                            if matches!(d.cmd, "size" | "footer") {
+                                let label = match d.cmd { "size" => "Altezza", _ => "Piè di pagina" };
                                 workflows::field(ui, label, &mut d.text2, false);
                             }
                             if d.cmd=="field"{

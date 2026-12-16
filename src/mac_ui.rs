@@ -237,6 +237,14 @@ impl Studio {
                         matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
                     })
             });
+        let order = [
+            MenuEntry::item("Porta in primo piano", "order-front", selected && editable),
+            MenuEntry::item("Porta avanti", "order-forward", selected && editable),
+            MenuEntry::Separator,
+            MenuEntry::item("Porta indietro", "order-backward", selected && editable),
+            MenuEntry::item("Porta in secondo piano", "order-back", selected && editable),
+        ];
+        let grouped = self.selected.as_ref().is_some_and(|s| s.is_group());
         let align = [
             MenuEntry::item("Allinea a sinistra", "align-left", multi),
             MenuEntry::item("Centra orizzontalmente", "align-hcenter", multi),
@@ -271,8 +279,15 @@ impl Studio {
                     }),
             ),
             MenuEntry::Separator,
-            MenuEntry::item("Ordina oggetti", "order-objects", false),
-            MenuEntry::item("Raggruppare oggetti", "group-objects", false),
+            MenuEntry::Submenu {
+                title: "Ordina oggetti",
+                items: &order,
+            },
+            if grouped {
+                MenuEntry::item("Separa oggetti", "ungroup-objects", multi)
+            } else {
+                MenuEntry::item("Raggruppare oggetti", "group-objects", multi)
+            },
             MenuEntry::Submenu {
                 title: "Allinea oggetti",
                 items: &align,

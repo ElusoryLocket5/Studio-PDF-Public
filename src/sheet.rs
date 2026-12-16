@@ -657,6 +657,7 @@ impl Studio {
                                 self.current().page,
                                 index,
                             )
+                            .and_then(|sel| self.engine.expand_groups(sel))
                             .ok();
                     }
                 }
@@ -679,12 +680,38 @@ impl Studio {
                     }
                 }
                 ui.separator();
-                for s in [
-                    "Ordina oggetti",
-                    "Raggruppare oggetti",
-                    "Allinea oggetti",
-                    "Capovolgi",
-                ] {
+                let editable = selected && self.modify && !view.read_only;
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.menu_button("Ordina oggetti", |ui| {
+                        for (title, cmd) in [
+                            ("Porta in primo piano", "order-front"),
+                            ("Porta avanti", "order-forward"),
+                            ("Porta indietro", "order-backward"),
+                            ("Porta in secondo piano", "order-back"),
+                        ] {
+                            if ui.button(title).clicked() {
+                                *action = Some(Action::Cmd(cmd));
+                                ui.close();
+                            }
+                        }
+                    });
+                    let (title, cmd) = if self.selected.as_ref().is_some_and(|s| s.is_group()) {
+                        ("Separa oggetti", "ungroup-objects")
+                    } else {
+                        ("Raggruppare oggetti", "group-objects")
+                    };
+                    if ui
+                        .add_enabled(
+                            self.selected.as_ref().is_some_and(|s| s.count() > 1),
+                            Button::new(title),
+                        )
+                        .clicked()
+                    {
+                        *action = Some(Action::Cmd(cmd));
+                        ui.close();
+                    }
+                });
+                for s in ["Allinea oggetti", "Capovolgi"] {
                     ui.add_enabled(false, Button::new(s))
                         .on_hover_text("Funzione da sviluppare");
                 }

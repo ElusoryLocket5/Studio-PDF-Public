@@ -356,6 +356,7 @@ struct View {
     pages: i32,
     items: Vec<Item>,
     read_only: bool,
+    pages_editable: bool,
     fields: Vec<Field>,
 }
 impl View {
@@ -377,6 +378,7 @@ impl View {
             pages: p.pages,
             items: p.items,
             read_only: p.read_only,
+            pages_editable: p.pages_editable,
         })
     }
 }
@@ -464,6 +466,8 @@ struct UiState {
     empty: bool,
     tab: usize,
     sidebar: bool,
+    bookmarks_open: bool,
+    bookmarks: Option<std::result::Result<Vec<studio_pdf::pages::Bookmark>, String>>,
     properties: bool,
     grid: bool,
     rulers: bool,
@@ -824,6 +828,7 @@ impl Studio {
                         | "actual"
                         | "full"
                         | "sidebar"
+                        | "bookmarks"
                         | "properties"
                         | "grid"
                         | "ruler")
@@ -871,6 +876,7 @@ impl Studio {
                 self.selected = None;
                 self.modify = n != 0;
                 self.ui.sidebar = n == 4;
+                self.ui.bookmarks_open = false;
                 self.ui.angle = 0;
                 self.ui.facing = false;
                 self.ui.compare = false;
@@ -1032,6 +1038,16 @@ impl Studio {
             }
             Pick(index, double) if writable => {
                 let sel = self.engine.select_item(&data, page, index)?;
+                let sel = self.engine.expand_groups(sel)?;
+                if sel.is_group() {
+                    self.status = format!(
+                        "Gruppo di {} oggetti. Usa il menu contestuale per separarli.",
+                        sel.count()
+                    );
+                    self.ui.image_edit = None;
+                    self.selected = Some(sel);
+                    return Ok(());
+                }
                 self.selected = Some(sel);
                 match &self.view.as_ref().unwrap().items[index].kind {
                     Kind::Text(t) if double => {
@@ -1070,6 +1086,7 @@ impl Studio {
             Box(area) if writable => {
                 self.selected = None;
                 let sel = self.engine.select(&data, page, area)?;
+                let sel = self.engine.expand_groups(sel)?;
                 self.status = format!(
                     "Oggetti selezionati: {}. Copia trasferisce gli oggetti interi.",
                     sel.count()
@@ -1113,6 +1130,19 @@ impl Studio {
                 }
                 let index = sel.indices()[0];
                 let next = self.engine.transform(&data, sel, from, to)?;
+                let moved_group = if sel.is_group() {
+                    let updated = self
+                        .engine
+                        .expand_groups(self.engine.select_item(&next, page, index)?)?;
+                    if !updated.is_group() || updated.indices() != sel.indices() {
+                        return Err(
+                            "Il gruppo non è stato conservato. Spostamento annullato.".into()
+                        );
+                    }
+                    Some(updated)
+                } else {
+                    None
+                };
                 let locks = self.ui.image_editors.clone();
                 let mut editor = if image {
                     self.ui.image_edit.take()
@@ -1120,6 +1150,7 @@ impl Studio {
                     None
                 };
                 self.change(ctx, next, "Selezione trasformata.")?;
+                self.selected = moved_group;
                 self.ui.image_editors = locks;
                 if image {
                     self.selected = Some(self.engine.select_item(

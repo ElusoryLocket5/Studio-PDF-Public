@@ -9,7 +9,7 @@ use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 fn array(r: [f32; 4]) -> Object {
     Object::Array(r.map(Object::Real).into())
 }
-fn string(s: &str) -> Object {
+pub(super) fn string(s: &str) -> Object {
     if s.is_ascii() {
         Object::string_literal(s)
     } else {
@@ -40,7 +40,7 @@ fn read_list(d: &Document, dict: &Dictionary, key: &[u8]) -> Result<Vec<Object>>
     }
     Ok(d.dereference(dict.get(key)?)?.1.as_array()?.clone())
 }
-fn page_id(d: &Document, index: i32) -> Result<ObjectId> {
+pub(super) fn page_id(d: &Document, index: i32) -> Result<ObjectId> {
     d.get_pages()
         .get(&(u32::try_from(index)? + 1))
         .copied()

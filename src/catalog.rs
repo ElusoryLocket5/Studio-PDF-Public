@@ -300,10 +300,10 @@ pub const HELP: &[(&str, &str)] = &[
         "compare",
         "Affianca un secondo documento aperto alla pagina corrente.",
     ),
-    ("split", "Crea due documenti separati al punto indicato."),
+    ("split", "Dividi dopo le pagine indicate, ogni N pagine o per segnalibri."),
     (
         "extract",
-        "Apri l’intervallo scelto come documento separato.",
+        "Apri un intervallo o un elenco di pagine come documento separato.",
     ),
     (
         "combo",

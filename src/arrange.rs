@@ -90,11 +90,12 @@ impl Engine {
         }
         p.regenerate_content()?;
         drop(p);
-        lines.follow(
+        let next = lines.follow(
             self,
             self.checked(doc.save_to_bytes()?, doc.pages().len())?,
             selection.page,
-        )
+        )?;
+        self.carry_groups(bytes, next, selection.page, None)
     }
     pub fn selected_image(&self, sel: &Selection) -> Result<DynamicImage> {
         let d = self.open(&sel.snapshot)?;
@@ -260,6 +261,7 @@ impl Engine {
             snapshot: next.clone(),
             page: sel.page,
             indices: sel.indices.clone(),
+            grouped: false,
         })?;
         if restored
             .pixels()
