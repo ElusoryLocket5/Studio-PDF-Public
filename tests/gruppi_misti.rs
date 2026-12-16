@@ -1,0 +1,341 @@
+//! The two pages share streams, two marks share a single Form, and one
+//! photo is itself wrapped in a Form. No test uses customer files.
+use lopdf::{dictionary, Document, Stream};
+use studio_pdf::{
+    Element::{self, Item},
+    Engine, GraphicEdit, GraphicKind, Result, Snapshot,
+};
+
+fn sample() -> Result<(Engine, Snapshot)> {
+    let engine = Engine::load(std::path::Path::new(
+        &std::env::var_os("PDFIUM_LIB").ok_or("PDFIUM_LIB")?,
+    ))?;
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let marks = doc.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject","Subtype"=>"Form",
+            "BBox"=>vec![0.into(),0.into(),200.into(),100.into()],
+            "Resources"=>dictionary!{},
+        },
+        b"1 0 0 rg 10 10 8 12 re f 20 10 10 12 re f 100 10 8 12 re f 110 10 10 12 re f".to_vec(),
+    ));
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject","Subtype"=>"Image","ColorSpace"=>"DeviceRGB",
+            "Width"=>1,"Height"=>1,"BitsPerComponent"=>8,
+        },
+        vec![0, 60, 140],
+    ));
+    let wrapped = doc.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject","Subtype"=>"Form",
+            "BBox"=>vec![0.into(),0.into(),40.into(),40.into()],
+            "Resources"=>dictionary!{"XObject"=>dictionary!{"P"=>image}},
+        },
+        b"q 40 0 0 40 0 0 cm /P Do Q".to_vec(),
+    ));
+    let font =
+        doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"
+        q 1 0 0 1 20 150 cm /Marks Do Q
+        q 1 0 0 1 20 40 cm /Wrapped Do Q
+        q 40 0 0 40 90 40 cm /Image Do Q
+        BT /F 10 Tf 20 100 Td (Text) Tj ET
+        1 0.6 0 rg 180 100 32 32 re f
+        1 g 186 120 20 6 re f
+        BT /F 8 Tf 190 105 Td (AB) Tj ET
+        BT /F 8 Tf 3 Tr 190 40 Td (Invisible) Tj ET"
+            .to_vec(),
+    ));
+    let page = dictionary! {
+        "Type"=>"Page","Parent"=>pages,"Contents"=>content,
+        "MediaBox"=>vec![0.into(),0.into(),256.into(),256.into()],
+        "Resources"=>dictionary!{
+            "XObject"=>dictionary!{"Marks"=>marks,"Wrapped"=>wrapped,"Image"=>image},
+            "Font"=>dictionary!{"F"=>font},
+        },
+    };
+    let kids = vec![
+        doc.add_object(page.clone()).into(),
+        doc.add_object(page).into(),
+    ];
+    doc.objects.insert(
+        pages,
+        dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>2}.into(),
+    );
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", root);
+    Ok((engine, save(doc)?))
+}
+
+fn save(mut file: Document) -> Result<Snapshot> {
+    let mut bytes = Vec::new();
+    file.save_to(&mut bytes)?;
+    Ok(bytes.into())
+}
+
+#[test]
+fn legacy_and_mixed_groups_coexist_and_merge_only_when_complete() -> Result<()> {
+    let (e, src) = sample()?;
+    let view = e.preview(&src, 0)?;
+    assert!(view.items[1].photo_form);
+    let graphics: Vec<_> = view.graphics.iter().map(|g| g.element()).collect();
+    assert_eq!(graphics.len(), 3);
+    let [a, b, badge] = [
+        graphics[0].clone(),
+        graphics[1].clone(),
+        graphics[2].clone(),
+    ];
+    assert_eq!(view.graphics[0].indices, view.graphics[1].indices);
+    assert_eq!(view.graphics[2].kind, GraphicKind::Badge);
+
+    let photos = e.select_items(&src, 0, &[1, 2])?;
+    let grouped = e.group_objects(&src, &photos, true)?;
+    let single = e.select_item(&grouped, 0, 2)?;
+    assert!(e.remove(&grouped, &single).is_err());
+    assert!(e
+        .order_objects(&grouped, &single, studio_pdf::LayerOrder::Front)
+        .is_err());
+    let first = vec![Item(3), a.clone()];
+    let second = vec![b.clone(), badge.clone()];
+    let grouped = e.group_elements(&grouped, 0, &first, true)?;
+    let grouped = e.group_elements(&grouped, 0, &second, true)?;
+    let sets = e.element_groups(&grouped, 0)?;
+    assert_eq!(sets.len(), 3);
+    assert!(sets.contains(&first) && sets.contains(&second));
+    assert!(e.element_groups(&grouped, 1)?.is_empty());
+    assert!(e.expand_groups(e.select_item(&grouped, 0, 1)?)?.is_group());
+    assert!(e.select_items(&grouped, 0, &[1, 2])?.is_group());
+    assert!(e.select_items(&grouped, 0, &[1]).is_err());
+    assert!(e.expand_groups(e.select_item(&grouped, 0, 3)?).is_err());
+    assert!(e
+        .group_elements(&grouped, 0, &[Item(1), Item(3)], true)
+        .is_err());
+    assert!(e
+        .group_elements(&grouped, 0, &[Item(4), Item(5)], true)
+        .is_err());
+    assert!(e
+        .group_elements(&grouped, 0, &[a.clone(), b.clone()], false)
+        .is_err());
+    let mut all = vec![Item(1), Item(2), Item(3), a, b, badge];
+    all.reverse();
+    let merged = e.group_elements(&grouped, 0, &all, true)?;
+    all.sort_unstable();
+    assert_eq!(e.element_groups(&merged, 0)?, vec![all.clone()]);
+    let ungrouped = e.group_elements(&merged, 0, &all, false)?;
+    assert!(e.element_groups(&ungrouped, 0)?.is_empty());
+    for page in [0, 1] {
+        let expected = e.render_page(&src, page, 256)?;
+        for pdf in [&grouped, &merged, &ungrouped] {
+            assert!(e.render_page(pdf, page, 256)? == expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_tracks_nested_edits_and_rejects_stale_streams() -> Result<()> {
+    let (e, src) = sample()?;
+    let view = e.preview(&src, 0)?;
+    let logo = &view.graphics[0];
+    let elements = vec![Item(1), Item(3), logo.element()];
+    let grouped = e.group_elements(&src, 0, &elements, true)?;
+    let changed = e.edit_graphic(
+        &grouped,
+        0,
+        logo,
+        GraphicEdit::Color {
+            original: [255, 0, 0],
+            new: [0, 0, 255],
+        },
+    )?;
+    assert_eq!(e.element_groups(&changed, 0)?, vec![elements]);
+    assert!(e.render_page(&changed, 1, 256)? == e.render_page(&src, 1, 256)?);
+    for form in [false, true] {
+        let mut pdf = Document::load_mem(&grouped)?;
+        let page = pdf.get_pages()[&1];
+        let id = if form {
+            pdf.get_dictionary(page)?
+                .get(b"Resources")?
+                .as_dict()?
+                .get(b"XObject")?
+                .as_dict()?
+                .get(b"Marks")?
+                .as_reference()?
+        } else {
+            pdf.get_page_contents(page)[0]
+        };
+        let stream = pdf.get_object_mut(id)?.as_stream_mut()?;
+        let mut bytes = stream.get_plain_content()?;
+        bytes.extend_from_slice(b"\n% external edit\n");
+        stream.set_plain_content(bytes);
+        assert!(e.element_groups(&save(pdf)?, 0)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn refuses_invalid_members_and_unselectable_objects() -> Result<()> {
+    let (e, src) = sample()?;
+    for indices in [&[][..], &[1, 1], &[2, 1], &[7], &[0], &[100]] {
+        assert!(e.select_items(&src, 0, indices).is_err(), "{indices:?}");
+    }
+    for bad in [
+        Item(0),
+        Item(1),
+        Item(7),
+        Item(100),
+        Element::Graphic {
+            indices: vec![0],
+            children: vec![1, 2],
+        },
+    ] {
+        assert!(e.group_elements(&src, 0, &[Item(1), bad], true).is_err());
+    }
+    let badge = e.preview(&src, 0)?.graphics[2].element();
+    assert!(e.group_elements(&src, 0, &[Item(4), badge], true).is_err());
+    Ok(())
+}
+
+#[test]
+fn translate_a_persisted_group_including_two_marks_in_one_form() -> Result<()> {
+    let (e, src) = sample()?;
+    let view = e.preview(&src, 0)?;
+    let mut group = vec![Item(1), Item(3)];
+    group.extend(view.graphics.iter().map(|g| g.element()));
+    let grouped = e.group_elements(&src, 0, &group, true)?;
+    assert!(e
+        .translate_elements(&grouped, 0, &group[..2], [4., 5.])
+        .is_err());
+    let moved = e.translate_elements(&grouped, 0, &group, [4., 5.])?;
+    assert_eq!(e.element_groups(&moved, 0)?, vec![group.clone()]);
+    assert!(e.render_page(&moved, 1, 256)? == e.render_page(&src, 1, 256)?);
+    let next = e.preview(&moved, 0)?;
+    assert_eq!(view.items[2].bounds, next.items[2].bounds);
+    for i in [1, 3] {
+        assert!((next.items[i].bounds[0] - view.items[i].bounds[0] - 4.).abs() < 0.05);
+    }
+    for (from, to) in view.graphics.iter().zip(&next.graphics) {
+        assert!((to.bounds[1] - from.bounds[1] - 5.).abs() < 0.05);
+    }
+    let split = e.group_elements(&moved, 0, &group, false)?;
+    assert!(e.element_groups(&split, 0)?.is_empty());
+    assert!(e.render_page(&moved, 0, 256)? == e.render_page(&split, 0, 256)?);
+    Ok(())
+}
+
+#[test]
+fn permissions_and_page_rotation_are_respected() -> Result<()> {
+    use studio_pdf::crypto::{protect, Protection};
+    let (e, src) = sample()?;
+    let elements = [Item(1), Item(2)];
+    let locked = protect(
+        &src,
+        &Protection {
+            owner_password: "test-owner".into(),
+            allow_copying: false,
+            ..Default::default()
+        },
+    )?;
+    assert!(e.select_items(&locked, 0, &[1, 2]).is_err());
+    assert!(e.group_elements(&locked, 0, &elements, true).is_err());
+    let rotated = e.page_op(&src, 0, studio_pdf::PageOp::Rotate)?;
+    assert!(e.group_elements(&rotated, 0, &elements, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn colored_highlights_follow_text_and_leave_area_comments_independent() -> Result<()> {
+    use studio_pdf::{Offset, HIGHLIGHT_RGB};
+    let (e, src) = sample()?;
+    let rect = e.line_geometry(&src, 0, 3)?.bounds;
+    let base = e.highlight(&src, 0, rect, HIGHLIGHT_RGB)?;
+    assert_eq!(e.line_geometry(&base, 0, 3)?.marks, [false; 3]);
+    let marks = [true, false, false];
+    let mint = [35, 223, 142];
+    let pink = [242, 89, 175];
+    let first = e.set_colored_line_marks(base, 0, 3, marks, mint)?;
+    assert_eq!(e.line_geometry(&first, 0, 3)?.highlight_rgb, mint);
+    let next = e.set_colored_line_marks(first.clone(), 0, 3, marks, pink)?;
+    assert_ne!(
+        e.render_page(&first, 0, 512)?,
+        e.render_page(&next, 0, 512)?
+    );
+    let doc = Document::load_mem(&next)?;
+    let annotations = doc.get_page_annotations(doc.get_pages()[&1])?;
+    assert_eq!(annotations.len(), 2);
+    for (item, expected) in annotations.iter().zip([HIGHLIGHT_RGB, pink]) {
+        assert_eq!(item.get(b"Subtype")?.as_name()?, b"Highlight");
+        assert!((item.get(b"CA")?.as_float()? - 0.48).abs() < 0.001);
+        for (c, byte) in item.get(b"C")?.as_array()?.iter().zip(expected) {
+            assert_eq!((c.as_float()? * 255.).round() as u8, byte);
+        }
+    }
+    let next = e.set_line_marks(next, 0, 3, [true, false, true])?;
+    let members = [Item(1), Item(3)];
+    let grouped = e.group_elements(&next, 0, &members, true)?;
+    let moved = e.translate_elements(&grouped, 0, &members, [4., 25.])?;
+    let line = e.line_geometry(&moved, 0, 3)?;
+    assert_eq!(line.highlight_rgb, pink);
+    assert_eq!(line.marks, [true, false, true]);
+    let copy = e.paste(
+        &e.blank()?,
+        0,
+        &e.select_item(&next, 0, 3)?,
+        Offset { x: 8., y: 12. },
+    )?;
+    assert_eq!(e.line_geometry(&copy, 0, 0)?.highlight_rgb, pink);
+    let removed = e.set_line_marks(next, 0, 3, [false; 3])?;
+    let doc = Document::load_mem(&removed)?;
+    assert_eq!(doc.get_page_annotations(doc.get_pages()[&1])?.len(), 1);
+    assert_eq!(e.line_geometry(&removed, 0, 3)?.marks, [false; 3]);
+    Ok(())
+}
+
+#[test]
+fn highlighted_spans_survive_recovery_and_paragraph_layout() -> Result<()> {
+    use studio_pdf::{InlineStyle, Paragraph, ParagraphEdit, Style, HIGHLIGHT_RGB};
+    let (e, _) = sample()?;
+    let base = InlineStyle {
+        style: Style::default(),
+        marks: [true, false, false],
+        highlight_rgb: [105, 224, 240],
+    };
+    let alt = InlineStyle {
+        highlight_rgb: [253, 158, 95],
+        ..base
+    };
+    let mut paragraph = Paragraph::new(280.);
+    paragraph.set_styles(&[base, base, alt, alt], base);
+    let mut saved = serde_json::to_value(&paragraph)?;
+    let restored: Paragraph = serde_json::from_value(saved.clone())?;
+    saved["spans"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("highlight_rgb");
+    let old: Paragraph = serde_json::from_value(saved)?;
+    assert_eq!(old.style_at(2, base).highlight_rgb, HIGHLIGHT_RGB);
+    let (pdf, frame) = e.edit_paragraph(
+        &e.blank()?,
+        0,
+        ParagraphEdit {
+            options: &restored,
+            original: None,
+            anchor: [60., 390.],
+            text: "ABCD",
+            style: base.style,
+            marks: base.marks,
+            highlight_rgb: base.highlight_rgb,
+        },
+    )?;
+    assert_eq!(frame.highlight_rgb, base.highlight_rgb);
+    for (i, paint) in [base, alt].into_iter().enumerate() {
+        let line = e.line_geometry(&pdf, 0, i)?;
+        assert_eq!(line.marks, paint.marks);
+        assert_eq!(line.highlight_rgb, paint.highlight_rgb);
+    }
+    Ok(())
+}
