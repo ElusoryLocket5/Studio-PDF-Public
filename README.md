@@ -67,6 +67,10 @@ Le foto conservano il blocco delle dimensioni dopo le modifiche al testo e al ri
 
 In Paragrafo puoi formattare una parola o una selezione dalla barra dei caratteri, giustificare il testo e impostare rientri, elenchi puntati e numerati. Il recupero conserva gli stili della bozza. Nel PDF definitivo i segmenti restano oggetti di testo distinti.
 
+### 1.2.0
+
+Compila e Firma permette di aggiungere spunte e croci, disegnare una firma grafica e salvare una copia firmata. Con Tab e Maiusc-Tab passi tra i campi della pagina. Migliorata la gestione dei campi a più righe e delle proprietà ereditate.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
