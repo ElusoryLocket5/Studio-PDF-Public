@@ -89,7 +89,7 @@ struct Row {
 impl Row {
     fn read(p: &PdfPage<'_>, index: usize) -> Result<Option<Self>> {
         let obj = p.objects().get(index)?;
-        if obj.as_text_object().is_none() {
+        if obj.as_text_object().is_none() && crate::form_text::block(p, &obj).is_none() {
             return Ok(None);
         }
         let r = obj.bounds()?.to_rect();

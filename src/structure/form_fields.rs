@@ -132,6 +132,11 @@ pub(super) fn fields(d: &Document, page: i32) -> Result<Vec<Field>> {
             rect,
             check,
             editable,
+            empty_signature: kind == "Sig"
+                && flags & 1 == 0
+                && inside(rect)
+                && !xfa
+                && super::signature_fields::independent_blank(widget),
             multiline,
             max_len,
             choices,
