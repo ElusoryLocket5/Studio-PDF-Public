@@ -190,6 +190,16 @@ impl Lines {
         self.reconcile(engine, data, page, Some, None)
     }
 
+    pub(crate) fn reordered(
+        &self,
+        engine: &Engine,
+        data: Snapshot,
+        page: i32,
+        map: &[usize],
+    ) -> Result<Snapshot> {
+        self.reconcile(engine, data, page, |i| map.get(i).copied(), None)
+    }
+
     pub(crate) fn edited(
         &self,
         engine: &Engine,
