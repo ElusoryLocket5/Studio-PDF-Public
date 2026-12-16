@@ -114,6 +114,30 @@ struct SavedDocument {
     current: Blob,
     saved: Blob,
     pending_edit: Option<SavedEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<(i32, image_edit::ImageEdit)>,
+}
+
+fn image_settings(studio: &Studio, doc: &Document) -> Vec<(i32, image_edit::ImageEdit)> {
+    let mut items = studio
+        .ui
+        .image_editors
+        .range((doc.id, 0, 0)..=(doc.id, i32::MAX, usize::MAX))
+        .map(|((_, page, index), e)| ((*page, *index), e))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if let Some(e) = studio
+        .ui
+        .image_edit
+        .as_ref()
+        .filter(|_| studio.current().id == doc.id)
+    {
+        items.insert((doc.page, e.object), e);
+    }
+    items
+        .into_iter()
+        .filter(|(_, e)| e.valid_session())
+        .map(|((page, _), e)| (page, e.clone()))
+        .collect()
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +173,17 @@ pub(super) struct Restored {
 }
 impl Restored {
     pub(super) fn apply(self, studio: &mut Studio) {
+        studio.ui.image_editors.clear();
+        for (doc, record) in self.documents.iter().zip(&self.manifest.documents) {
+            for (page, editor) in &record.images {
+                if (0..record.pages).contains(page) && editor.valid_session() {
+                    studio
+                        .ui
+                        .image_editors
+                        .insert((doc.id, *page, editor.object), editor.clone());
+                }
+            }
+        }
         studio.docs = self.documents;
         studio.active = self.manifest.active;
         studio.view = self.view;
@@ -230,6 +265,7 @@ impl SnapshotJob {
                 current,
                 saved,
                 pending_edit: doc.pending_edit.clone(),
+                images: image_settings(studio, doc),
             });
         }
         let manifest = Manifest {
@@ -641,7 +677,7 @@ impl Store {
             return Err("Percorso non rappresentabile nella sessione. Usa Salva con nome.".into());
         }
         let docs: Vec<_> = studio.docs.iter().map(|doc| serde_json::json!({
-            "id":doc.id,"revision":doc.revision,"name":doc.name,"path":doc.path,
+            "id":doc.id,"images":image_settings(studio,doc),"revision":doc.revision,"name":doc.name,"path":doc.path,
             "page":doc.page,"needs_save":doc.needs_save,"dirty":doc.dirty(),
             "current":doc.history.current().as_ptr() as usize,"saved":doc.saved.as_ptr() as usize,"pending_edit":doc.pending_edit,
         })).collect();
@@ -1421,6 +1457,36 @@ mod tests {
             .apply(&mut after);
         assert_eq!(after.ui.style.face, Typeface::System(font.id));
         assert_eq!(after.edit.unwrap().new, "Bozza con font di sistema");
+        Ok(())
+    }
+
+    #[test]
+    fn updater_preserves_locked_image_and_original_ratio() -> Result<()> {
+        let temp = TestDirectory::new("photo-lock")?;
+        let ctx = Context::default();
+        let mut studio = app()?;
+        studio.open_doc(&ctx, "Immagine", studio.engine.blank()?)?;
+        let photo = DynamicImage::new_rgb8(160, 80);
+        studio.insert_image(
+            &ctx,
+            &photo,
+            studio_pdf::image_layout::ImageInfo::from_image(&photo),
+        )?;
+        let index = studio.ui.image_edit.as_ref().unwrap().object;
+        let mut store = Store::open(temp.session())?;
+        store.checkpoint(&studio, false)?;
+        studio.ui.image_edit.as_mut().unwrap().locked = true;
+        store.checkpoint(&studio, true)?;
+        let mut after = app()?;
+        store
+            .restore(&ctx, &after.engine)?
+            .unwrap()
+            .apply(&mut after);
+        after.action(&ctx, Action::Pick(index, false))?;
+        after.prepare_image_editor()?;
+        let editor = after.ui.image_edit.as_ref().unwrap();
+        assert!(editor.locked);
+        assert!((editor.original_ratio() - 2.).abs() < 0.001);
         Ok(())
     }
 

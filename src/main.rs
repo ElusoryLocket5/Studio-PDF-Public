@@ -1163,7 +1163,41 @@ impl Studio {
             Replace if writable => {
                 let edit = self.edit.as_ref().ok_or("Seleziona un testo.")?;
                 if let Some(next) = edit.finish(&self.engine, self.current(), self.ui.style)? {
+                    // A font change can replace and reorder text objects. Image order
+                    // and bounds are invariant for this operation, indices are not.
+                    let id = self.current().id;
+                    let photos = |v: &View| {
+                        v.items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, o)| matches!(o.kind, Kind::Image))
+                            .map(|(i, o)| (i, o.bounds))
+                            .collect::<Vec<_>>()
+                    };
+                    let before = self.view.as_ref().map(&photos).unwrap_or_default();
+                    let cached = self
+                        .ui
+                        .image_editors
+                        .iter()
+                        .filter(|((doc, _, _), _)| *doc == id)
+                        .map(|(key, value)| (*key, value.clone()))
+                        .collect::<std::collections::BTreeMap<_, _>>();
                     self.change(ctx, next, "Modifica confermata.")?;
+                    let after = self.view.as_ref().map(photos).unwrap_or_default();
+                    if before.len() == after.len() {
+                        for ((old, a), (new, b)) in before.into_iter().zip(after) {
+                            if a.iter().zip(b).any(|(x, y)| (x - y).abs() >= 0.01) {
+                                continue;
+                            }
+                            if let Some(mut item) = cached.get(&(id, page, old)).cloned() {
+                                item.object = new;
+                                self.ui.image_editors.insert((id, page, new), item);
+                            }
+                        }
+                    }
+                    self.ui
+                        .image_editors
+                        .extend(cached.into_iter().filter(|((_, p, _), _)| *p != page));
                 } else {
                     self.edit = None;
                     self.selected = None;

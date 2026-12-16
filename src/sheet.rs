@@ -156,7 +156,13 @@ fn primary_release(ui: &Ui, visible: Rect, start: &mut Option<Pos2>) -> Option<P
     released
 }
 
-fn drag_to(r: Rect, start: Pos2, end: Pos2, image: bool, locked: bool) -> Option<Rect> {
+fn drag_to(
+    r: Rect,
+    start: Pos2,
+    end: Pos2,
+    image_ratio: Option<f32>,
+    locked: bool,
+) -> Option<Rect> {
     if let Some(i) = handles(r.expand(3.))
         .iter()
         .position(|v| v.distance(start) < 8.)
@@ -165,16 +171,11 @@ fn drag_to(r: Rect, start: Pos2, end: Pos2, image: bool, locked: bool) -> Option
             return Some(r);
         }
         let end = handles(r)[i] + (end - start);
-        if image {
+        if let Some(ratio) = image_ratio {
             let bounds = [r.left(), -r.bottom(), r.right(), -r.top()];
-            return studio_pdf::image_layout::constrained_resize(
-                bounds,
-                i,
-                [end.x, -end.y],
-                r.width() / r.height(),
-            )
-            .map(|[l, b, r, t]| Rect::from_min_max(pos2(l, -t), pos2(r, -b)))
-            .or(Some(r));
+            return studio_pdf::image_layout::constrained_resize(bounds, i, [end.x, -end.y], ratio)
+                .map(|[l, b, r, t]| Rect::from_min_max(pos2(l, -t), pos2(r, -b)))
+                .or(Some(r));
         }
         let mut dest = r;
         if matches!(i, 0 | 6 | 7) {
@@ -564,7 +565,22 @@ impl Studio {
                 ) {
                     let end = rect.clamp(z);
                     if let Some((r, to)) = sel.filter(|_| tool.is_empty()).and_then(|r| {
-                        drag_to(r, a, end, image_selection, size_locked).map(|d| (r, d))
+                        {
+                            let ratio = image_selection.then(|| {
+                                self.selected
+                                    .as_ref()
+                                    .filter(|s| s.count() == 1)
+                                    .and_then(|s| {
+                                        self.ui
+                                            .image_edit
+                                            .as_ref()
+                                            .filter(|e| e.object == s.indices()[0] && e.proportions)
+                                    })
+                                    .map_or_else(|| r.width() / r.height(), |e| e.original_ratio())
+                            });
+                            drag_to(r, a, end, ratio, size_locked)
+                        }
+                        .map(|d| (r, d))
                     }) {
                         if to.is_positive() {
                             p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);

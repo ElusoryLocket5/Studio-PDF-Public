@@ -2,7 +2,8 @@
 use super::*;
 use studio_pdf::image_layout::Unit;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ImageEdit {
     pub(super) object: usize,
     pub(super) original: [f32; 4],
@@ -98,8 +99,26 @@ impl ImageEdit {
         }
     }
 
+    pub(super) fn original_ratio(&self) -> f32 {
+        (self.original[2] - self.original[0]) / (self.original[3] - self.original[1])
+    }
+    pub(super) fn valid_session(&self) -> bool {
+        self.original_ratio().is_finite()
+            && self.original_ratio() > 0.
+            && self
+                .original
+                .iter()
+                .chain(&self.bounds)
+                .all(|n| n.is_finite())
+            && self.pixels.iter().all(|&n| n > 0)
+            && self.dpi.is_finite()
+            && self.dpi > 0.
+            && self.width.len() <= 128
+            && self.height.len() <= 128
+    }
+
     fn link_dimension(&mut self, width_changed: bool) {
-        let ratio = (self.original[2] - self.original[0]) / (self.original[3] - self.original[1]);
+        let ratio = self.original_ratio();
         if !self.proportions || !ratio.is_finite() || ratio <= 0. {
             return;
         }

@@ -2282,3 +2282,105 @@ fn paragrafo_alternativa_font_con_anteprima_senza_applicazione_implicita() -> Re
     assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_lock_survives_text_revision() -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    let mut t = image_test_pilot()?;
+    let base = t.studio.engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [42., 724.],
+        "Prima",
+        TextStylePdf::default(),
+    )?;
+    t.studio.open_doc(&t.ctx, "Campione", base)?;
+    let image = image_test_picture();
+    t.studio
+        .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let object = t.studio.selected.as_ref().unwrap().indices()[0];
+    let initial = selected_image_bounds(&t);
+    t.tool("Blocca dimensioni");
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().locked);
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.frame(vec![]);
+    t.studio.action(&t.ctx, Action::Pick(object, false))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().locked);
+    t.studio.action(&t.ctx, Action::Pick(0, true))?;
+    t.studio.edit.as_mut().unwrap().new = "Dopo".into();
+    t.studio.action(&t.ctx, Action::Replace)?;
+    t.frame(vec![]);
+    let after = t
+        .studio
+        .view
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|o| matches!(o.kind, Kind::Image))
+        .unwrap();
+    assert_eq!(after, object);
+    t.studio.action(&t.ctx, Action::Pick(after, false))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert_eq!(initial, selected_image_bounds(&t));
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().locked);
+    let handle = selected_image_screen(&t).expand(3.).right_center();
+    t.drag(handle, handle + vec2(36., 0.));
+    t.ok();
+    let dest = selected_image_bounds(&t);
+    assert_eq!(initial, dest);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn relink_photo_ratio_immediately_on_drag() -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    t.studio
+        .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let initial = selected_image_bounds(&t);
+    t.tool("Mantieni proporzioni");
+    assert!(!t.studio.ui.image_edit.as_ref().unwrap().proportions);
+    t.tool("Larghezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("80".into())]);
+    t.frame(vec![]);
+    t.tool("Applica immagine");
+    t.ok();
+    t.frame(vec![]);
+    let square = selected_image_bounds(&t);
+    let sizes = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+    assert_eq!(sizes(initial), (160., 80.));
+    assert_eq!(sizes(square), (80., 80.));
+    t.tool("Mantieni proporzioni");
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().proportions);
+
+    let edge = selected_image_screen(&t).expand(3.).right_center();
+    t.drag(edge, edge + vec2(36., 0.));
+    t.ok();
+    let dest = sizes(selected_image_bounds(&t));
+    assert!(dest.0 > 81. && (dest.0 / dest.1 - 2.).abs() < 0.001);
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().proportions);
+    t.tool("Mantieni proporzioni");
+    t.tool("Mantieni proporzioni");
+    t.tool("Applica immagine");
+    t.ok();
+    t.frame(vec![]);
+    let rect = sizes(selected_image_bounds(&t));
+    let edge = selected_image_screen(&t).expand(3.).right_center();
+    t.drag(edge, edge + vec2(36., 0.));
+    t.ok();
+    let dest = sizes(selected_image_bounds(&t));
+    assert!(dest.0 > rect.0 && (dest.0 / dest.1 - 2.).abs() < 0.001);
+    Ok(())
+}

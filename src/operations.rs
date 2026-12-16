@@ -504,7 +504,7 @@ impl Engine {
                 .as_text_object()
                 .is_some_and(|t| t.text() == text)
         {
-            return Err("La riga salvata è diversa. Modifica scartata.".into());
+            return Err("La riga salvata è diversa. Il testo originale è intatto. Prova un altro carattere o riduci la dimensione.".into());
         }
         drop(p);
         drop(check);
