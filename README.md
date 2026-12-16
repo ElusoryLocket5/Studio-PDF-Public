@@ -83,6 +83,10 @@ Segnalibri PDF navigabili, estrazione di pagine in ordine personalizzato e divis
 
 Excel riceve una scheda Dati con tabelle filtrabili, importi e percentuali. In PowerPoint puoi scegliere tra testo modificabile e aspetto fedele della pagina. In lotto crea copie numerate in background, con annullamento e resoconto. La compressione riconosce le immagini duplicate. Le Impostazioni aperte non bloccano più il riavvio.
 
+### 1.6.0
+
+OCR locale per pagina, intervallo o area da tracciare e ripetere su più pagine. Puoi regolare lingua, orientamento, contrasto e risoluzione, copiare il testo, creare un PDF ricercabile o esportare in Excel le colonne riconosciute. Verifica le celle in anteprima.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
