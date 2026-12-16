@@ -1,4 +1,4 @@
-STUDIO PDF   /   0.9.2   /   macOS 13 o successivo
+STUDIO PDF   /   0.9.3   /   macOS 13 o successivo
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
@@ -82,6 +82,17 @@ usa una copia e verifica i nomi e le cifre prima di inviarla.
 PDF a Word offre testo e immagini modificabili oppure un’immagine
 per ogni pagina per rispettare l’impaginazione. PDF a Excel inserisce
 le tabelle semplici riconosciute in fogli separati.
+
+FINESTRE, CONDIVISIONE E VERSIONI
+In Impostazioni puoi attivare la modalità scura in entrambi gli stili.
+Finestra > Apri istantanea in nuova finestra (Maiusc Cmd N) apre una
+vista di consultazione. Le modifiche successive restano nell’editor.
+File > Condividi mostra i servizi disponibili sul Mac.
+In Impostazioni puoi attivare la cronologia locale, inizialmente spenta.
+Conserva fino a dieci copie per file per un massimo di 30 giorni.
+I limiti sono 50 copie in totale, 64 MiB a copia e 256 MiB complessivi.
+Le copie non hanno cifratura aggiuntiva. File > Versioni precedenti apre
+la versione scelta in una nuova scheda, lasciando intatto il PDF corrente.
 
 SORGENTI E DISTRIBUZIONE
 Repository pubblico: https://github.com/ElusoryLocket5/Studio-PDF-Public
