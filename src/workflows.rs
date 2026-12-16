@@ -9,6 +9,8 @@ pub(super) struct Extra {
     pub flags: [bool; 8],
     #[cfg(target_os = "macos")]
     pub ocr: Option<vision::Job>,
+    #[cfg(target_os = "macos")]
+    pub recognition: vision::Options,
     pub secret: String,
     pub owner: String,
     pub confirm: String,
@@ -211,6 +213,8 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
         let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
         let title = match d.cmd {
             "quick-signature" | "quick-text" => "Posiziona",
+            #[cfg(target_os = "macos")]
+            "ocr" if d.extra.recognition.area => "Disegna",
             "ocr" | "ocrimage" | "ocrselected" => "Avvia",
             "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
             "batch" => "Avvia",

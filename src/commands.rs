@@ -314,7 +314,7 @@ impl Studio {
                     },
                     "",
                 );
-                dialog.extra.flags[0] = self.ui.english;
+                dialog.extra.recognition = vision::Options::new(self.ui.ocr_prefs, n);
                 self.ui.dialog = Some(dialog);
             }
             "docx" | "xlsx" | "pptx" => {
@@ -712,6 +712,8 @@ impl Studio {
         let bytes = self.current().history.current().clone();
         let [l, b, x, t] = r;
         let data = match c {
+            #[cfg(target_os = "macos")]
+            "ocrarea" => return self.recognize_area(r),
             "snapshot" => {
                 self.engine.check_extraction(&bytes)?;
                 let view = self.view.as_ref().ok_or("Pagina assente.")?;
@@ -856,7 +858,7 @@ impl Studio {
         let result = match ask.cmd {
             #[cfg(target_os = "macos")]
             "ocrsettings" => {
-                self.ui.english = ask.extra.flags[0];
+                self.ui.ocr_prefs = ask.extra.recognition.prefs;
                 self.ui.dialog = None;
                 return Ok(());
             }
@@ -878,37 +880,13 @@ impl Studio {
                     }
                     _ => bytes,
                 };
-                let mut progress = Dialog::new("ocrprogress", "Riconoscimento testo", "");
-                let job = vision::Job::new(
-                    &self.engine,
-                    source,
-                    ask.extra.flags[0],
-                    ask.extra.choice == 0,
-                )?;
-                let stem = if ask.cmd == "ocr" {
-                    self.current().name.as_str()
-                } else {
-                    "Immagine"
-                };
-                progress.text = if job.pdf {
-                    format!("{stem} - ricercabile.pdf")
-                } else {
-                    format!("{stem} - OCR.txt")
-                };
-                progress.extra.ocr = Some(job);
-                self.ui.english = ask.extra.flags[0];
-                self.ui.dialog = Some(progress);
-                return Ok(());
+                return self.begin_ocr(source, ask.extra.recognition, ask.cmd == "ocr", None);
             }
             #[cfg(target_os = "macos")]
             "ocrprogress" => {
                 let job = ask.extra.ocr.as_ref().ok_or("Riconoscimento interrotto.")?;
                 let data = job.output.as_ref().ok_or("Riconoscimento in corso.")?;
-                let (title, ext) = if job.pdf {
-                    ("Salva PDF ricercabile", "pdf")
-                } else {
-                    ("Salva testo riconosciuto", "txt")
-                };
+                let (title, ext) = job.format.file();
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(title)
                     .set_file_name(&ask.text)

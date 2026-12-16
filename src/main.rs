@@ -461,7 +461,9 @@ struct UiState {
     #[cfg(target_os = "macos")]
     speech: Option<vision::Speech>,
     #[cfg(target_os = "macos")]
-    english: bool,
+    ocr_prefs: vision::Preferences,
+    #[cfg(target_os = "macos")]
+    pending_ocr: Option<vision::PendingArea>,
     home: bool,
     empty: bool,
     tab: usize,
@@ -853,6 +855,10 @@ impl Studio {
         self.error = false;
         match action {
             Clear => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.ui.pending_ocr = None;
+                }
                 self.edit = None;
                 self.ui.draw = "";
                 self.ui.menu = false;

@@ -750,6 +750,8 @@ impl Studio {
                             | "clipboard"
                             | "scan"
                             | "scanocr"
+                            | "ocrimage"
+                            | "ocrsettings"
                             | "my_signature"
                             | "signers"
                             | "inbox"
@@ -1878,24 +1880,7 @@ impl Studio {
                         _ if workflows::is_dialog(d.cmd) => workflows::draw_dialog(ui, d, act),
                         #[cfg(target_os = "macos")]
                         "ocrsettings" | "ocr" | "ocrselected" | "ocrimage" => {
-                            workflows::section_title(ui, "Lingua da riconoscere per prima");
-                            ui.horizontal(|ui|{
-                                ui.radio_value(&mut d.extra.flags[0], false, "Italiano");
-                                ui.radio_value(&mut d.extra.flags[0], true, "Inglese");
-                            });
-                            ui.separator();
-                            if d.cmd=="ocrsettings" {
-                                ui.label("Scegli il formato quando avvii il riconoscimento dalla scheda OCR.");
-                            } else {
-                                workflows::section_title(ui, "Formato di esportazione");
-                                ui.radio_value(&mut d.extra.choice, 0, "PDF ricercabile");
-                                ui.small("La copia mantiene l’aspetto originale. Le righe già selezionabili vengono escluse dal riconoscimento.");
-                                ui.radio_value(&mut d.extra.choice, 1, "Solo testo (.txt)");
-                                ui.small("Esporta il testo riconosciuto in un file separato.");
-                                if d.cmd=="ocrselected" {
-                                    ui.label("Verrà elaborata soltanto l’immagine selezionata.");
-                                }
-                            }
+                            d.extra.recognition.draw(ui,d.cmd);
                         }
                         #[cfg(target_os = "macos")]
                         "ocrprogress" => {

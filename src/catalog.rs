@@ -222,15 +222,15 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "ocr",
-        "Salva un PDF ricercabile o esporta il testo in TXT con Apple Vision.",
+        "Riconosci pagine o aree ed esporta PDF ricercabili, testo o tabelle Excel.",
     ),
     (
         "ocrimage",
-        "Crea un PDF ricercabile o un TXT da una foto PNG, JPEG o HEIC/HEIF.",
+        "Esporta PDF ricercabili, testo o tabelle Excel da una foto PNG, JPEG o HEIC/HEIF.",
     ),
     (
         "ocrsettings",
-        "Scegli la lingua prioritaria per il riconoscimento.",
+        "Imposta lingua, correzione, contrasto e risoluzione del riconoscimento.",
     ),
     (
         "read",

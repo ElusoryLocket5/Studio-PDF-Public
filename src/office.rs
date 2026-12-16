@@ -1,7 +1,9 @@
 //! Esportazioni OOXML locali con testo, immagini e tabelle.
 use super::*;
 mod excel;
+mod ocr;
 mod presentation;
+pub use ocr::OcrWorkbook;
 use std::io::Cursor;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
@@ -629,6 +631,16 @@ impl Table<'_> {
     }
 }
 
+fn text_row(body: &mut String, row: usize, page: i32, line: &str) -> Result<()> {
+    let n = row + 1;
+    if n > 1_048_576 || line.encode_utf16().count() > 32_767 {
+        return Err("Testo troppo lungo per Excel. Esporta in TXT.".into());
+    }
+    let s = excel::literal(line);
+    body.push_str(&format!(r#"<row r="{n}"><c r="A{n}"><v>{}</v></c><c r="B{n}" t="inlineStr"><is><t xml:space="preserve">{s}</t></is></c></row>"#,page));
+    Ok(())
+}
+
 #[derive(Default)]
 struct Tables {
     data: excel::Data,
@@ -718,12 +730,7 @@ impl Engine {
             let text = super::searchable::visible_text(&page)?;
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
                 row += 1;
-                let n = row + 1;
-                if n > 1_048_576 || line.encode_utf16().count() > 32_767 {
-                    return Err("Testo troppo lungo per Excel. Esporta in TXT.".into());
-                }
-                let s = excel::literal(line);
-                body.push_str(&format!(r#"<row r="{n}"><c r="A{n}"><v>{}</v></c><c r="B{n}" t="inlineStr"><is><t xml:space="preserve">{s}</t></is></c></row>"#,i+1));
+                text_row(&mut body, row, i + 1, line)?;
             }
             tables.append(&page_rows(&page)?, i + 1)?;
             if body
@@ -742,6 +749,9 @@ impl Engine {
         if row == 0 {
             return Err("Nessun testo estraibile. Crea prima un PDF ricercabile con OCR.".into());
         }
+        Self::workbook(&body, row, &tables)
+    }
+    fn workbook(body: &str, row: usize, tables: &Tables) -> Result<Vec<u8>> {
         let mut p = Parts::new("xl/workbook.xml")?;
         let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         let mut sheets = String::from(r#"<sheet name="Testo" sheetId="1" r:id="rId1"/>"#);

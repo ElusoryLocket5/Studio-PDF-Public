@@ -541,7 +541,7 @@ impl Studio {
                     };
             }
         }
-        if (self.modify && !view.read_only) || tool == "snapshot" || tool == "select" {
+        if (self.modify && !view.read_only) || matches!(tool, "snapshot" | "select" | "ocrarea") {
             let before_press = self.drag_start;
             let release = primary_release(
                 ui,

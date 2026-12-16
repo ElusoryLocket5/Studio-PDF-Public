@@ -52,6 +52,20 @@ impl Plane {
             height,
         })
     }
+    // Rotate only the coordinate system of the OCR observations. The PDF
+    // stays in its own coordinate system, including the original CropBox/Rotate.
+    fn turned(mut self, quarter_turns: u8) -> Self {
+        for _ in 0..quarter_turns % 4 {
+            self = Self {
+                u: self.v,
+                v: [-self.u[0], -self.u[1]],
+                xy: self.map(self.width, 0.),
+                width: self.height,
+                height: self.width,
+            };
+        }
+        self
+    }
     fn map(self, x: f32, y: f32) -> [f32; 2] {
         [
             self.xy[0] + x * self.u[0] + y * self.v[0],
@@ -150,7 +164,10 @@ impl Engine {
                     .security_handler_revision()
                     .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected))
         {
-            return Err("Il PDF è firmato o protetto. Seleziona «Solo testo» per l’esportazione consentita.".into());
+            return Err(
+                "Il PDF è firmato o protetto. Puoi esportare il testo o le tabelle se consentito."
+                    .into(),
+            );
         }
         Ok(doc.pages().len())
     }
@@ -180,6 +197,16 @@ impl Engine {
 
     /// Non acquisire annotazioni o widget come testo della scansione.
     pub fn ocr_image(&self, bytes: &[u8], page: i32) -> Result<DynamicImage> {
+        self.ocr_scan(bytes, page, false, false)
+    }
+
+    pub fn ocr_scan(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        fine: bool,
+        widgets: bool,
+    ) -> Result<DynamicImage> {
         let d = self.open(bytes)?;
         if !d.permissions().can_extract_text_and_graphics()? || page < 0 {
             return Err("Estrazione non consentita.".into());
@@ -187,10 +214,16 @@ impl Engine {
         let p = d.pages().get(page)?;
         let b = p.render_with_config(
             &PdfRenderConfig::new()
-                .set_target_width(2050)
-                .set_maximum_height(3200)
-                .render_annotations(false)
-                .render_form_data(false),
+                .set_target_width(if fine { 3000 } else { 2050 })
+                .set_maximum_height(if fine {
+                    4500
+                } else if widgets {
+                    6150
+                } else {
+                    3200
+                })
+                .render_annotations(widgets)
+                .render_form_data(widgets),
         )?;
         Ok(DynamicImage::ImageRgba8(
             image::RgbaImage::from_raw(b.width() as u32, b.height() as u32, b.as_rgba_bytes())
@@ -202,6 +235,16 @@ impl Engine {
         &self,
         bytes: &[u8],
         observations: &[Vec<OcrLine>],
+    ) -> Result<(Snapshot, usize)> {
+        self.searchable_pdf_turned(bytes, observations, 0)
+    }
+
+    /// The recognition image has been turned clockwise for scanning only.
+    pub fn searchable_pdf_turned(
+        &self,
+        bytes: &[u8],
+        observations: &[Vec<OcrLine>],
+        quarter_turns: u8,
     ) -> Result<(Snapshot, usize)> {
         let count = self.check_ocr(bytes, true)?;
         let original = self.open(bytes)?;
@@ -219,7 +262,7 @@ impl Engine {
             }
             let index = num as i32 - 1;
             let p = original.pages().get(index)?;
-            let plane = Plane::new(&p)?;
+            let plane = Plane::new(&p)?.turned(quarter_turns);
             let text = p.text()?;
             let mut covered: Vec<_> = text
                 .segments()

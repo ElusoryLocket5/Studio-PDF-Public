@@ -11,17 +11,21 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 use studio_pdf::OcrLine;
 
-fn recognize_lines(input: &image::DynamicImage, english: bool) -> Result<Vec<OcrLine>> {
+mod options;
+mod scan;
+pub(crate) use options::{Options, Output, PendingArea, Preferences};
+use scan::{validate_area, Scan};
+
+fn recognize_lines(
+    input: &image::DynamicImage,
+    prefs: Preferences,
+    excel: bool,
+) -> Result<Vec<OcrLine>> {
     let mut buffer = Cursor::new(Vec::new());
     input.write_to(&mut buffer, image::ImageFormat::Png)?;
     let data = NSData::with_bytes(buffer.get_ref());
     let request = VNRecognizeTextRequest::new();
-    let mut languages = [NSString::from_str("it-IT"), NSString::from_str("en-US")];
-    if english {
-        languages.reverse();
-    }
-    request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
-    request.setUsesLanguageCorrection(true);
+    prefs.configure(&request)?;
     let handler = VNImageRequestHandler::initWithData_options(
         VNImageRequestHandler::alloc(),
         &data,
@@ -37,7 +41,14 @@ fn recognize_lines(input: &image::DynamicImage, english: bool) -> Result<Vec<Ocr
             let obs = results.objectAtIndex(n);
             let candidates = obs.topCandidates(1);
             if candidates.count() > 0 {
-                let s = candidates.objectAtIndex(0).string().to_string();
+                let candidate = candidates.objectAtIndex(0);
+                let s = candidate.string().to_string();
+                if excel && s.split_whitespace().nth(1).is_some() {
+                    if let Some(words) = scan::words(&candidate, &s) {
+                        out.extend(words);
+                        continue;
+                    }
+                }
                 // SAFETY: observations returned by VNRecognizeTextRequest inherit
                 // VNDetectedObjectObservation and use the CGRect ABI.
                 let rect = unsafe { obs.boundingBox() };
@@ -63,7 +74,12 @@ static RECOGNIZING: AtomicBool = AtomicBool::new(false);
 
 // Keep one page in flight. Cancelling drops the receiver, so a late reply can
 // never change an open document or write a file. No password crosses threads.
-fn worker(image: image::DynamicImage, english: bool) -> Result<Receiver<LinesResult>> {
+fn worker(
+    scan: Scan,
+    prefs: Preferences,
+    format: Output,
+    turns: u8,
+) -> Result<Receiver<LinesResult>> {
     let (tx, rx) = mpsc::channel();
     if RECOGNIZING.swap(true, Ordering::AcqRel) {
         return Err("Attendi la fine della pagina OCR appena annullata.".into());
@@ -79,7 +95,8 @@ fn worker(image: image::DynamicImage, english: bool) -> Result<Receiver<LinesRes
         .name("OCR".into())
         .spawn(move || {
             let lines = objc2::rc::autoreleasepool(|_| {
-                recognize_lines(&image, english).map_err(|e| e.to_string())
+                scan.recognize(prefs, format, turns)
+                    .map_err(|e| e.to_string())
             });
             drop(permit);
             let _ = tx.send(lines);
@@ -89,9 +106,14 @@ fn worker(image: image::DynamicImage, english: bool) -> Result<Receiver<LinesRes
 
 pub(super) struct Job {
     input: Snapshot,
-    pages: usize,
-    english: bool,
-    pub pdf: bool,
+    pages: std::ops::Range<i32>,
+    total: usize,
+    prefs: Preferences,
+    turns: u8,
+    pub format: Output,
+    area: Option<[f32; 4]>,
+    aspects: Vec<f32>,
+    sample: Vec<Vec<String>>,
     rx: Option<Receiver<LinesResult>>,
     observations: Vec<Vec<OcrLine>>,
     pub output: Option<Snapshot>,
@@ -99,16 +121,31 @@ pub(super) struct Job {
     failed: bool,
 }
 impl Job {
-    pub fn new(engine: &Engine, input: Snapshot, english: bool, pdf: bool) -> Result<Self> {
-        let pages = engine.check_ocr(&input, pdf)?;
-        if pages < 1 {
-            return Err("Documento senza pagine.".into());
+    pub fn new(
+        engine: &Engine,
+        input: Snapshot,
+        options: Options,
+        current: i32,
+        area: Option<[f32; 4]>,
+    ) -> Result<Self> {
+        let total = engine.check_ocr(&input, options.output == Output::Pdf)?;
+        let pages = options.pages(total, current)?;
+        if options.area != area.is_some() {
+            return Err("Indica l’area da riconoscere.".into());
+        }
+        if let Some(area) = area {
+            validate_area(area)?;
         }
         Ok(Self {
             input,
-            pages: pages as usize,
-            english,
-            pdf,
+            pages,
+            prefs: options.prefs,
+            turns: options.turns,
+            format: options.output,
+            area,
+            aspects: Vec::new(),
+            sample: Vec::new(),
+            total: total as usize,
             rx: None,
             observations: Vec::new(),
             output: None,
@@ -128,30 +165,60 @@ impl Job {
             self.rx = None;
         }
         let done = self.observations.len();
-        if done < self.pages {
-            let image = if self.pdf {
-                engine.ocr_image(&self.input, done as i32)?
+        if done < self.pages.len() {
+            // PDF does not acquire annotations/widgets as permanent text.
+            let page = self.pages.start + done as i32;
+            let source = engine.ocr_scan(
+                &self.input,
+                page,
+                self.prefs.fine(),
+                self.format != Output::Pdf,
+            )?;
+            let scan = Scan::new(source, self.area)?;
+            let aspect = scan.image.width() as f32 / scan.image.height() as f32;
+            self.aspects.push(if self.turns % 2 == 1 {
+                1. / aspect
             } else {
-                // Keep the existing TXT path, including any visible form fields.
-                image::DynamicImage::ImageRgba8(engine.render_page(
-                    &self.input,
-                    done as i32,
-                    2050,
-                )?)
-            };
-            self.rx = Some(worker(image, self.english)?);
+                aspect
+            });
+            self.rx = Some(worker(scan, self.prefs, self.format, self.turns)?);
             return Ok(());
         }
-        let result = if self.pdf {
-            let (pdf, pages) = engine.searchable_pdf(&self.input, &self.observations)?;
+        let result = if self.format == Output::Pdf {
+            let mut selected = vec![Vec::new(); self.total];
+            for (page, lines) in self.pages.clone().zip(self.observations.drain(..)) {
+                selected[page as usize] = lines;
+            }
+            let (pdf, pages) = engine.searchable_pdf_turned(&self.input, &selected, self.turns)?;
             if pages == 0 {
                 return Err("Nessun nuovo testo riconosciuto. Le righe già selezionabili sono state escluse.".into());
             }
             self.message = format!(
                 "Pagine con nuovo testo selezionabile: {pages} su {}.",
-                self.pages
+                self.pages.len()
             );
             pdf
+        } else if self.format == Output::Excel {
+            let studio_pdf::OcrWorkbook {
+                file,
+                count,
+                sample,
+            } = Engine::ocr_workbook(
+                self.pages
+                    .clone()
+                    .zip(&self.aspects)
+                    .zip(&self.observations)
+                    .map(|((page, aspect), lines)| (page, *aspect, lines.as_slice())),
+            )?;
+            self.sample = sample;
+            self.message = if count > 0 {
+                format!(
+                    "Tabelle riconosciute: {count}. Il foglio Testo contiene tutte le righe lette."
+                )
+            } else {
+                "Nessuna tabella riconoscibile. Il foglio Testo contiene le righe lette.".into()
+            };
+            file
         } else {
             let mut out = String::new();
             for (i, page) in self.observations.iter().enumerate() {
@@ -168,7 +235,7 @@ impl Job {
             }
             self.message = format!(
                 "Pagine elaborate: {}. Il testo è pronto per il salvataggio.",
-                self.pages
+                self.pages.len()
             );
             out.into_bytes().into()
         };
@@ -188,21 +255,60 @@ impl Job {
             ui.label(&self.message);
             ui.small("Il documento originale è invariato. Chiudi il pannello per riprovare.");
         } else if self.output.is_some() {
-            ui.strong(if self.pdf {
-                "PDF ricercabile"
-            } else {
-                "Testo riconosciuto"
+            ui.strong(match self.format {
+                Output::Pdf => "PDF ricercabile",
+                Output::Text => "Testo riconosciuto",
+                Output::Excel => "Tabelle Excel",
             });
+            if !self.sample.is_empty() {
+                ui.small("Anteprima della prima tabella");
+                egui::ScrollArea::horizontal()
+                    .id_salt("ocr-sample")
+                    .show(ui, |ui| {
+                        egui::Grid::new("ocr-preview")
+                            .striped(true)
+                            .spacing([14., 6.])
+                            .max_col_width(180.)
+                            .show(ui, |ui| {
+                                for row in &self.sample {
+                                    for cell in row {
+                                        ui.add(egui::Label::new(cell).truncate())
+                                            .on_hover_text(cell);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
+            if self.format == Output::Text {
+                if let Some(text) = self
+                    .output
+                    .as_deref()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                {
+                    ui.small("Anteprima del testo");
+                    let mut chars = text.chars();
+                    let mut preview = chars.by_ref().take(400).collect::<String>();
+                    if chars.next().is_some() {
+                        preview.push('…');
+                    }
+                    ui.label(preview);
+                    if ui.button("Copia tutto il testo").clicked() {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                }
+            }
             ui.label(&self.message);
             ui.small("Salva una nuova copia. Verifica nomi e numeri dopo il riconoscimento.");
         } else {
             let done = self.observations.len();
             ui.strong(format!(
-                "Riconoscimento della pagina {} di {}",
+                "Pagina {} · Riconoscimento {} di {}",
+                self.pages.start as usize + done + 1,
                 done + 1,
-                self.pages
+                self.pages.len()
             ));
-            ui.add(egui::ProgressBar::new(done as f32 / self.pages as f32).animate(true));
+            ui.add(egui::ProgressBar::new(done as f32 / self.pages.len() as f32).animate(true));
             ui.label("Il riconoscimento avviene sul Mac. Puoi annullare in qualsiasi momento.");
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -237,23 +343,165 @@ impl Speech {
 mod tests {
     use super::*;
 
+    static WORKERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn complete(engine: &Engine, mut job: Job) -> Result<Snapshot> {
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            job.poll(engine)?;
+            if let Some(output) = job.output.take() {
+                return Ok(output);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB e Vision su macOS"]
+    fn area_sulla_seconda_pagina_senza_alterare_il_resto() -> Result<()> {
+        let _guard = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = Engine::load(&crate::library()?)?;
+        let image = engine.ocr_image(include_bytes!("../output/pdf/A-origine.pdf"), 0)?;
+        let scan = engine.image_document(&image, [620., 480.])?;
+        let input = engine.import_pages(&scan, &scan, 1, false)?;
+        let options = Options {
+            area: true,
+            scope: options::Scope::Range,
+            first: 2,
+            last: 2,
+            ..Default::default()
+        };
+        let output = complete(
+            &engine,
+            Job::new(
+                &engine,
+                input.clone(),
+                options,
+                0,
+                Some([0.025, 0.59, 0.82, 0.762]),
+            )?,
+        )?;
+        assert_eq!(engine.page_count(&output)?, 2);
+        assert!(engine.readable_text(&output, 0)?.trim().is_empty());
+        let extracted = engine.readable_text(&output, 1)?;
+        assert!(extracted.contains("Città di Forlì"), "{extracted:?}");
+        assert!(!extracted.contains("SENTINELLA") && !extracted.contains("trasferire"));
+        assert!(engine
+            .text_at(&output, 1, [30., 296., 190., 333.])?
+            .contains("Città"));
+        for page in [0, 1] {
+            assert_eq!(
+                engine.render_page(&input, page, 600)?,
+                engine.render_page(&output, page, 600)?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB e Vision su macOS"]
+    fn girare_solo_la_lettura_ocr_di_una_pagina_di_lato() -> Result<()> {
+        let _guard = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = Engine::load(&crate::library()?)?;
+        let image = engine.ocr_image(include_bytes!("../output/pdf/A-origine.pdf"), 0)?;
+        let input = engine.image_document(&image.rotate270(), [480., 620.])?;
+        let options = Options {
+            area: true,
+            turns: 1,
+            ..Default::default()
+        };
+        let output = complete(
+            &engine,
+            Job::new(
+                &engine,
+                input.clone(),
+                options,
+                0,
+                Some([0.238, 0.025, 0.41, 0.82]),
+            )?,
+        )?;
+        let text = engine.readable_text(&output, 0)?;
+        assert!(
+            text.contains("Città di Forlì") && !text.contains("SENTINELLA"),
+            "{text}"
+        );
+        assert!(engine
+            .text_at(&output, 0, [145., 30., 182., 200.])?
+            .contains("Città"));
+        assert_eq!(
+            engine.render_page(&input, 0, 640)?,
+            engine.render_page(&output, 0, 640)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB e Vision su macOS"]
+    fn tabella_scansionata_in_excel() -> Result<()> {
+        use std::io::Read;
+        let _guard = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = Engine::load(&crate::library()?)?;
+        let mut pdf = engine.blank()?;
+        for (i, (a, b)) in [
+            ("Città italiana", "Numero"),
+            ("Verona", "12345"),
+            ("Torino", "34567"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (x, text) in [(55., a), (290., b)] {
+                pdf = engine.insert_text(
+                    &pdf,
+                    0,
+                    [x, 650. - (i as f32) * 31.],
+                    text,
+                    Default::default(),
+                )?;
+            }
+        }
+        let image = engine.ocr_image(&pdf, 0)?;
+        let input = engine.image_document(&image, [595., 842.])?;
+        let options = Options {
+            output: Output::Excel,
+            ..Default::default()
+        };
+        let output = complete(&engine, Job::new(&engine, input, options, 0, None)?)?;
+        let mut zip = zip::ZipArchive::new(Cursor::new(&output[..]))?;
+        let mut all = String::new();
+        zip.by_name("xl/worksheets/sheet1.xml")?
+            .read_to_string(&mut all)?;
+        let mut data = String::new();
+        zip.by_name("xl/worksheets/sheet2.xml")
+            .unwrap_or_else(|_| panic!("Nessuna tabella: {all}"))
+            .read_to_string(&mut data)?;
+        assert!(
+            data.contains(">Verona<") && data.contains(">34567<"),
+            "{data}"
+        );
+        assert!(all.contains("italiana"), "{all}");
+        Ok(())
+    }
+
     #[test]
     #[ignore = "richiede PDFIUM_LIB e Vision su macOS"]
     fn esporta_sia_pdf_che_txt_su_worker() -> Result<()> {
+        let _guard = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         let engine = Engine::load(&crate::library()?)?;
         let image = engine.ocr_image(include_bytes!("../output/pdf/A-origine.pdf"), 0)?;
         let scan = engine.image_document(&image, [620., 480.])?;
         for pdf in [true, false] {
-            let mut job = Job::new(&engine, scan.clone(), false, pdf)?;
-            let start = std::time::Instant::now();
-            let output = loop {
-                assert!(start.elapsed() < Duration::from_secs(60));
-                job.poll(&engine)?;
-                if let Some(output) = job.output.take() {
-                    break output;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
+            let job = Job::new(
+                &engine,
+                scan.clone(),
+                Options {
+                    output: if pdf { Output::Pdf } else { Output::Text },
+                    ..Default::default()
+                },
+                0,
+                None,
+            )?;
+            let output = complete(&engine, job)?;
             let text = if pdf {
                 engine.readable_text(&output, 0)?
             } else {
@@ -271,7 +519,7 @@ mod tests {
         let bytes: crate::Snapshot =
             std::sync::Arc::from(&include_bytes!("../output/pdf/A-origine.pdf")[..]);
         let image = image::DynamicImage::ImageRgba8(engine.render_page(&bytes, 0, 2050)?);
-        let lines = recognize_lines(&image, false)?;
+        let lines = recognize_lines(&image, Preferences::default(), false)?;
         let text = lines
             .iter()
             .map(|line| line.text.as_str())
