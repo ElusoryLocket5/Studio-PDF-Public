@@ -78,6 +78,7 @@ pub struct Preview {
     pub items: Vec<Item>,
     pub read_only: bool,
     pub pages_editable: bool,
+    pub may_have_fields: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +158,18 @@ impl Engine {
 
     pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
         let doc = self.open(bytes)?;
+        Self::preview_page(&doc, page)
+    }
+
+    /// Navigation can cross the end after a page deletion or Undo. Resolve
+    /// the index and render against one opened PDF, without a second parse.
+    pub fn navigation_preview(&self, bytes: &[u8], requested: i32) -> Result<(Preview, i32)> {
+        let doc = self.open(bytes)?;
+        let page = requested.min(doc.pages().len() - 1).max(0);
+        Ok((Self::preview_page(&doc, page)?, page))
+    }
+
+    fn preview_page(doc: &PdfDocument<'_>, page: i32) -> Result<Preview> {
         let pages = doc.pages().len();
         if !(0..pages).contains(&page) {
             return Err("Pagina assente.".into());
@@ -185,6 +198,10 @@ impl Engine {
             || p.boundaries().crop().is_ok_and(|b| !simple_box(b));
         let mut items = Vec::new();
         if !read_only {
+            // PdfPageTextObject::text loads and closes an entire text page
+            // for every object. Share one read-only text page until this loop
+            // ends, and skip it altogether for image-only scans.
+            let page_text = std::cell::OnceCell::new();
             for o in p.objects().iter() {
                 let r = o.bounds()?.to_rect();
                 let kind = match o.object_type() {
@@ -194,7 +211,13 @@ impl Engine {
                         // Invisible search layers are selectable via PDF text
                         // extraction, but must not be edited as painted text.
                         if text.is_visible() {
-                            Kind::Text(text.text())
+                            Kind::Text(
+                                page_text
+                                    .get_or_init(|| p.text().ok())
+                                    .as_ref()
+                                    .map(|page| page.for_object(text))
+                                    .unwrap_or_default(),
+                            )
                         } else {
                             Kind::Other
                         }
@@ -216,8 +239,26 @@ impl Engine {
                 });
             }
         }
+        // The form editor needs the raw dictionaries, but only Widget
+        // annotations can be fields. Avoid parsing every byte of a many-page
+        // PDF with lopdf just to discover that a page has none. If PDFium
+        // cannot classify an annotation, fall back to the full parser.
+        let annotations = p.annotations();
+        let may_have_fields = !read_only
+            && (!(0..=1024).contains(&annotations.len())
+                || annotations.as_range().any(|i| {
+                    annotations.get(i).map_or(true, |annotation| {
+                        matches!(
+                            annotation.annotation_type(),
+                            PdfPageAnnotationType::Widget
+                                | PdfPageAnnotationType::XfaWidget
+                                | PdfPageAnnotationType::Unknown
+                        )
+                    })
+                }));
         let (size, rgba) = Self::display_bitmap(&p)?;
         Ok(Preview {
+            may_have_fields,
             size,
             rgba,
             points,

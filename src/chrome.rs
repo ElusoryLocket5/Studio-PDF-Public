@@ -854,7 +854,7 @@ impl Studio {
                 );
             }
             let col = if !ok {
-                FADE
+                appearance::ui_color(ui.ctx(), FADE)
             } else if on {
                 appearance::color(ui.ctx(), BLUE, colors.text)
             } else {
@@ -1347,6 +1347,9 @@ impl Studio {
                     }
                     ui.heading("Pagine");
                     ScrollArea::vertical().show_rows(ui, 165., n as usize, |ui, range| {
+                        self.ui
+                            .thumbs
+                            .prepare(ctx, &self.engine, &bytes, page, range.clone());
                         for k in range {
                             let i = k as i32;
                             let (r, hit) = ui.allocate_exact_size(
@@ -1369,23 +1372,7 @@ impl Studio {
                                         .rect_filled(r, 4, appearance::ui_color(ctx, TINT));
                                 }
                             }
-                            if !self.ui.thumbs.contains_key(&i) {
-                                if self.ui.thumbs.len() > 24 {
-                                    self.ui.thumbs.clear();
-                                }
-                                if let Ok(img) = self.engine.render_page(&bytes, i, 174) {
-                                    let tex = ctx.load_texture(
-                                        format!("pag-{i}"),
-                                        ColorImage::from_rgba_unmultiplied(
-                                            [img.width() as usize, img.height() as usize],
-                                            img.as_raw(),
-                                        ),
-                                        TextureOptions::LINEAR,
-                                    );
-                                    self.ui.thumbs.insert(i, tex);
-                                }
-                            }
-                            if let Some(tex) = self.ui.thumbs.get(&i) {
+                            if let Some(tex) = self.ui.thumbs.texture(i) {
                                 let size = tex.size_vec2();
                                 let scale = ((r.width() - 16.) / size.x).min(124. / size.y);
                                 let rr = Rect::from_center_size(

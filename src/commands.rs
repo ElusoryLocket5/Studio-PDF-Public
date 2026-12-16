@@ -52,8 +52,14 @@ impl Studio {
         self.selected = None;
         self.edit = None;
         self.drag_start = None;
-        self.ui.thumbs.clear();
         self.ui.bookmarks = None;
+        // A page switch keeps the same immutable snapshot. Editing, undo,
+        // closing and loading a different snapshot invalidate the cache.
+        let source = self
+            .view
+            .as_ref()
+            .map(|_| self.current().history.current().clone());
+        self.ui.thumbs.reset(source.as_ref());
         self.ui.partner = None;
         self.ui.draw = "";
         self.ui.points.clear();
@@ -70,15 +76,19 @@ impl Studio {
     pub(super) fn open_path(&mut self, ctx: &Context, path: PathBuf) -> Result<()> {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let bytes: Snapshot = fs::read(&path)?.into();
-        if lopdf::Document::load_mem(&bytes).is_ok_and(|d| d.is_encrypted())
-            && self.engine.page_count(&bytes).is_err()
-        {
-            let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
-            dialog.extra.file = Some(path);
-            self.ui.dialog = Some(dialog);
-            return Ok(());
+        if let Err(error) = self.open_doc(ctx, &name, bytes.clone()) {
+            // open_doc adopts the tab only after the first page is ready.
+            // Inspect the encryption dictionary only if PDFium cannot open it.
+            if self.engine.page_count(&bytes).is_err()
+                && lopdf::Document::load_mem(&bytes).is_ok_and(|d| d.is_encrypted())
+            {
+                let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
+                dialog.extra.file = Some(path);
+                self.ui.dialog = Some(dialog);
+                return Ok(());
+            }
+            return Err(error);
         }
-        self.open_doc(ctx, &name, bytes)?;
         self.docs[self.active].path = Some(path.clone());
         self.remember(path);
         Ok(())

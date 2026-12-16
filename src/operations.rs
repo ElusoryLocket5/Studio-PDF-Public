@@ -196,6 +196,28 @@ impl Engine {
     }
     pub fn render_page(&self, bytes: &[u8], page: i32, width: i32) -> Result<RgbaImage> {
         let d = self.open(bytes)?;
+        Self::render_open_page(&d, page, width)
+    }
+
+    /// Reuse a single PDFium document for one batch. The caller can stop
+    /// after any page when the visible range or the current snapshot changes.
+    pub fn thumbnails(
+        &self,
+        bytes: &[u8],
+        pages: &[i32],
+        mut deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
+    ) -> Result<()> {
+        let d = self.open(bytes)?;
+        for &page in pages {
+            let image = Self::render_open_page(&d, page, 174).ok();
+            if !deliver(page, image) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn render_open_page(d: &PdfDocument<'_>, page: i32, width: i32) -> Result<RgbaImage> {
         if !(0..d.pages().len()).contains(&page) || !(16..=5000).contains(&width) {
             return Err("Pagina o dimensioni non valide.".into());
         }
@@ -223,9 +245,10 @@ impl Engine {
             let p = d.pages().get(page)?;
             let rotated = p.rotation()? != PdfPageRenderRotation::None;
             let before = hits.len();
+            let page_text = p.text()?;
             for obj in p.objects().iter() {
                 if let Some(t) = obj.as_text_object() {
-                    let text = t.text();
+                    let text = page_text.for_object(t);
                     if text.to_lowercase().contains(&q) {
                         let r = obj.bounds()?.to_rect();
                         hits.push(Found {
@@ -245,7 +268,7 @@ impl Engine {
                 }
             }
             if before == hits.len() {
-                let all = p.text()?.all();
+                let all = page_text.all();
                 if all.to_lowercase().contains(&q) {
                     hits.push(Found {
                         page,

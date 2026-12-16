@@ -454,6 +454,13 @@ pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
             super::SLATE => return state.colors.secondary_text,
             super::EDGE => return state.colors.edge,
             super::TINT => return state.colors.hover,
+            super::FADE => {
+                return if state.dark {
+                    Color32::from_rgb(170, 165, 161)
+                } else {
+                    Color32::from_rgb(111, 107, 103)
+                }
+            }
             super::PAPER => return state.colors.selected,
             _ => {}
         }

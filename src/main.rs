@@ -50,6 +50,7 @@ mod session;
 #[cfg(target_os = "macos")]
 mod sharing;
 mod sheet;
+mod thumbnails;
 #[cfg(target_os = "macos")]
 mod updates;
 mod versions;
@@ -363,16 +364,29 @@ struct View {
 impl View {
     fn load(ctx: &Context, engine: &Engine, doc: &Document) -> Result<Self> {
         let p = engine.preview(doc.history.current(), doc.page)?;
-        let fields = if !p.read_only {
-            engine
-                .fields(doc.history.current(), doc.page)
-                .unwrap_or_default()
+        Ok(Self::from_preview(
+            ctx,
+            engine,
+            doc.history.current(),
+            doc.page,
+            p,
+        ))
+    }
+    fn from_preview(
+        ctx: &Context,
+        engine: &Engine,
+        bytes: &Snapshot,
+        page: i32,
+        p: studio_pdf::Preview,
+    ) -> Self {
+        let fields = if !p.read_only && p.may_have_fields {
+            engine.fields(bytes, page).unwrap_or_default()
         } else {
             vec![]
         };
         let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
         let texture = ctx.load_texture("Pagina", image, TextureOptions::LINEAR);
-        Ok(Self {
+        Self {
             texture,
             fields,
             points: p.points.into(),
@@ -380,7 +394,7 @@ impl View {
             items: p.items,
             read_only: p.read_only,
             pages_editable: p.pages_editable,
-        })
+        }
     }
 }
 
@@ -500,7 +514,7 @@ struct UiState {
     zoom_menu: bool,
     tip: Option<f64>,
     points: Vec<[f32; 2]>,
-    thumbs: std::collections::BTreeMap<i32, TextureHandle>,
+    thumbs: thumbnails::Thumbnails,
     partner: Option<(TextureHandle, Vec2)>,
     ribbon_scroll: [f32; 10],
     recent: Vec<PathBuf>,
@@ -768,41 +782,32 @@ impl Studio {
             self.error = false;
             return Ok(());
         }
-        let page = page
-            .min(self.engine.page_count(self.docs[index].history.current())? - 1)
-            .max(0);
         let doc = &mut self.docs[index];
-        let old_page = std::mem::replace(&mut doc.page, page);
-        match View::load(ctx, &self.engine, doc) {
-            Ok(view) => {
-                self.view = Some(view);
-                self.active = index;
-                self.reset_page();
-                self.selected = None;
-                self.edit = None;
-                self.status.clear();
-                Ok(())
-            }
-            Err(err) => {
-                doc.page = old_page;
-                Err(err)
-            }
-        }
+        let bytes = doc.history.current();
+        let (preview, page) = self.engine.navigation_preview(bytes, page)?;
+        let view = View::from_preview(ctx, &self.engine, bytes, page, preview);
+        doc.page = page;
+        self.view = Some(view);
+        self.active = index;
+        self.reset_page();
+        self.selected = None;
+        self.edit = None;
+        self.status.clear();
+        Ok(())
     }
 
     fn change(&mut self, ctx: &Context, data: Snapshot, message: &str) -> Result<()> {
         self.pause_update_installation();
         let doc = &mut self.docs[self.active];
         // Non aggiornare la cronologia finché la nuova pagina non si può visualizzare.
-        let mut next = Document::new("", data.clone());
-        next.page = doc.page.min(self.engine.page_count(&data)? - 1);
-        let view = View::load(ctx, &self.engine, &next)?;
+        let (preview, page) = self.engine.navigation_preview(&data, doc.page)?;
+        let view = View::from_preview(ctx, &self.engine, &data, page, preview);
         doc.history.apply(data);
         // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
         // Le trasformazioni, che mantengono gli indici, conservano la cache sotto.
         self.ui.image_editors.retain(|(id, _, _), _| *id != doc.id);
         doc.revision = doc.revision.wrapping_add(1);
-        doc.page = next.page;
+        doc.page = page;
         self.reset_page();
         self.view = Some(view);
         self.selected = None;

@@ -151,6 +151,21 @@ fn dimension_field(ui: &mut Ui, label: &str, value: &mut String) -> Response {
 
 impl Studio {
     pub(super) fn image_panel(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        // Keep the hidden state in sync so reopening the same photo also fades in.
+        let key = self
+            .ui
+            .image_edit
+            .as_ref()
+            .filter(|s| {
+                s.open
+                    && self.edit.is_none()
+                    && self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|sel| sel.count() == 1 && sel.indices()[0] == s.object)
+            })
+            .map_or(0, |s| s.object + 1);
+        let reveal = appearance::transition(ctx, "photo", key);
         if self.ui.home || self.ui.empty || self.edit.is_some() {
             return;
         }
@@ -176,7 +191,6 @@ impl Studio {
         if state.bounds != item.bounds {
             state.sync_bounds(item.bounds);
         }
-        let reveal = appearance::transition(ctx, "photo", state.object + 1);
         let panel = SidePanel::right("modifica-immagine")
             .resizable(false)
             .exact_width(300.)
