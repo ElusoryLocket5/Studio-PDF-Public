@@ -34,9 +34,9 @@
 		</dict>
 	</array>
 	<key>CFBundleShortVersionString</key>
-	<string>0.9.3</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>33</string>
+	<string>34</string>
 	<key>CFBundleIconFile</key>
 	<string>StudioPDF.icns</string>
 	<key>LSMinimumSystemVersion</key>

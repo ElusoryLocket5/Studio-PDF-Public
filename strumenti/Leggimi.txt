@@ -1,4 +1,4 @@
-STUDIO PDF   /   0.9.3   /   macOS 13 o successivo
+STUDIO PDF   /   1.0.0   /   macOS 13 o successivo
 
 PER PROVARE L’APP
 Trascina Studio PDF in Applicazioni per sostituire la versione
@@ -16,6 +16,8 @@ Se il file è cambiato sul disco usa Salva con nome e scegli un nome nuovo.
 In Impostazioni scegli ogni quanto conservare la bozza di recupero.
 Dopo una chiusura imprevista il recupero parte dall’ultima copia completa.
 I ritocchi fotografici entrano nella bozza quando premi Applica.
+I PDF generati da unioni, estrazioni e divisioni chiedono il salvataggio.
+La bozza automatica non sostituisce un salvataggio esplicito.
 
 ASPETTO E AGGIORNAMENTI
 Dal menu Studio PDF apri Impostazioni (Cmd ,). Scegli Classico o

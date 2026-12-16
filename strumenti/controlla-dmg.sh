@@ -44,18 +44,18 @@ if [[ "${2:-}" == --avvio ]]; then
     env -u PDFIUM_LIB STUDIO_TEST_SCREENSHOTS="$shots" "$contents/MacOS/studio-pdf"
     names=(home scheda-0{1..9} scheda-10 testo gruppo immagine testo-live testo-confermato segni-prima segni-dopo)
     case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
-      0.3.*|0.4.*|0.5.*|0.6.*|0.7.*|0.8.*)
+      0.3.*|0.4.*|0.5.*|0.6.*|0.7.*|0.8.*|0.9.*|[1-9]*.*)
         names+=(nuovo-0{1..9} nuovo-{10..12})
         ;;
     esac
     case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
-      0.4.*|0.5.*|0.6.*|0.7.*|0.8.*) names+=(caratteri zoom-160) ;;
+      0.4.*|0.5.*|0.6.*|0.7.*|0.8.*|0.9.*|[1-9]*.*) names+=(caratteri zoom-160) ;;
     esac
     case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
-      0.6.*|0.7.*|0.8.*) names+=(immagine-misure immagine-bloccata) ;;
+      0.6.*|0.7.*|0.8.*|0.9.*|[1-9]*.*) names+=(immagine-misure immagine-bloccata) ;;
     esac
     case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
-      0.7.*|0.8.*)
+      0.7.*|0.8.*|0.9.*|[1-9]*.*)
         names+=(glass-scheda-0{1..9} glass-scheda-10 glass-impostazioni glass-caratteri glass-immagine glass-protezione glass-commento glass-misure)
         names+=(glass-editor-foto)
         ;;
@@ -65,7 +65,7 @@ if [[ "${2:-}" == --avvio ]]; then
         sips -g pixelWidth -g pixelHeight "$shots/$name.png" >/dev/null
     done
     case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
-      0.4.*|0.5.*|0.6.*|0.7.*|0.8.*)
+      0.4.*|0.5.*|0.6.*|0.7.*|0.8.*|0.9.*|[1-9]*.*)
         [[ -s "$shots/menu-macos.txt" ]] || { echo 'Menu macOS non verificato nella finestra reale.' >&2; exit 1; }
         env -u PDFIUM_LIB "$contents/MacOS/studio-pdf" --prova-menu > "$shots/menu-verifica.txt"
         ;;
@@ -75,11 +75,16 @@ if [[ "${2:-}" == --avvio ]]; then
         /usr/bin/grep -Fq 'Finder: Open Documents registrato' "$shots/menu-macos.txt"
         /usr/bin/grep -Fq 'Finder: Apple Event Open Documents reale' "$shots/menu-verifica.txt"
         ;;
-      0.7.*|0.8.*)
+      0.7.*|0.8.*|0.9.*|[1-9]*.*)
         /usr/bin/grep -Fq 'Finder/Dock: Open Documents e Quit registrati' "$shots/menu-macos.txt"
         /usr/bin/grep -Fq 'Finder/Dock/updater: Open Documents, Quit e ' "$shots/menu-verifica.txt"
         /usr/bin/grep -Fq 'contentView/delegate/responder invariati' "$shots/menu-verifica.txt"
         /usr/bin/grep -Fq 'Aggiornamenti: repository limitato' "$shots/menu-verifica.txt"
+        ;;
+    esac
+    case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")" in
+      0.9.3|[1-9]*.*)
+        /usr/bin/grep -Fq 'PDFKit ha aperto e chiuso' "$shots/menu-verifica.txt"
         ;;
     esac
     printf 'Avvio dal disco verificato. Le %s schermate sono in %s\n' "${#names[@]}" "$shots"
