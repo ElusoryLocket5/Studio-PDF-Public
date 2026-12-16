@@ -21,6 +21,10 @@ Il pulsante ¶ e il menu Paragrafo permettono di includere righe vicine, regolar
 
 Nell’editor foto trovi regolazioni di luce e colore, maschere, confronto con l’originale, raddrizzamento e correzione prospettica. Rimuovi oggetto interpola i colori vicini ed è adatto a piccoli difetti. È disponibile anche l’apertura di immagini HEIC e HEIF.
 
+### 0.9.2
+
+L’OCR di Apple Vision crea PDF ricercabili o testo TXT da documenti e foto, con avanzamento e annullamento. PDF a Word offre contenuto modificabile o una copia visiva delle pagine. PDF a Excel riconosce tabelle semplici in fogli separati.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
