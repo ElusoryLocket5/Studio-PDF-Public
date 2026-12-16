@@ -1,0 +1,388 @@
+//! Il lotto legge solo i file scelti su disco. Le bozze aperte e il motore
+//! della finestra principale rimangono separati dalla conversione.
+use super::*;
+use std::io::Read;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{channel, Receiver, TryRecvError},
+};
+use std::time::Duration;
+use studio_pdf::Office;
+
+const OPERATIONS: [(&str, &str, Option<Office>); 5] = [
+    ("Comprimi PDF", "pdf", None),
+    ("PDF a Word", "docx", Some(Office::WordTables)),
+    ("PDF a Excel", "xlsx", Some(Office::Excel)),
+    (
+        "PDF a PowerPoint · Testo modificabile",
+        "pptx",
+        Some(Office::Slides),
+    ),
+    (
+        "PDF a PowerPoint · Pagine come immagini",
+        "pptx",
+        Some(Office::SlideImages),
+    ),
+];
+
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FILES: usize = 500;
+
+enum Event {
+    Start(String),
+    Report(bool, String),
+    End,
+}
+
+pub(crate) struct Job {
+    events: Receiver<Event>,
+    stop: Arc<AtomicBool>,
+    total: usize,
+    saved: usize,
+    current: String,
+    report: Vec<(bool, String)>,
+    pub(crate) done: bool,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn display(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> {
+    let stem = input
+        .file_stem()
+        .ok_or("Nome del documento non valido.")?
+        .to_string_lossy();
+    let suffix = if extension == "pdf" {
+        " - compresso"
+    } else {
+        ""
+    };
+    for n in 1..=1000 {
+        let copy = if n == 1 {
+            String::new()
+        } else {
+            format!(" ({n})")
+        };
+        let candidate = folder.join(format!("{stem}{suffix}{copy}.{extension}"));
+        // Un collegamento interrotto occupa comunque il nome.
+        match fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(e) => return Err(e.into()),
+            Ok(_) => continue,
+        }
+    }
+    Err("Troppi file con lo stesso nome.".into())
+}
+
+fn convert(
+    engine: &Engine,
+    input: &Path,
+    folder: &Path,
+    choice: usize,
+    stop: &AtomicBool,
+) -> Result<String> {
+    let (_, ext, format) = *OPERATIONS.get(choice).ok_or("Operazione non valida.")?;
+    let metadata = fs::symlink_metadata(input)?;
+    if !metadata.is_file()
+        || !input
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
+    {
+        return Err("Scegli un file PDF locale.".into());
+    }
+    if metadata.len() > MAX_BYTES {
+        return Err("File oltre 128 MB. Aprilo singolarmente.".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(input)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err("File modificato durante la lettura.".into());
+    }
+    if stop.load(Ordering::Acquire) {
+        return Err("Interrotto.".into());
+    }
+    let out = destination(input, folder, ext)?;
+    let data: Snapshot = if let Some(mode) = format {
+        engine.office(&bytes, mode)?.into()
+    } else {
+        let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
+        if smaller.len() >= bytes.len() {
+            return Err("Nessuna riduzione possibile. Nessuna copia creata.".into());
+        }
+        smaller
+    };
+    if stop.load(Ordering::Acquire) {
+        return Err("Interrotto.".into());
+    }
+    saving::write_copy(&out, &data)?;
+    Ok(display(&out))
+}
+
+impl Job {
+    fn start(files: Vec<PathBuf>, folder: PathBuf, choice: usize) -> Result<Self> {
+        if files.is_empty() || files.len() > MAX_FILES {
+            return Err("Scegli da 1 a 500 PDF.".into());
+        }
+        if choice >= OPERATIONS.len() {
+            return Err("Scegli il tipo di esportazione.".into());
+        }
+        let folder = folder.canonicalize()?;
+        if !folder.is_dir() {
+            return Err("Scegli una cartella di destinazione.".into());
+        }
+        let total = files.len();
+        let library = library()?;
+        let (sender, events) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::Builder::new()
+            .name("studio-pdf-lotto".into())
+            .spawn(move || {
+                let engine = match Engine::load(&library) {
+                    Ok(engine) => engine,
+                    Err(error) => {
+                        let _ = sender.send(Event::Report(false, error.to_string()));
+                        let _ = sender.send(Event::End);
+                        return;
+                    }
+                };
+                for input in files {
+                    if flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let name = display(&input);
+                    if sender.send(Event::Start(name.clone())).is_err() {
+                        return;
+                    }
+                    let message = match convert(&engine, &input, &folder, choice, &flag) {
+                        Ok(output) => Event::Report(true, format!("{name} → {output}")),
+                        Err(error) => Event::Report(false, format!("{name} · {error}")),
+                    };
+                    if sender.send(message).is_err() {
+                        return;
+                    }
+                }
+                let _ = sender.send(Event::End);
+            })?;
+        Ok(Self {
+            events,
+            stop,
+            total,
+            saved: 0,
+            current: String::new(),
+            report: vec![],
+            done: false,
+        })
+    }
+
+    fn poll(&mut self) {
+        while !self.done {
+            match self.events.try_recv() {
+                Ok(Event::Start(name)) => self.current = name,
+                Ok(Event::Report(ok, line)) => {
+                    self.saved += usize::from(ok);
+                    self.report.push((ok, line));
+                }
+                Ok(Event::End) => self.done = true,
+                Err(TryRecvError::Disconnected) => {
+                    self.report.push((
+                        false,
+                        "Operazione interrotta. Le copie già create sono disponibili.".into(),
+                    ));
+                    self.done = true;
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
+        self.poll();
+        if self.done {
+            ui.strong(format!(
+                "Copie create per {} file su {}.",
+                self.saved, self.total
+            ));
+        } else {
+            ui.strong(format!(
+                "File {} di {}",
+                (self.report.len() + 1).min(self.total),
+                self.total
+            ));
+            ui.label(&self.current);
+            ui.add(ProgressBar::new(self.report.len() as f32 / self.total as f32).animate(true));
+            ui.small("Se interrompi, le copie già create restano nella cartella.");
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        ScrollArea::vertical()
+            .id_salt("lotto-risultati")
+            .max_height(240.)
+            .show(ui, |ui| {
+                for (ok, line) in self.report.iter().rev() {
+                    if *ok {
+                        ui.label(line);
+                    } else {
+                        ui.colored_label(ui.visuals().warn_fg_color, line);
+                    }
+                }
+            });
+    }
+}
+
+pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
+    if let Some(job) = d.extra.batch.as_mut() {
+        job.draw(ui);
+        return;
+    }
+    workflows::section_title(ui, "Documenti di origine");
+    ui.horizontal(|ui| {
+        if ui.button("Scegli PDF…").clicked() {
+            if let Some(paths) = rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .pick_files()
+            {
+                d.extra.batch_files = paths;
+            }
+        }
+        ui.label(format!("{} file selezionati", d.extra.batch_files.len()));
+    });
+    if !d.extra.batch_files.is_empty() {
+        ScrollArea::vertical()
+            .id_salt("lotto-origine")
+            .max_height(82.)
+            .show(ui, |ui| {
+                for path in &d.extra.batch_files {
+                    ui.small(display(path))
+                        .on_hover_text(path.display().to_string());
+                }
+            });
+    }
+    ui.small("Usa le versioni salvate su disco. Fino a 500 PDF di 128 MB ciascuno.");
+    ui.separator();
+    workflows::section_title(ui, "Operazione");
+    for (i, (label, _, _)) in OPERATIONS.iter().enumerate() {
+        ui.radio_value(&mut d.extra.choice, i, *label);
+    }
+    ui.small(match d.extra.choice {
+        0=>"Crea una copia solo se il PDF diventa più piccolo. Le immagini mantengono la risoluzione.",
+        1=>"Le tabelle riconosciute sono modificabili in Word.",
+        2=>"Il foglio Dati contiene le tabelle riconosciute con numeri, importi e percentuali.",
+        3=>"Le scritte compatibili diventano caselle di testo. La disposizione può variare.",
+        _=>"Ogni pagina diventa una diapositiva con le proporzioni originali.",
+    });
+    ui.separator();
+    workflows::section_title(ui, "Destinazione");
+    if ui.button("Scegli cartella…").clicked() {
+        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+            d.extra.file = Some(path);
+        }
+    }
+    if let Some(path) = &d.extra.file {
+        ui.label(path.display().to_string());
+    }
+    ui.small("Gli originali restano intatti. Le copie con lo stesso nome vengono numerate.");
+}
+
+pub(crate) fn submit(d: &mut Dialog) -> Result<()> {
+    if d.extra.batch.is_none() {
+        let folder = d
+            .extra
+            .file
+            .clone()
+            .ok_or("Scegli la cartella di destinazione.")?;
+        d.extra.batch = Some(Job::start(
+            d.extra.batch_files.clone(),
+            folder,
+            d.extra.choice,
+        )?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn lotto_dalla_home_resiste_a_errori_omonimi_e_annullamento() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "studio-lotto-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let other = root.join("Altri");
+        fs::create_dir(&other)?;
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let source = studio.engine.insert_text(
+            &studio.engine.blank()?,
+            0,
+            [20., 600.],
+            "Fattura",
+            TextStylePdf::default(),
+        )?;
+        let first = root.join("Prova.pdf");
+        let second = other.join("Prova.pdf");
+        let bad = root.join("Guasto.pdf");
+        let occupied = root.join("Prova.xlsx");
+        fs::write(&first, &source)?;
+        fs::write(&second, &source)?;
+        fs::write(&bad, b"errore")?;
+        fs::write(&occupied, b"preesistente")?;
+        studio.action(&ctx, Action::Cmd("batch"))?;
+        let dialog = studio.ui.dialog.as_mut().unwrap();
+        assert_eq!(dialog.cmd, "batch");
+        assert!(super::submit(dialog).is_err());
+        dialog.extra.file = Some(root.clone());
+        dialog.extra.choice = 2;
+        dialog.extra.batch_files = vec![first.clone(), bad, second.clone()];
+        studio.action(&ctx, Action::Submit)?;
+        let job = studio
+            .ui
+            .dialog
+            .as_mut()
+            .unwrap()
+            .extra
+            .batch
+            .as_mut()
+            .unwrap();
+        let limit = std::time::Instant::now() + Duration::from_secs(10);
+        while !job.done && std::time::Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(10));
+            job.poll();
+        }
+        assert!(job.done);
+        assert_eq!(job.saved, 2, "{:?}", job.report);
+        assert_eq!(job.report.len(), 3);
+        assert!(!job.report[1].0);
+        for n in 2..=3 {
+            let path = root.join(format!("Prova ({n}).xlsx"));
+            let data = fs::read(path)?;
+            let mut archive = zip::ZipArchive::new(Cursor::new(&data))?;
+            assert!(archive.by_name("xl/workbook.xml").is_ok());
+        }
+        assert_eq!(fs::read(&first)?, source.as_ref());
+        assert_eq!(fs::read(second)?, source.as_ref());
+        assert_eq!(fs::read(occupied)?, b"preesistente");
+        assert!(convert(&studio.engine, &first, &root, 1, &AtomicBool::new(true)).is_err());
+        assert!(!root.join("Prova.docx").exists());
+        assert!(!root.join("Guasto.xlsx").exists());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
