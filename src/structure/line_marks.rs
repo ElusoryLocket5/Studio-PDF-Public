@@ -2,7 +2,7 @@
 //! Un indice è un suggerimento locale alla pagina: le coordinate devono concordare
 //! anche dopo una riscrittura del PDF che rinumera gli oggetti.
 use super::{array, array_rgb, page_id, read_list, rectangle};
-use crate::{Engine, Mark, Result, Snapshot};
+use crate::{Engine, InlineStyle, Mark, Result, Snapshot, HIGHLIGHT_RGB};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use pdfium_render::prelude::*;
 
@@ -25,15 +25,47 @@ fn position(item: &mut Dictionary, rect: Bounds) {
     );
 }
 
-pub(super) fn format_mark(item: &mut Dictionary, kind: Mark, rect: Bounds) -> &'static str {
+fn highlight_color(item: &Dictionary) -> Option<[u8; 3]> {
+    let channels = item.get(b"C").ok()?.as_array().ok()?;
+    let [r, g, b] = channels.as_slice() else {
+        return None;
+    };
+    let channel = |v: &Object| {
+        let value = v.as_float().ok()?;
+        (0.0..=1.0)
+            .contains(&value)
+            .then(|| (value * 255.).round() as u8)
+    };
+    Some([channel(r)?, channel(g)?, channel(b)?])
+}
+
+fn tint_highlight(item: &mut Dictionary, rgb: [u8; 3]) {
+    let color = if rgb == HIGHLIGHT_RGB {
+        COLORS[0]
+    } else {
+        rgb.map(|channel| f32::from(channel) / 255.)
+    };
+    item.set("C", array_rgb(color));
+    item.set("CA", 0.48f32);
+    // Un aspetto generato da un lettore PDF può ancora contenere la tinta precedente.
+    item.remove(b"AP");
+}
+
+pub(super) fn format_mark(
+    item: &mut Dictionary,
+    kind: Mark,
+    rect: Bounds,
+    highlight_rgb: Option<[u8; 3]>,
+) -> &'static str {
     position(item, rect);
     let i = KINDS
         .iter()
         .position(|k| *k == kind)
         .expect("Tipo di segno");
-    item.set("C", array_rgb(COLORS[i]));
     if i == 0 {
-        item.set("CA", 0.48f32);
+        tint_highlight(item, highlight_rgb.unwrap_or(HIGHLIGHT_RGB));
+    } else {
+        item.set("C", array_rgb(COLORS[i]));
     }
     TYPES[i]
 }
@@ -110,7 +142,8 @@ fn owner(item: &Dictionary, rows: &[Row]) -> Option<(usize, usize)> {
         {
             return None;
         }
-        if item.has(b"T")
+        if item.has(b"StudioArea")
+            || item.has(b"T")
             || item.has(b"IRT")
             || item.has(b"Popup")
             || item.has(b"Contents")
@@ -129,23 +162,39 @@ fn owner(item: &Dictionary, rows: &[Row]) -> Option<(usize, usize)> {
     matching.next().is_none().then_some((pos, kind))
 }
 
-fn read_flags(d: &Document, page: i32, rows: &[Row]) -> Result<Vec<[bool; 3]>> {
-    let mut flags = vec![[false; 3]; rows.len()];
+#[derive(Clone, Copy, Default)]
+struct LineMarks {
+    flags: [bool; 3],
+    // None conserva la tinta già presente quando si cambiano solo i segni.
+    highlight_rgb: Option<[u8; 3]>,
+}
+
+fn read_marks(d: &Document, page: i32, rows: &[Row]) -> Result<Vec<LineMarks>> {
+    let mut marks = vec![LineMarks::default(); rows.len()];
     let pg = d.get_dictionary(page_id(d, page)?)?;
     for a in read_list(d, pg, b"Annots")? {
         let Ok(dict) = d.dereference(&a).and_then(|(_, v)| v.as_dict()) else {
             continue;
         };
         if let Some((pos, k)) = owner(dict, rows) {
-            flags[pos][k] = true;
+            marks[pos].flags[k] = true;
+            if k == 0 {
+                marks[pos].highlight_rgb = highlight_color(dict);
+            }
         }
     }
-    Ok(flags)
+    Ok(marks)
 }
 
-fn add_mark(d: &mut Document, pg: ObjectId, row: Row, kind: usize) -> Object {
+fn add_mark(
+    d: &mut Document,
+    pg: ObjectId,
+    row: Row,
+    kind: usize,
+    highlight_rgb: Option<[u8; 3]>,
+) -> Object {
     let mut item = dictionary! {"Type"=>"Annot","P"=>pg,"F"=>4,"StudioTextRow"=>row.index as i64};
-    let name = format_mark(&mut item, KINDS[kind], row.bounds);
+    let name = format_mark(&mut item, KINDS[kind], row.bounds, highlight_rgb);
     item.set("Subtype", name);
     Object::Reference(d.add_object(item))
 }
@@ -220,7 +269,7 @@ impl Lines {
         data: Snapshot,
         page: i32,
         dest: impl Fn(usize) -> Option<usize>,
-        wanted: Option<[bool; 3]>,
+        wanted: Option<LineMarks>,
     ) -> Result<Snapshot> {
         if self.rows.is_empty() {
             return Ok(data);
@@ -233,7 +282,10 @@ impl Lines {
         let p = doc.pages().get(page)?;
         let mut changed = false;
         let mut remove = false;
-        let mut add = wanted.unwrap_or_default();
+        let LineMarks {
+            flags: mut add,
+            highlight_rgb,
+        } = wanted.unwrap_or_default();
         for entry in entries {
             let linked = entry.as_reference().ok().and_then(|id| {
                 let dict = d.get_dictionary(id).ok()?;
@@ -252,13 +304,20 @@ impl Lines {
                 let item = d.get_dictionary_mut(id)?;
                 position(item, new.bounds);
                 item.set(ROW, index as i64);
+                if kind == 0 {
+                    if let Some(rgb) =
+                        highlight_rgb.filter(|rgb| Some(*rgb) != highlight_color(item))
+                    {
+                        tint_highlight(item, rgb);
+                    }
+                }
                 add[kind] = false;
             }
             keep.push(entry);
         }
         for (k, needed) in add.into_iter().enumerate() {
             if needed {
-                keep.push(add_mark(&mut d, pg, self.rows[0], k));
+                keep.push(add_mark(&mut d, pg, self.rows[0], k, highlight_rgb));
                 changed = true;
             }
         }
@@ -280,13 +339,14 @@ impl Engine {
         page: i32,
         p: &PdfPage<'_>,
         index: usize,
-    ) -> Result<[bool; 3]> {
+    ) -> Result<([bool; 3], [u8; 3])> {
         let lines = Lines::capture(p, &[index])?;
         if lines.selected == 0 {
-            return Ok([false; 3]);
+            return Ok(([false; 3], HIGHLIGHT_RGB));
         }
         let d = Document::load_mem(bytes)?;
-        Ok(read_flags(&d, page, &lines.rows)?[0])
+        let marks = read_marks(&d, page, &lines.rows)?[0];
+        Ok((marks.flags, marks.highlight_rgb.unwrap_or(HIGHLIGHT_RGB)))
     }
 
     pub fn set_line_marks(
@@ -295,6 +355,43 @@ impl Engine {
         page: i32,
         index: usize,
         flags: [bool; 3],
+    ) -> Result<Snapshot> {
+        self.update_line_marks(
+            data,
+            page,
+            index,
+            LineMarks {
+                flags,
+                highlight_rgb: None,
+            },
+        )
+    }
+
+    pub fn set_colored_line_marks(
+        &self,
+        data: Snapshot,
+        page: i32,
+        index: usize,
+        flags: [bool; 3],
+        rgb: [u8; 3],
+    ) -> Result<Snapshot> {
+        self.update_line_marks(
+            data,
+            page,
+            index,
+            LineMarks {
+                flags,
+                highlight_rgb: Some(rgb),
+            },
+        )
+    }
+
+    fn update_line_marks(
+        &self,
+        data: Snapshot,
+        page: i32,
+        index: usize,
+        marks: LineMarks,
     ) -> Result<Snapshot> {
         let lines = {
             let doc = self.editable(&data)?;
@@ -310,7 +407,7 @@ impl Engine {
                 found
             }
         };
-        lines.reconcile(self, data, page, Some, Some(flags))
+        lines.reconcile(self, data, page, Some, Some(marks))
     }
 
     // Una sola riscrittura per tutte le decorazioni delle nuove righe.
@@ -318,18 +415,18 @@ impl Engine {
         &self,
         data: Snapshot,
         page: i32,
-        marks: &[(usize, [bool; 3])],
+        marks: &[(usize, InlineStyle)],
     ) -> Result<Snapshot> {
         let doc = self.editable(&data)?;
         let p = doc.pages().get(page)?;
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;
         let mut entries = read_list(&d, d.get_dictionary(pg)?, b"Annots")?;
-        for &(index, flags) in marks {
+        for &(index, paint) in marks {
             let row = Row::read(&p, index)?.ok_or("Riga da decorare non trovata.")?;
-            for (k, flag) in flags.into_iter().enumerate() {
+            for (k, flag) in paint.marks.into_iter().enumerate() {
                 if flag {
-                    entries.push(add_mark(&mut d, pg, row, k));
+                    entries.push(add_mark(&mut d, pg, row, k, Some(paint.highlight_rgb)));
                 }
             }
         }
@@ -350,8 +447,11 @@ impl Engine {
         if lines.rows.is_empty() {
             return Ok(data);
         }
-        let flags = read_flags(&Document::load_mem(&sel.snapshot)?, sel.page, &lines.rows)?;
-        if !flags[..lines.selected].iter().flatten().any(|&v| v) {
+        let marks = read_marks(&Document::load_mem(&sel.snapshot)?, sel.page, &lines.rows)?;
+        if !marks[..lines.selected]
+            .iter()
+            .any(|m| m.flags.contains(&true))
+        {
             return Ok(data);
         }
         let dest = self.editable(&data)?;
@@ -359,8 +459,8 @@ impl Engine {
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;
         let mut entries = read_list(&d, d.get_dictionary(pg)?, b"Annots")?;
-        for (row, styles) in lines.rows[..lines.selected].iter().zip(flags) {
-            if !styles.contains(&true) {
+        for (row, styles) in lines.rows[..lines.selected].iter().zip(marks) {
+            if !styles.flags.contains(&true) {
                 continue;
             }
             let n = sel
@@ -370,9 +470,9 @@ impl Engine {
                 .ok_or("Riga assente nella selezione.")?;
             let new = Row::read(&target, start + n)?
                 .ok_or("La riga incollata non è più identificabile.")?;
-            for (k, set) in styles.into_iter().enumerate() {
+            for (k, set) in styles.flags.into_iter().enumerate() {
                 if set {
-                    entries.push(add_mark(&mut d, pg, new, k));
+                    entries.push(add_mark(&mut d, pg, new, k, styles.highlight_rgb));
                 }
             }
         }
