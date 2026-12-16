@@ -131,6 +131,18 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private let showInformation: (String) -> Void
     private var controller: PublicUpdateController?
     private var manual = false
+    // Manual checks can race the CDN cache just after publication. Only the
+    // fixed public URL may receive this time bucket, shared by every Mac.
+    // The pinned plist URL, signed feed checks and archive rules stay unchanged.
+    private var manualRefresh: (expires: TimeInterval, bucket: Int64)?
+    private func requestFreshFeed(uptime: TimeInterval, time: TimeInterval) {
+        manualRefresh = (uptime + 60, Int64(time / 10))
+    }
+    private func currentFeed(uptime: TimeInterval) -> String {
+        let base = PublicUpdatePolicy.feed.absoluteString
+        guard let refresh = manualRefresh, uptime < refresh.expires else { return base }
+        return base + "?refresh=\(refresh.bucket)"
+    }
     private var presentingSettings = false
     private var started = false
     private var terminating = false
@@ -154,7 +166,9 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         started = true
         activateController()
     }
-    func feedURLString(for updater: SPUUpdater) -> String? { PublicUpdatePolicy.feed.absoluteString }
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        currentFeed(uptime: ProcessInfo.processInfo.systemUptime)
+    }
     @objc(updaterShouldPromptForPermissionToCheckForUpdates:)
     func updaterShouldPromptForPermissionToCheck(forUpdates updater: SPUUpdater) -> Bool { false }
     private func activateController() {
@@ -190,6 +204,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     }
     func check() {
         guard !terminating else { return }
+        requestFreshFeed(uptime: ProcessInfo.processInfo.systemUptime, time: Date().timeIntervalSince1970)
         manual = true
         activateController()
     }
@@ -313,8 +328,14 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             if bridge.safeToRelaunch || bridge.prepareToQuit() { notices = -100 }
         })
         bridge.requestQuit = { quits += 1 }; bridge.stateChanged = { changes += 1 }
+        let fixedFeed = PublicUpdatePolicy.feed.absoluteString
+        guard bridge.currentFeed(uptime: 0) == fixedFeed else { return false }
+        bridge.requestFreshFeed(uptime: 1, time: 123450)
+        guard bridge.currentFeed(uptime: 2) == fixedFeed + "?refresh=12345",
+              bridge.currentFeed(uptime: 61) == fixedFeed else { return false }
         bridge.start(); bridge.start(); bridge.check(); bridge.settings(); bridge.sync(false)
-        guard fake.starts == 1, fake.checks == 1, notices == 1, changes > 0, !bridge.safeToRelaunch else { return false }
+        guard bridge.currentFeed(uptime: ProcessInfo.processInfo.systemUptime).hasPrefix(fixedFeed + "?refresh="),
+              fake.starts == 1, fake.checks == 1, notices == 1, changes > 0, !bridge.safeToRelaunch else { return false }
         bridge.postponeInstallation { installed += 1 }
         bridge.sync(false); guard quits == 0 && installed == 0 else { return false }
         bridge.sync(true); bridge.sync(true)
