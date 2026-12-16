@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::Duration;
 use studio_pdf::Office;
 
-const OPERATIONS: [(&str, &str, Option<Office>); 5] = [
+pub(crate) const OPERATIONS: [(&str, &str, Option<Office>); 6] = [
     ("Comprimi PDF", "pdf", None),
     ("PDF a Word", "docx", Some(Office::WordTables)),
     ("PDF a Excel", "xlsx", Some(Office::Excel)),
@@ -23,10 +23,11 @@ const OPERATIONS: [(&str, &str, Option<Office>); 5] = [
         "pptx",
         Some(Office::SlideImages),
     ),
+    ("Estrai testo", "txt", None),
 ];
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_FILES: usize = 500;
+pub(crate) const MAX_FILES: usize = 500;
 
 enum Event {
     Start(String),
@@ -84,7 +85,7 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
     Err("Troppi file con lo stesso nome.".into())
 }
 
-fn convert(
+pub(crate) fn convert(
     engine: &Engine,
     input: &Path,
     folder: &Path,
@@ -104,10 +105,17 @@ fn convert(
         return Err("File oltre 128 MB. Aprilo singolarmente.".into());
     }
     let mut bytes = Vec::new();
-    fs::File::open(input)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != metadata.len() {
+    let mut file = fs::File::open(input)?;
+    let opened = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err("File sostituito prima della lettura.".into());
+        }
+    }
+    (&mut file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() || file.metadata()?.modified()? != opened.modified()? {
         return Err("File modificato durante la lettura.".into());
     }
     if stop.load(Ordering::Acquire) {
@@ -116,6 +124,8 @@ fn convert(
     let out = destination(input, folder, ext)?;
     let data: Snapshot = if let Some(mode) = format {
         engine.office(&bytes, mode)?.into()
+    } else if ext == "txt" {
+        engine.export_text(&bytes, stop)?.into_bytes().into()
     } else {
         let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
         if smaller.len() >= bytes.len() {
@@ -280,7 +290,8 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
         1=>"Le tabelle riconosciute sono modificabili in Word.",
         2=>"Il foglio Dati contiene le tabelle riconosciute con numeri, importi e percentuali.",
         3=>"Le scritte compatibili diventano caselle di testo. La disposizione può variare.",
-        _=>"Ogni pagina diventa una diapositiva con le proporzioni originali.",
+        4=>"Ogni pagina diventa una diapositiva con le proporzioni originali.",
+        _=>"Crea un TXT UTF-8 per ogni documento con testo selezionabile. Per le scansioni esegui prima l’OCR.",
     });
     ui.separator();
     workflows::section_title(ui, "Destinazione");
@@ -293,6 +304,8 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
         ui.label(path.display().to_string());
     }
     ui.small("Gli originali restano intatti. Le copie con lo stesso nome vengono numerate.");
+    #[cfg(target_os = "macos")]
+    crate::automation::shortcuts(ui, d.extra.choice);
 }
 
 pub(crate) fn submit(d: &mut Dialog) -> Result<()> {
