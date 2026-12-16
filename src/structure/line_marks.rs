@@ -303,6 +303,31 @@ impl Engine {
         lines.reconcile(self, data, page, Some, Some(flags))
     }
 
+    // Una sola riscrittura per tutte le decorazioni delle nuove righe.
+    pub(crate) fn mark_paragraph(
+        &self,
+        data: Snapshot,
+        page: i32,
+        indices: std::ops::Range<usize>,
+        flags: [bool; 3],
+    ) -> Result<Snapshot> {
+        let doc = self.editable(&data)?;
+        let p = doc.pages().get(page)?;
+        let mut d = Document::load_mem(&data)?;
+        let pg = page_id(&d, page)?;
+        let mut entries = read_list(&d, d.get_dictionary(pg)?, b"Annots")?;
+        for index in indices {
+            let row = Row::read(&p, index)?.ok_or("Riga da decorare non trovata.")?;
+            for (k, flag) in flags.into_iter().enumerate() {
+                if flag {
+                    entries.push(add_mark(&mut d, pg, row, k));
+                }
+            }
+        }
+        d.get_dictionary_mut(pg)?.set("Annots", entries);
+        self.write_structured(d, doc.pages().len())
+    }
+
     pub(crate) fn copy_line_marks(
         &self,
         sel: &crate::Selection,
