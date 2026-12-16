@@ -33,12 +33,14 @@ mod image_edit;
 mod instance;
 #[cfg(test)]
 mod interaction;
+mod lens;
 mod live;
 #[cfg(target_os = "macos")]
 mod mac_ui;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod open_events;
+mod optics;
 mod photo_background;
 mod photo_editor;
 mod preferences;
@@ -51,6 +53,7 @@ mod session;
 mod sharing;
 mod sheet;
 mod thumbnails;
+mod turbulence;
 #[cfg(target_os = "macos")]
 mod updates;
 mod versions;
@@ -1398,6 +1401,19 @@ impl Studio {
         let Some(dir) = self.ui.capture.clone() else {
             return;
         };
+        // Optional isolated optical regression pass on synthetic files only.
+        if cfg!(debug_assertions)
+            && env::var_os("STUDIO_TEST_LENSES").is_some()
+            && self.ui.capture_step < 44
+        {
+            self.ui
+                .appearance
+                .set_mode(appearance::ThemeMode::Glass)
+                .unwrap();
+            self.action(ctx, Action::Tab(3)).unwrap();
+            self.ui.capture_step = 44;
+            self.ui.settings_open = true;
+        }
         let frame = ctx.input(|i| {
             i.events.iter().find_map(|e| {
                 if let Event::Screenshot { image, .. } = e {
@@ -1408,30 +1424,35 @@ impl Studio {
             })
         });
         if let Some(frame) = frame {
-            let name = match self.ui.capture_step {
-                0 => "home".to_owned(),
-                1..=10 => format!("scheda-{:02}", self.ui.capture_step),
-                11 => "testo".to_owned(),
-                12 => "gruppo".to_owned(),
-                13 => "immagine".to_owned(),
-                14 => "testo-live".to_owned(),
-                15 => "testo-confermato".to_owned(),
-                16 => "segni-prima".to_owned(),
-                17 => "segni-dopo".to_owned(),
-                k @ 18..=29 => format!("nuovo-{:02}", k - 17),
-                30 => "caratteri".to_owned(),
-                31 => "zoom-160".to_owned(),
-                32 => "immagine-misure".to_owned(),
-                33 => "immagine-bloccata".to_owned(),
-                k @ 34..=43 => format!("glass-scheda-{:02}", k - 33),
-                44 => "glass-impostazioni".to_owned(),
-                45 => "glass-caratteri".to_owned(),
-                46 => "glass-immagine".to_owned(),
-                47 => "glass-protezione".to_owned(),
-                48 => "glass-commento".to_owned(),
-                49 => "glass-misure".to_owned(),
-                50 => "glass-editor-foto".to_owned(),
-                _ => "fine".to_owned(),
+            let proof = cfg!(debug_assertions) && env::var_os("STUDIO_TEST_LENSES").is_some();
+            let name = if proof {
+                format!("lente-{}", self.ui.capture_step - 44)
+            } else {
+                match self.ui.capture_step {
+                    0 => "home".to_owned(),
+                    1..=10 => format!("scheda-{:02}", self.ui.capture_step),
+                    11 => "testo".to_owned(),
+                    12 => "gruppo".to_owned(),
+                    13 => "immagine".to_owned(),
+                    14 => "testo-live".to_owned(),
+                    15 => "testo-confermato".to_owned(),
+                    16 => "segni-prima".to_owned(),
+                    17 => "segni-dopo".to_owned(),
+                    k @ 18..=29 => format!("nuovo-{:02}", k - 17),
+                    30 => "caratteri".to_owned(),
+                    31 => "zoom-160".to_owned(),
+                    32 => "immagine-misure".to_owned(),
+                    33 => "immagine-bloccata".to_owned(),
+                    k @ 34..=43 => format!("glass-scheda-{:02}", k - 33),
+                    44 => "glass-impostazioni".to_owned(),
+                    45 => "glass-caratteri".to_owned(),
+                    46 => "glass-immagine".to_owned(),
+                    47 => "glass-protezione".to_owned(),
+                    48 => "glass-commento".to_owned(),
+                    49 => "glass-misure".to_owned(),
+                    50 => "glass-editor-foto".to_owned(),
+                    _ => "fine".to_owned(),
+                }
             };
             let target = dir.join(format!("{name}.png"));
             if !target.exists() {
@@ -1453,6 +1474,14 @@ impl Studio {
             self.ui.capture_wait = 0;
             self.ui.capture_since = None;
             self.ui.capture_requested = false;
+            if proof {
+                if !optics::proof(ctx, self.ui.capture_step - 44) {
+                    self.ui.settings_open = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                ctx.request_repaint();
+                return;
+            }
             match self.ui.capture_step {
                 k @ 1..=10 => self.action(ctx, Action::Tab(k - 1)).unwrap(),
                 11 => {
@@ -1674,7 +1703,15 @@ impl eframe::App for Studio {
     fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
         [0.; 4]
     }
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        lens::destroy(gl);
+    }
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if self.ui.appearance.mode() == appearance::ThemeMode::Glass
+            && glass::availability().kind != glass::MaterialKind::Opaque
+        {
+            lens::prepare(frame.gl().map(Arc::as_ref));
+        }
         self.draw(ctx);
     }
 }

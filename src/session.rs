@@ -139,6 +139,26 @@ fn image_settings(studio: &Studio, doc: &Document) -> Vec<(i32, image_edit::Imag
         .map(|((page, _), e)| (page, e.clone()))
         .collect()
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SavedSidebar {
+    Closed,
+    Thumbnails,
+    Bookmarks,
+}
+
+impl SavedSidebar {
+    fn capture(studio: &Studio) -> Self {
+        if studio.ui.bookmarks_open {
+            Self::Bookmarks
+        } else if studio.ui.sidebar {
+            Self::Thumbnails
+        } else {
+            Self::Closed
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -152,6 +172,8 @@ struct Manifest {
     home: bool,
     empty: bool,
     tab: usize,
+    #[serde(default)]
+    sidebar: Option<SavedSidebar>,
     modify: bool,
     style: SavedStyle,
     edit: Option<SavedEdit>,
@@ -193,6 +215,15 @@ impl Restored {
         studio.ui.home = self.manifest.home;
         studio.ui.empty = self.manifest.empty;
         studio.ui.tab = self.manifest.tab;
+        // Older sessions only recorded the category. Match Action::Tab's
+        // default for Pagina, but respect an explicit close in newer sessions.
+        let sidebar = self.manifest.sidebar.unwrap_or(if self.manifest.tab == 4 {
+            SavedSidebar::Thumbnails
+        } else {
+            SavedSidebar::Closed
+        });
+        studio.ui.sidebar = sidebar == SavedSidebar::Thumbnails;
+        studio.ui.bookmarks_open = sidebar == SavedSidebar::Bookmarks;
         studio.modify = self.manifest.modify;
         studio.zoom = self.manifest.zoom;
         studio.ui.width_fit = self.manifest.width_fit;
@@ -279,6 +310,7 @@ impl SnapshotJob {
             home: studio.ui.home,
             empty: studio.ui.empty,
             tab: studio.ui.tab,
+            sidebar: Some(SavedSidebar::capture(studio)),
             modify: studio.modify,
             style: SavedStyle::capture(studio.ui.style),
             edit: studio
@@ -684,6 +716,7 @@ impl Store {
         Ok(digest(&serde_json::to_vec(&serde_json::json!({
             "documents":docs,"active":studio.active,"zoom":studio.zoom,"width_fit":studio.ui.width_fit,"facing":studio.ui.facing,"angle":studio.ui.angle,"home":studio.ui.home,
             "empty":studio.ui.empty,"tab":studio.ui.tab,"modify":studio.modify,
+            "sidebar":SavedSidebar::capture(studio),
             "style":SavedStyle::capture(studio.ui.style),"edit":studio.edit.as_ref().map(|edit|edit.persisted(studio.ui.style)),
         }))?))
     }
@@ -2119,6 +2152,68 @@ mod tests {
         let bottom = restored.engine.line_geometry(result, 0, 1)?;
         assert!(top.anchor[0] > 42. && (top.anchor[1] - bottom.anchor[1] - 24.).abs() < 0.1);
         reader.consume()?;
+        Ok(())
+    }
+
+    #[test]
+    fn update_restores_thumbnails_bookmarks_and_explicit_close() -> Result<()> {
+        let directory = TestDirectory::new("sidebar")?;
+        let ctx = Context::default();
+        let mut original = app()?;
+        original.open_doc(&ctx, "Prima", original.engine.blank()?)?;
+        original.open_doc(&ctx, "Seconda", original.engine.blank()?)?;
+        let mut store = Store::open(directory.session())?;
+        for (tab, command, thumbnails, bookmarks) in [
+            (4, None, true, false),
+            (4, Some("sidebar"), false, false),
+            (4, Some("bookmarks"), false, true),
+            (0, Some("bookmarks"), false, true),
+            (0, Some("sidebar"), true, false),
+            (0, None, false, false),
+        ] {
+            original.action(&ctx, Action::Tab(tab))?;
+            if let Some(command) = command {
+                let key = Store::fingerprint(&original)?;
+                original.action(&ctx, Action::Cmd(command))?;
+                assert_ne!(key, Store::fingerprint(&original)?);
+            }
+            store.checkpoint(&original, true)?;
+            let mut after = app()?;
+            store
+                .restore(&ctx, &after.engine)?
+                .unwrap()
+                .apply(&mut after);
+            assert_eq!(after.active, 1);
+            assert_eq!(after.ui.tab, tab);
+            assert_eq!(after.modify, tab != 0);
+            assert_eq!(after.ui.sidebar, thumbnails);
+            assert_eq!(after.ui.bookmarks_open, bookmarks);
+            store.consume()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn old_session_without_sidebar_uses_category_default() -> Result<()> {
+        let directory = TestDirectory::new("legacy-sidebar")?;
+        let ctx = Context::default();
+        let mut original = app()?;
+        original.open_doc(&ctx, "Prova", original.engine.blank()?)?;
+        let mut store = Store::open(directory.session())?;
+        for tab in [0, 3, 4] {
+            original.action(&ctx, Action::Tab(tab))?;
+            store.checkpoint(&original, true)?;
+            let mut after = app()?;
+            let mut restored = store.restore(&ctx, &after.engine)?.unwrap();
+            let mut legacy = serde_json::to_value(&restored.manifest)?;
+            legacy.as_object_mut().unwrap().remove("sidebar");
+            restored.manifest = serde_json::from_value(legacy)?;
+            restored.apply(&mut after);
+            assert_eq!(after.ui.tab, tab);
+            assert_eq!(after.ui.sidebar, tab == 4);
+            assert!(!after.ui.bookmarks_open);
+            store.consume()?;
+        }
         Ok(())
     }
 

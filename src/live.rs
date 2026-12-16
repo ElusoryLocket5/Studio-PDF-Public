@@ -653,15 +653,17 @@ impl Edit {
             ))
             .corner_radius(12)
             .inner_margin(14);
-        Window::new("Paragrafo")
+        let mut sheet = lens::Sheet::new(ctx, frame);
+        let window = Window::new("Paragrafo")
             .id(Id::new("editor-paragrafo"))
-            .frame(frame)
+            .frame(sheet.frame)
             .collapsible(false)
             .resizable(false)
             .default_pos(initial)
             .max_height((bounds.height() - 90.).max(240.))
             .vscroll(true)
             .show(ctx, |ui| {
+                sheet.begin(ui);
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(7., 9.);
                 ui.label("Seleziona le parole e usa la barra Carattere.");
@@ -793,6 +795,9 @@ impl Edit {
                     }
                 });
             });
+        if let Some(shown) = window {
+            sheet.finish(shown.response.rect);
+        }
         if options.width != original_width {
             ctx.request_repaint();
         }

@@ -54,10 +54,11 @@ mod native {
         define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
     };
     use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSView, NSWindow};
+    use objc2_core_graphics::CGColor;
     use objc2_foundation::{
         NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
     };
-    use std::{cell::RefCell, ffi::c_void, ptr};
+    use std::{cell::RefCell, ptr};
 
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {
@@ -73,7 +74,7 @@ mod native {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
-        fn CGColorGetAlpha(color: *const c_void) -> f64;
+        fn CGColorGetAlpha(color: *const CGColor) -> f64;
     }
 
     // NSGlassEffectView.h in the macOS 26 SDK: Regular = 0, Clear = 1.
@@ -297,9 +298,9 @@ mod native {
                 colorWithSRGBRed: 1.0f64, green: 1.0f64, blue: 1.0f64, alpha: 0.34f64];
             let shadow: Retained<AnyObject> = msg_send![color, blackColor];
             let backing = opaque_plate_color(dark)?;
-            let border_color: *const c_void = msg_send![&*border, CGColor];
-            let shadow_color: *const c_void = msg_send![&*shadow, CGColor];
-            let backing_color: *const c_void = msg_send![&*backing, CGColor];
+            let border_color: *const CGColor = msg_send![&*border, CGColor];
+            let shadow_color: *const CGColor = msg_send![&*shadow, CGColor];
+            let backing_color: *const CGColor = msg_send![&*backing, CGColor];
             let _: () = msg_send![&*layer, setBackgroundColor: backing_color];
             let _: () = msg_send![&*layer, setCornerRadius: f64::from(radius.max(0.))];
             let _: () = msg_send![&*layer, setCornerCurve: kCACornerCurveContinuous];
@@ -380,7 +381,7 @@ mod native {
                 let layer: Option<Retained<AnyObject>> = msg_send![&*content, layer];
                 let layer = layer.ok_or("Fondo opaco del materiale non disponibile.")?;
                 let backing = opaque_plate_color(dark)?;
-                let backing_color: *const c_void = msg_send![&*backing, CGColor];
+                let backing_color: *const CGColor = msg_send![&*backing, CGColor];
                 let _: () = msg_send![&*layer, setBackgroundColor: backing_color];
                 let _: () = msg_send![&*effect, setContentView: &*content];
                 let _: () = msg_send![&*effect, setStyle: GLASS_STYLE_CLEAR];
@@ -676,7 +677,7 @@ mod native {
                     let layer: Option<Retained<AnyObject>> =
                         unsafe { msg_send![&**content, layer] };
                     let layer = layer.ok_or("Backing opaco del vetro assente.")?;
-                    let fill: *const c_void = unsafe { msg_send![&*layer, backgroundColor] };
+                    let fill: *const CGColor = unsafe { msg_send![&*layer, backgroundColor] };
                     if fill.is_null() || (unsafe { CGColorGetAlpha(fill) } - 1.).abs() > 0.001 {
                         return Err("Il contenuto decorativo del vetro non è opaco.".into());
                     }
@@ -692,7 +693,7 @@ mod native {
                 let layer = layer.ok_or("Bordo nativo della piastra assente.")?;
                 let width: f64 = unsafe { msg_send![&*layer, borderWidth] };
                 let opacity: f32 = unsafe { msg_send![&*layer, shadowOpacity] };
-                let fill: *const c_void = unsafe { msg_send![&*layer, backgroundColor] };
+                let fill: *const CGColor = unsafe { msg_send![&*layer, backgroundColor] };
                 let masks: bool = unsafe { msg_send![&*layer, masksToBounds] };
                 if (width - 0.6).abs() > 0.001 || opacity <= 0. || fill.is_null() || masks {
                     return Err("La piastra non conserva bordo, ombra e fondo opaco.".into());

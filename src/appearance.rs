@@ -390,6 +390,10 @@ pub(super) fn current(ctx: &Context) -> ThemeMode {
     state(ctx).mode
 }
 
+pub(super) fn optical(ctx: &Context) -> bool {
+    let s = state(ctx);
+    s.mode == ThemeMode::Glass && !s.opaque
+}
 pub(super) fn dark(ctx: &Context) -> bool {
     state(ctx).dark
 }
@@ -618,6 +622,18 @@ pub(super) fn glass_surface(p: &Painter, rect: Rect, radius: f32, fill: Color32)
         .max(0.);
     let state = state(p.ctx());
     let corner = CornerRadius::same(radius.round() as u8);
+    if super::lens::paint(p, rect, radius, fill) {
+        p.rect_stroke(
+            rect,
+            corner,
+            Stroke::new(
+                0.7_f32,
+                Color32::from_black_alpha(if state.dark { 72 } else { 38 }),
+            ),
+            StrokeKind::Inside,
+        );
+        return true;
+    }
     if !state.opaque {
         p.rect_filled(
             rect.translate(egui::vec2(0., 1.4)),

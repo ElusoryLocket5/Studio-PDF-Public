@@ -11,14 +11,16 @@ impl Studio {
         let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut chosen = self.ui.appearance.mode();
         let mut dark = self.ui.appearance.dark();
-        let response = Window::new("Impostazioni")
+        let mut sheet = lens::Sheet::new(ctx, Frame::window(&ctx.style()));
+        let response = Window::new("Impostazioni").frame(sheet.frame)
             .id(Id::new("impostazioni-studio-pdf"))
             .collapsible(false).resizable(false).default_width(480.)
             .open(&mut open)
             .show(ctx, |ui| {
+                sheet.begin(ui);
                 ui.multiply_opacity(0.65+0.35*reveal);
-                ui.spacing_mut().item_spacing.y = 12.;
-                ScrollArea::vertical().max_height((ctx.content_rect().height()-130.).max(260.)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 9.;
+                ScrollArea::vertical().max_height((ctx.content_rect().height()-176.).clamp(210.,680.)).show(ui, |ui| {
                 ui.label(RichText::new("Aspetto").strong());
                 ui.horizontal(|ui| {
                     for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
@@ -40,6 +42,9 @@ impl Studio {
                     glass::MaterialKind::Vibrancy => "Materiale macOS compatibile con questa versione del sistema.",
                     glass::MaterialKind::Opaque => "Superfici opache per rispettare accessibilità e contrasto.",
                 }).small().color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)));
+                if chosen == appearance::ThemeMode::Glass {
+                    optics::controls(ui);
+                }
                 ui.separator();
                 if let Some(recovery)=&mut self.recovery {
                     ui.label(RichText::new("Recupero automatico").strong());
@@ -87,7 +92,11 @@ impl Studio {
             ctx.request_repaint();
         }
         self.ui.settings_open = open && !close;
+        if !self.ui.settings_open || chosen != appearance::ThemeMode::Glass {
+            optics::flush(ctx);
+        }
         if let Some(window) = response {
+            sheet.finish(window.response.rect);
             appearance::record_region(ctx, window.response.rect, 14., glass::Role::Floating);
         }
     }

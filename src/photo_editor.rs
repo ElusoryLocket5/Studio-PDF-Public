@@ -1523,9 +1523,16 @@ impl Studio {
         let available = ctx.content_rect().size();
         let width = (available.x - 48.).clamp(660., 1220.);
         let height = (available.y - 64.).clamp(450., 860.);
+        let mut sheet = lens::Sheet::new(
+            ctx,
+            Frame::window(&ctx.style())
+                .fill(appearance::palette(ctx).panel)
+                .inner_margin(16.),
+        );
         let modal = Modal::new(Id::new("editor-fotografia"))
-            .frame(Frame::window(&ctx.style()).fill(appearance::palette(ctx).panel).inner_margin(16.))
+            .frame(sheet.frame)
             .show(ctx, |ui| {
+                sheet.begin(ui);
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.heading("Editor foto");
@@ -1557,6 +1564,7 @@ impl Studio {
                 ui.separator();
                 state.footer(ui,&mut outcome);
             });
+        sheet.finish(modal.response.rect);
         appearance::record_region(ctx, modal.response.rect, 12., glass::Role::Floating);
         match outcome {
             Outcome::Cancel => {

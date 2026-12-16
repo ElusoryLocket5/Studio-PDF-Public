@@ -120,8 +120,18 @@ fn glass_command(
     } else {
         Color32::from_rgb(232, 230, 228)
     };
-    appearance::glass_surface(p, r, radius, base);
-    if enabled && (selected || pressed || hover > 0.) {
+    let tinted = enabled && (selected || pressed);
+    appearance::glass_surface(
+        p,
+        r,
+        radius,
+        if tinted && lens::available(p.ctx()) {
+            colors.selected
+        } else {
+            base
+        },
+    );
+    if enabled && (selected || pressed || hover > 0.) && !lens::available(p.ctx()) {
         let overlay = if selected || pressed {
             colors.selected
         } else {
@@ -129,6 +139,13 @@ fn glass_command(
         };
         p.rect_filled(r, CornerRadius::same(radius.round() as u8), overlay);
         appearance::glass_edge(p, r, radius);
+    }
+    if enabled && lens::available(p.ctx()) && hover > 0. && !tinted {
+        p.rect_filled(
+            r,
+            CornerRadius::same(radius.round() as u8),
+            colors.hover.gamma_multiply(hover * 0.49),
+        );
     }
     if !enabled {
         p.rect_stroke(
@@ -301,6 +318,9 @@ impl Studio {
                     0,
                     appearance::color(ctx, TOPBAR, colors.toolbar),
                 );
+                if is_glass {
+                    lens::toolbar(&p, box_at(0., 0., w, height));
+                }
                 let logo = box_at(x, 7., 34., 34.);
                 let brand = self.ui.brand.get_or_insert_with(|| {
                     let icon = app_icon();
@@ -1722,12 +1742,14 @@ impl Studio {
                     .movable(false)
                     .show(ctx, |ui| {
                         let is_glass = appearance::current(ctx) == appearance::ThemeMode::Glass;
+                        let lens_slot = lens::available(ctx).then(|| ui.painter().add(Shape::Noop));
+                        let panel = appearance::palette(ctx).panel;
                         let toolbar = Frame::new()
-                            .fill(appearance::color(
-                                ctx,
-                                WHITE,
-                                appearance::palette(ctx).panel,
-                            ))
+                            .fill(if lens_slot.is_some() {
+                                Color32::TRANSPARENT
+                            } else {
+                                appearance::color(ctx, WHITE, panel)
+                            })
                             .stroke((
                                 1_f32,
                                 appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
@@ -1870,7 +1892,14 @@ impl Studio {
                                     }
                                 });
                             });
-                        appearance::glass_edge(ui.painter(), toolbar.response.rect, 18.);
+                        if let Some(slot) = lens_slot {
+                            ui.painter().set(
+                                slot,
+                                lens::underlay(ui.painter(), toolbar.response.rect, 18., panel),
+                            );
+                        } else {
+                            appearance::glass_edge(ui.painter(), toolbar.response.rect, 18.);
+                        }
                         appearance::record_region(
                             ctx,
                             toolbar.response.rect,
@@ -1925,7 +1954,9 @@ impl Studio {
         let reveal = appearance::transition(ctx, "dialog", dialog_key);
         if let Some(d) = &mut self.ui.dialog {
             let mut cancel = false;
-            let modal = Modal::new(Id::new("dialogo")).show(ctx, |ui| {
+            let mut sheet = lens::Sheet::new(ctx, Frame::popup(&ctx.style()));
+            let modal = Modal::new(Id::new("dialogo")).frame(sheet.frame).show(ctx, |ui| {
+                sheet.begin(ui);
                 ui.multiply_opacity(0.65+0.35*reveal);
                 let width=if matches!(d.cmd,"review_compare"|"review_comments"){(ctx.content_rect().width()-70.).clamp(480.,760.)}else{480.};
                 ui.set_width(width);
@@ -2081,6 +2112,7 @@ impl Studio {
                 ui.separator();
                 cancel |= workflows::dialog_footer(ui, d, act);
             });
+            sheet.finish(modal.response.rect);
             if cancel
                 || (modal.should_close() && !d.extra.comments.as_ref().is_some_and(|c| c.dirty()))
             {
