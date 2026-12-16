@@ -273,7 +273,7 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
     ui.separator();
     workflows::section_title(ui, "Operazione");
     for (i, (label, _, _)) in OPERATIONS.iter().enumerate() {
-        ui.radio_value(&mut d.extra.choice, i, *label);
+        crate::preferences::radio(ui, &mut d.extra.choice, i, *label);
     }
     ui.small(match d.extra.choice {
         0=>"Crea una copia solo se il PDF diventa più piccolo. Le immagini mantengono la risoluzione.",
