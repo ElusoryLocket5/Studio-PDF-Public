@@ -107,6 +107,10 @@ Le miniature si caricano in piccoli gruppi in background sui PDF non cifrati, co
 
 Liquid Glass ora piega e ingrandisce il contenuto dell’app, con dispersione RGB sui bordi. In Impostazioni → Aspetto trovi Luce, Rifrazione, Profondità, Dispersione, Satinatura e Apertura, con anteprima e ripristino. La scrivania resta nascosta. I comandi conservano posizione e nome e il recupero ricorda la barra delle miniature o dei segnalibri per le sessioni create da questa versione.
 
+### 2.0.2
+
+Pagine e Segnalibri ora si trovano sotto le schede. L’icona ⓘ apre le proprietà del documento. In Liquid Glass le categorie hanno bordi a capsula, i pulsanti con sola icona sono circolari e gli strumenti hanno più spazio tra icone, bordi e scritte.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
