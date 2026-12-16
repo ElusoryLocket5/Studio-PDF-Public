@@ -301,13 +301,14 @@ pub(super) fn directory() -> Result<PathBuf> {
         {
             return Err("La cartella della sessione di prova deve essere assoluta.".into());
         }
-        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e-080");
+        // The build machine's workspace must never be embedded in a release.
+        #[cfg(debug_assertions)]
+        if path.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/e2e-080")) {
+            return Ok(path);
+        }
         let temporary = env::temp_dir();
-        if !path.starts_with(&workspace)
-            && !path.starts_with(&temporary)
-            && !path.starts_with("/private/tmp")
-        {
-            return Err("Sessione di prova consentita solo in target/e2e-080 o nella cartella temporanea del sistema.".into());
+        if !path.starts_with(&temporary) && !path.starts_with("/private/tmp") {
+            return Err("Usa la cartella temporanea del sistema per la sessione di prova.".into());
         }
         return Ok(path);
     }
