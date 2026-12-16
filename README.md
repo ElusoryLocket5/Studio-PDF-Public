@@ -87,6 +87,10 @@ Excel riceve una scheda Dati con tabelle filtrabili, importi e percentuali. In P
 
 OCR locale per pagina, intervallo o area da tracciare e ripetere su più pagine. Puoi regolare lingua, orientamento, contrasto e risoluzione, copiare il testo, creare un PDF ricercabile o esportare in Excel le colonne riconosciute. Verifica le celle in anteprima.
 
+### 1.7.0
+
+Confronta due schede anche con modifiche in corso. Le pagine corrispondenti vengono affiancate e le differenze di testo e immagine evidenziate. In Commento → Avanzato puoi cercare, filtrare, rispondere, impostare lo stato ed esportare il riepilogo in TSV.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
