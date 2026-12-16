@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.12/Studio-PDF-2.0.12-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.12 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.13/Studio-PDF-2.0.13-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.13 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.0.13
+
+In Modifica, fai doppio clic sui dati salvati in un blocco di solo testo per correggerli. Puoi anche spostare il blocco, ridimensionarlo o eliminarlo. Studio PDF controlla che il resto della pagina rimanga invariato e conserva le altre copie di uno stesso blocco. I contenuti misti, nascosti o con ritagli non isolabili restano protetti.
+
+In Modulistica → Firma, il riquadro vuoto mostra l’etichetta scelta. Selezionalo per spostarlo con il mouse o con le frecce e per ridimensionarlo. Il doppio clic consente di rinominarlo. Le firme digitali già applicate restano protette.
 
 ### 2.0.12
 
