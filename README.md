@@ -17,6 +17,10 @@ Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision
 
 Il pulsante ¶ e il menu Paragrafo permettono di includere righe vicine, regolare larghezza, allineamento e interlinea e vedere l’anteprima. Puoi scegliere un font compatibile quando quello del PDF è incompleto. Ogni blocco usa uno stile uniforme e resta sulla stessa pagina.
 
+### 0.9.1
+
+Nell’editor foto trovi regolazioni di luce e colore, maschere, confronto con l’originale, raddrizzamento e correzione prospettica. Rimuovi oggetto interpola i colori vicini ed è adatto a piccoli difetti. È disponibile anche l’apertura di immagini HEIC e HEIF.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
