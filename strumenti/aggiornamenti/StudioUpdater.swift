@@ -3,6 +3,7 @@
 import AppKit
 import Foundation
 import Sparkle
+import UserNotifications
 
 private func failure(_ text: String) -> NSError {
     NSError(domain: "StudioPDFUpdates", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
@@ -115,6 +116,82 @@ private protocol PublicUpdateController: AnyObject {
 }
 extension SPUUpdater: PublicUpdateController {}
 
+// All state transitions happen on the main queue. A permission dialog can
+// outlive the offer, so validate its build again before posting anything.
+private struct NoticeState {
+    var sent: UInt64
+    var pending: UInt64?
+    mutating func begin(_ build: UInt64) -> Bool {
+        guard build > sent, pending != build else { return false }
+        pending = build
+        return true
+    }
+    mutating func finish(_ build: UInt64, delivered: Bool) -> Bool {
+        guard pending == build else { return false }
+        pending = nil
+        if delivered { sent = build }
+        return delivered
+    }
+}
+
+private final class UpdateReminder: NSObject, UNUserNotificationCenterDelegate {
+    private static let identifier = "studio-pdf.update"
+    private static let lastBuild = "StudioPDFLastUpdateNotificationBuild"
+    private let center = UNUserNotificationCenter.current()
+    private var state = NoticeState(sent: UInt64(UserDefaults.standard.string(forKey: lastBuild) ?? "") ?? 0)
+    private let showOffer: () -> Void
+
+    init(showOffer: @escaping () -> Void) {
+        self.showOffer = showOffer
+        super.init()
+        center.delegate = self
+    }
+
+    func announce(_ build: UInt64, version: String) {
+        guard state.begin(build) else { return }
+        // macOS prompts only while authorization is undetermined. Subsequent
+        // checks honor the user's choice, including changes in System Settings.
+        center.requestAuthorization(options: [.alert]) { [weak self] granted, error in
+            DispatchQueue.main.async {
+                guard let self, self.state.pending == build else { return }
+                guard granted, error == nil else { self.state.pending = nil; return }
+                let content = UNMutableNotificationContent()
+                content.title = "È disponibile Studio PDF \(version)"
+                content.body = "Fai clic per vedere le novità e scegliere quando aggiornare."
+                let request = UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil)
+                self.center.add(request) { [weak self] error in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if self.state.finish(build, delivered: error == nil) {
+                            UserDefaults.standard.set(String(build), forKey: Self.lastBuild)
+                        } else if error == nil, self.state.pending == nil, self.state.sent < build {
+                            // The user skipped or installed the update during delivery.
+                            self.clear()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    func clear() {
+        state.pending = nil
+        center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion(notification.request.identifier == Self.identifier ? [.banner, .list] : [])
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completion: @escaping () -> Void) {
+        guard response.notification.request.identifier == Self.identifier,
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { completion(); return }
+        DispatchQueue.main.async { [weak self] in
+            self?.showOffer()
+            completion()
+        }
+    }
+}
+
 private final class Bridge: NSObject, SPUUpdaterDelegate {
     static let shared = Bridge()
     var status = "Aggiornamenti pubblici: nessun account o token richiesto."
@@ -132,6 +209,8 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private let factory: ((Bridge) -> PublicUpdateController)?
     private let showInformation: (String) -> Void
     private var controller: PublicUpdateController?
+    private var reminder: UpdateReminder?
+    private var backgroundCheck = false
     private var manual = false
     // Launch and manual checks can race the CDN cache just after publication. Only the
     // fixed public URL may receive this time bucket, shared by every Mac.
@@ -194,6 +273,16 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             native.sendsSystemProfile = false
             native.httpHeaders = [:]
             updater = native
+            if Bundle.main.bundleURL.pathExtension == "app" {
+                reminder = UpdateReminder { [weak self, weak native] in
+                    // Focus the existing Sparkle session or recheck a deferred
+                    // offer. A notification never counts as install consent.
+                    guard let self, self.updateAvailable, !self.presentingSettings,
+                          native?.canCheckForUpdates == true else { return }
+                    NSApp.activate(ignoringOtherApps: true)
+                    self.check()
+                }
+            }
         }
         controller = updater
         do { try updater.start() }
@@ -229,6 +318,9 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         showInformation("Gli aggiornamenti di Studio PDF sono pubblici e firmati. Non occorrono account, token GitHub o autorizzazioni al Portachiavi.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nAll’apertura Studio PDF verifica se ci sono novità. Se rimandi, puoi riaprire l’avviso con il pulsante «!» oppure con Verifica aggiornamenti…")
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        backgroundCheck = updateCheck == .updatesInBackground
+    }
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
         guard PublicUpdatePolicy.configurationAllowed(metadata()), PublicUpdatePolicy.itemAllowed(item) else {
             throw failure("Aggiornamento rifiutato: servono una release del repository pubblico previsto e una firma Ed25519 valida.")
@@ -295,6 +387,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private func noOffer() {
         guard !terminating else { return }
         hasOffer = false
+        reminder?.clear()
         status = "Verifica completata: nessun aggiornamento disponibile."; stateChanged()
     }
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
@@ -313,6 +406,9 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         }
         hasOffer = true
         status = "È disponibile Studio PDF \(item.displayVersionString)."; stateChanged()
+        if backgroundCheck, controller?.automaticallyChecksForUpdates == true, updateAvailable {
+            reminder?.announce(remote, version: item.displayVersionString)
+        }
     }
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
         recordChoice(choice)
@@ -322,12 +418,22 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         // "Skip this version" and avoid offering a second installation.
         guard !terminating, choice == .install || choice == .skip else { return }
         hasOffer = false
+        reminder?.clear()
         status = choice == .skip ? "Hai scelto di ignorare questa versione." : "Aggiornamento in corso."
         stateChanged()
     }
 
     static func policyProbe() -> Bool {
         guard InstallConsent.probe() else { return false }
+        // This probe must never initialize the system notification center.
+        var noticesState = NoticeState(sent: 27)
+        guard !noticesState.begin(27), noticesState.begin(28), !noticesState.begin(28),
+              !noticesState.finish(28, delivered: false), noticesState.begin(28),
+              noticesState.finish(28, delivered: true), !noticesState.begin(28),
+              noticesState.begin(29), noticesState.begin(30),
+              !noticesState.finish(29, delivered: true), noticesState.pending == 30 else { return false }
+        noticesState.pending = nil
+        guard !noticesState.finish(30, delivered: true), noticesState.sent == 28 else { return false }
         let signature = Data(repeating: 0, count: 64).base64EncodedString()
         let key = Data(repeating: 1, count: 32).base64EncodedString()
         let info: [String: Any] = ["StudioPDFUpdateChannel": "public", "CFBundleIdentifier": "local.studiopdf.pilot", "CFBundleVersion": "27",
@@ -435,6 +541,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             guard rejected.starts == 0, rejected.checks == 0, rejected.backgroundChecks == 0, !bad.updateAvailable else { return false }
         }
         return bridge.responds(to: NSSelectorFromString("updaterShouldPromptForPermissionToCheckForUpdates:"))
+            && bridge.responds(to: #selector(SPUUpdaterDelegate.updater(_:mayPerform:)))
             && bridge.responds(to: NSSelectorFromString("updater:didFindValidUpdate:"))
             && bridge.responds(to: NSSelectorFromString("updater:userDidMakeChoice:forUpdate:state:"))
             && bridge.responds(to: NSSelectorFromString("updater:willInstallUpdateOnQuit:immediateInstallationBlock:"))
