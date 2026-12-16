@@ -111,6 +111,10 @@ Liquid Glass ora piega e ingrandisce il contenuto dell’app, con dispersione RG
 
 Pagine e Segnalibri ora si trovano sotto le schede. L’icona ⓘ apre le proprietà del documento. In Liquid Glass le categorie hanno bordi a capsula, i pulsanti con sola icona sono circolari e gli strumenti hanno più spazio tra icone, bordi e scritte.
 
+### 2.0.3
+
+Corretto lo spostamento delle foto che poteva annerire celle e campi o spostare altri elementi. Il trascinamento agisce sulla foto in primo piano e rispetta i gruppi espliciti. Studio PDF controlla l’aspetto della pagina prima di confermare la modifica e la annulla se rileva alterazioni estranee. La disposizione dei comandi resta invariata.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
