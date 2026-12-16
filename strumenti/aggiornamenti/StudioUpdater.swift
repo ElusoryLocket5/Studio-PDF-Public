@@ -109,6 +109,8 @@ private final class OneClickUserDriver: SPUStandardUserDriver {
 
 private protocol PublicUpdateController: AnyObject {
     func start() throws
+    var automaticallyChecksForUpdates: Bool { get }
+    func checkForUpdatesInBackground()
     func checkForUpdates()
 }
 extension SPUUpdater: PublicUpdateController {}
@@ -131,22 +133,24 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private let showInformation: (String) -> Void
     private var controller: PublicUpdateController?
     private var manual = false
-    // Manual checks can race the CDN cache just after publication. Only the
+    // Launch and manual checks can race the CDN cache just after publication. Only the
     // fixed public URL may receive this time bucket, shared by every Mac.
     // The pinned plist URL, signed feed checks and archive rules stay unchanged.
-    private var manualRefresh: (expires: TimeInterval, bucket: Int64)?
+    private var feedRefresh: (expires: TimeInterval, bucket: Int64)?
     private func requestFreshFeed(uptime: TimeInterval, time: TimeInterval) {
-        manualRefresh = (uptime + 60, Int64(time / 10))
+        feedRefresh = (uptime + 60, Int64(time / 10))
     }
     private func currentFeed(uptime: TimeInterval) -> String {
         let base = PublicUpdatePolicy.feed.absoluteString
-        guard let refresh = manualRefresh, uptime < refresh.expires else { return base }
+        guard let refresh = feedRefresh, uptime < refresh.expires else { return base }
         return base + "?refresh=\(refresh.bucket)"
     }
     private var presentingSettings = false
     private var started = false
     private var terminating = false
     var installPending: Bool { pendingInstall != nil || pendingOnQuit != nil }
+    private var hasOffer = false
+    var updateAvailable: Bool { hasOffer && !installPending && !terminating }
 
     init(metadata: @escaping () -> [String: Any] = { Bundle.main.infoDictionary ?? [:] },
          factory: ((Bridge) -> PublicUpdateController)? = nil,
@@ -199,8 +203,17 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             stateChanged(); return
         }
         status = "Aggiornamenti pubblici attivi. Nessun account o token richiesto."
+        // Sparkle expects a forced launch check in the same run-loop turn as
+        // start(). Its own scheduler continues to cover long-running sessions.
+        // A manual first check takes precedence and an opt-out stays respected.
+        if manual {
+            manual = false
+            updater.checkForUpdates()
+        } else if updater.automaticallyChecksForUpdates {
+            requestFreshFeed(uptime: ProcessInfo.processInfo.systemUptime, time: Date().timeIntervalSince1970)
+            updater.checkForUpdatesInBackground()
+        }
         stateChanged()
-        if manual { manual = false; updater.checkForUpdates() }
     }
     func check() {
         guard !terminating else { return }
@@ -213,7 +226,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         presentingSettings = true
         safeToRelaunch = false; quitRequested = false
         defer { presentingSettings = false; stateChanged() }
-        showInformation("Gli aggiornamenti di Studio PDF sono pubblici e firmati. Non occorrono account, token GitHub o autorizzazioni al Portachiavi.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nUsa Verifica aggiornamenti… per cercare una nuova versione.")
+        showInformation("Gli aggiornamenti di Studio PDF sono pubblici e firmati. Non occorrono account, token GitHub o autorizzazioni al Portachiavi.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nAll’apertura Studio PDF verifica se ci sono novità. Se rimandi, puoi riaprire l’avviso con il pulsante «!» oppure con Verifica aggiornamenti…")
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
@@ -266,24 +279,58 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         guard !terminating else { return }
+        // Sparkle also reports a completed check with no offer as SUNoUpdateError.
+        let detail = error as NSError
+        if detail.domain == SUSparkleErrorDomain, detail.code == SUError.noUpdateError.rawValue {
+            noOffer()
+            return
+        }
         pendingOnQuit = nil; pendingInstall = nil; quitRequested = false
         status = "Verifica non riuscita: controlla la connessione o riprova più tardi."
         stateChanged()
     }
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+        noOffer()
+    }
+    private func noOffer() {
         guard !terminating else { return }
+        hasOffer = false
         status = "Verifica completata: nessun aggiornamento disponibile."; stateChanged()
     }
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        considerOffer(item)
+    }
+    private func considerOffer(_ item: SUAppcastItem) {
         guard !terminating else { return }
+        // Only Sparkle's valid-update callback can create a badge. Never infer
+        // it from a status message, URL or unverified appcast contents.
+        let info = metadata()
+        guard PublicUpdatePolicy.configurationAllowed(info), PublicUpdatePolicy.itemAllowed(item),
+              let build = info["CFBundleVersion"] as? String, let local = UInt64(build),
+              let remote = UInt64(item.versionString), remote > local else {
+            noOffer()
+            return
+        }
+        hasOffer = true
         status = "È disponibile Studio PDF \(item.displayVersionString)."; stateChanged()
+    }
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        recordChoice(choice)
+    }
+    private func recordChoice(_ choice: SPUUserUpdateChoice) {
+        // "Remind me later" leaves the in-app shortcut accessible. Respect
+        // "Skip this version" and avoid offering a second installation.
+        guard !terminating, choice == .install || choice == .skip else { return }
+        hasOffer = false
+        status = choice == .skip ? "Hai scelto di ignorare questa versione." : "Aggiornamento in corso."
+        stateChanged()
     }
 
     static func policyProbe() -> Bool {
         guard InstallConsent.probe() else { return false }
         let signature = Data(repeating: 0, count: 64).base64EncodedString()
         let key = Data(repeating: 1, count: 32).base64EncodedString()
-        let info: [String: Any] = ["StudioPDFUpdateChannel": "public", "CFBundleIdentifier": "local.studiopdf.pilot",
+        let info: [String: Any] = ["StudioPDFUpdateChannel": "public", "CFBundleIdentifier": "local.studiopdf.pilot", "CFBundleVersion": "27",
             "SUFeedURL": PublicUpdatePolicy.feed.absoluteString, "SUPublicEDKey": key,
             "SURequireSignedFeed": true, "SUVerifyUpdateBeforeExtraction": true,
             "SURequireFeedBundleIdentifier": true, "SUSignedFeedFailureExpirationInterval": 0]
@@ -317,8 +364,10 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         PublicUpdatePolicy.stripAuthentication(request)
         guard !request.httpShouldHandleCookies, ["Authorization", "Proxy-Authorization", "Cookie"].allSatisfy({ request.value(forHTTPHeaderField: $0) == nil }) else { return false }
         final class Fake: PublicUpdateController {
-            var starts = 0, checks = 0
+            var starts = 0, checks = 0, backgroundChecks = 0
+            var automaticallyChecksForUpdates = true
             func start() { starts += 1 }
+            func checkForUpdatesInBackground() { backgroundChecks += 1 }
             func checkForUpdates() { checks += 1 }
         }
         let fake = Fake(); var notices = 0, quits = 0, installed = 0, changes = 0
@@ -333,9 +382,21 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         bridge.requestFreshFeed(uptime: 1, time: 123450)
         guard bridge.currentFeed(uptime: 2) == fixedFeed + "?refresh=12345",
               bridge.currentFeed(uptime: 61) == fixedFeed else { return false }
-        bridge.start(); bridge.start(); bridge.check(); bridge.settings(); bridge.sync(false)
+        bridge.start(); bridge.start()
         guard bridge.currentFeed(uptime: ProcessInfo.processInfo.systemUptime).hasPrefix(fixedFeed + "?refresh="),
-              fake.starts == 1, fake.checks == 1, notices == 1, changes > 0, !bridge.safeToRelaunch else { return false }
+              fake.starts == 1, fake.backgroundChecks == 1, fake.checks == 0, !bridge.updateAvailable else { return false }
+        bridge.considerOffer(item)
+        bridge.recordChoice(.dismiss)
+        guard bridge.updateAvailable, !bridge.installPending else { return false }
+        bridge.recordChoice(.skip)
+        guard !bridge.updateAvailable else { return false }
+        bridge.considerOffer(item); bridge.noOffer()
+        guard !bridge.updateAvailable else { return false }
+        bridge.considerOffer(item); bridge.recordChoice(.install)
+        guard !bridge.updateAvailable else { return false }
+        bridge.check(); bridge.settings(); bridge.sync(false)
+        guard bridge.currentFeed(uptime: ProcessInfo.processInfo.systemUptime).hasPrefix(fixedFeed + "?refresh="),
+              fake.starts == 1, fake.backgroundChecks == 1, fake.checks == 1, notices == 1, changes > 0, !bridge.safeToRelaunch else { return false }
         bridge.postponeInstallation { installed += 1 }
         bridge.sync(false); guard quits == 0 && installed == 0 else { return false }
         bridge.sync(true); bridge.sync(true)
@@ -347,7 +408,21 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         let immediate = Bridge(metadata: { info }, factory: { _ in initialCheck }, information: { _ in })
         immediate.check()
         immediate.start()
-        guard initialCheck.starts == 1, initialCheck.checks == 1 else { return false }
+        guard initialCheck.starts == 1, initialCheck.checks == 1, initialCheck.backgroundChecks == 0 else { return false }
+        let disabled = Fake()
+        disabled.automaticallyChecksForUpdates = false
+        let optedOut = Bridge(metadata: { info }, factory: { _ in disabled })
+        optedOut.start()
+        guard disabled.backgroundChecks == 0 else { return false }
+        optedOut.check()
+        guard disabled.checks == 1 else { return false }
+        for build in ["28", "29", "invalid"] {
+            var localInfo = info
+            localInfo["CFBundleVersion"] = build
+            let current = Bridge(metadata: { localInfo }, factory: { _ in Fake() })
+            current.considerOffer(item)
+            guard !current.updateAvailable else { return false }
+        }
         let onQuit = Bridge(metadata: { info }, factory: { _ in Fake() }, information: { _ in })
         onQuit.pendingOnQuit = { installed += 100 }
         onQuit.sync(true)
@@ -356,9 +431,12 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             let rejected = Fake()
             let bad = Bridge(metadata: { invalidInfo }, factory: { _ in rejected }, information: { _ in })
             bad.start(); bad.check(); bad.sync(true)
-            guard rejected.starts == 0, rejected.checks == 0 else { return false }
+            bad.considerOffer(item)
+            guard rejected.starts == 0, rejected.checks == 0, rejected.backgroundChecks == 0, !bad.updateAvailable else { return false }
         }
         return bridge.responds(to: NSSelectorFromString("updaterShouldPromptForPermissionToCheckForUpdates:"))
+            && bridge.responds(to: NSSelectorFromString("updater:didFindValidUpdate:"))
+            && bridge.responds(to: NSSelectorFromString("updater:userDidMakeChoice:forUpdate:state:"))
             && bridge.responds(to: NSSelectorFromString("updater:willInstallUpdateOnQuit:immediateInstallationBlock:"))
             && bridge.responds(to: NSSelectorFromString("updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:"))
     }
@@ -370,6 +448,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
 @_cdecl("studio_updater_sync") public func studioUpdaterSync(_ clean: Bool) { precondition(Thread.isMainThread); Bridge.shared.sync(clean) }
 @_cdecl("studio_updater_prepare_to_quit") public func studioUpdaterPrepareToQuit() -> Bool { precondition(Thread.isMainThread); return Bridge.shared.prepareToQuit() }
 @_cdecl("studio_updater_install_pending") public func studioUpdaterInstallPending() -> Bool { precondition(Thread.isMainThread); return Bridge.shared.installPending }
+@_cdecl("studio_updater_available") public func studioUpdaterAvailable() -> Bool { precondition(Thread.isMainThread); return Bridge.shared.updateAvailable }
 @_cdecl("studio_updater_status") public func studioUpdaterStatus(_ output: UnsafeMutablePointer<CChar>?, _ capacity: Int) -> Int {
     precondition(Thread.isMainThread)
     let data = Array(Bridge.shared.status.utf8CString)
