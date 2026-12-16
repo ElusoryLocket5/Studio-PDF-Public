@@ -68,6 +68,7 @@ enum Operation {
         opacity: f32,
     },
     Background,
+    UniformBackground,
     Undo,
     Redo,
 }
@@ -308,9 +309,12 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
             Tool::Crop | Tool::ColorErase => Ok(()),
         },
         Operation::Background => {
-            let mask = photo_background::remove_background(editor.image())?;
-            editor.apply_mask(&mask)
+            let mask = photo_background::remove_background(editor.image()).map_err(|e| {
+                format!("{e} Se lo sfondo è a tinta unita, prova «Sfondo uniforme».")
+            })?;
+            editor.apply_foreground_mask(&mask)
         }
+        Operation::UniformBackground => editor.remove_uniform_background(),
         Operation::Undo => {
             editor.undo();
             Ok(())
@@ -1022,9 +1026,10 @@ impl PhotoEditor {
         if button(ui, "Rimuovi sfondo automaticamente", self.crop.is_none()) {
             self.queue(&ctx, Operation::Background);
         }
-        ui.label(
-            RichText::new("Ripristina bordi recupera le parti cancellate dalla maschera.").small(),
-        );
+        if button(ui, "Sfondo uniforme", self.crop.is_none()) {
+            self.queue(&ctx, Operation::UniformBackground);
+        }
+        ui.small("Elimina la tinta unita a partire dai margini. Usa «Ripristina bordi» per recuperare i dettagli.");
         ui.label(RichText::new("Rifinisci il bordo").strong());
         ui.horizontal_wrapped(|ui| {
             for (edge, label) in [
@@ -1772,6 +1777,58 @@ mod tests {
             ]);
             self.frame(vec![]);
         }
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn uniform_background_is_previewed_locally_and_cancelled_without_pdf_changes() -> Result<()> {
+        let mut pilot = Pilot::new()?;
+        let image = DynamicImage::ImageRgba8(::image::RgbaImage::from_fn(160, 80, |x, y| {
+            if (30..130).contains(&x) && (20..60).contains(&y) {
+                ::image::Rgba([0, 70, 120, 255])
+            } else {
+                ::image::Rgba([255; 4])
+            }
+        }));
+        pilot.studio.insert_image(
+            &pilot.ctx,
+            &image,
+            studio_pdf::image_layout::ImageInfo::from_image(&image),
+        )?;
+        let original = pilot.studio.current().history.current().clone();
+        pilot.frame(vec![]);
+        pilot.frame(vec![]);
+        pilot.click("Apri editor foto");
+        pilot.ready();
+        pilot.click("Sfondo uniforme");
+        pilot.ready();
+        let state = pilot.studio.ui.photo_editor.as_ref().unwrap();
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let photo = state.working.as_ref().unwrap().image();
+        assert_eq!(photo.get_pixel(0, 0)[3], 0);
+        assert_eq!(photo.get_pixel(80, 40).0, [0, 70, 120, 255]);
+        pilot.key(Key::Z, Modifiers::COMMAND);
+        pilot.ready();
+        assert_eq!(
+            pilot
+                .studio
+                .ui
+                .photo_editor
+                .as_ref()
+                .unwrap()
+                .working
+                .as_ref()
+                .unwrap()
+                .image(),
+            &image.to_rgba8()
+        );
+        pilot.click("Annulla foto");
+        assert!(pilot.studio.ui.photo_editor.is_none());
+        assert!(Arc::ptr_eq(
+            &original,
+            pilot.studio.current().history.current()
+        ));
+        Ok(())
     }
 
     #[test]

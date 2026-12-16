@@ -73,9 +73,14 @@ fn swatch(ui: &mut Ui, name: &str, rgb: Rgb, active: bool) -> bool {
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, name));
     let fill = color(rgb);
+    let round = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
+        11
+    } else {
+        6
+    };
     ui.painter().rect(
         rect,
-        6,
+        round,
         fill,
         (1., contrast(fill).gamma_multiply(0.18)),
         StrokeKind::Inside,
@@ -83,7 +88,7 @@ fn swatch(ui: &mut Ui, name: &str, rgb: Rgb, active: bool) -> bool {
     if response.hovered() || response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(1.),
-            7,
+            round + 1,
             (2., appearance::ui_color(ui.ctx(), BLUE)),
             StrokeKind::Outside,
         );
@@ -242,9 +247,10 @@ impl Studio {
             .on_hover_text("Dimensione carattere (pt)");
             let (size_rect, size_menu) = ui.allocate_exact_size(vec2(18., 26.), Sense::click());
             icon(ui.painter(), "down", size_rect.center(), 12., SLATE);
-            Popup::menu(&size_menu)
-                .id(ui.id().with("dimensioni-carattere"))
-                .show(|ui| {
+            lens::menu(
+                ui,
+                Popup::menu(&size_menu).id(ui.id().with("dimensioni-carattere")),
+                |ui| {
                     for size in SIZES {
                         if ui
                             .selectable_label(style.size == size, format!("{size:.0}"))
@@ -254,7 +260,8 @@ impl Studio {
                             ui.close();
                         }
                     }
-                });
+                },
+            );
             size_menu.on_hover_text("Dimensioni del carattere");
             for (increase, label, tip) in [
                 (true, "A⁺", "Aumenta dimensione carattere"),
@@ -336,15 +343,18 @@ impl Studio {
         icon(ui.painter(), "down", arrow.center(), 12., SLATE);
         #[cfg(test)]
         interaction::record(ui, "marker-color", arrow);
-        Popup::menu(&menu)
-            .id(ui.id().with("colore-evidenziatore"))
-            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+        lens::menu(
+            ui,
+            Popup::menu(&menu)
+                .id(ui.id().with("colore-evidenziatore"))
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside),
+            |ui| {
                 if let Some(rgb) = highlight_picker(ui, highlight_rgb) {
                     highlight_rgb = rgb;
                     marks[0] = true;
                 }
-            });
+            },
+        );
         menu.on_hover_text("Colore evidenziatore");
         let (rect, color_response) = ui.allocate_exact_size(vec2(29., 27.), Sense::click());
         #[cfg(test)]
@@ -364,14 +374,17 @@ impl Studio {
             (1., contrast(selected_color).gamma_multiply(0.25)),
             StrokeKind::Inside,
         );
-        Popup::menu(&color_response)
-            .id(ui.id().with("colore-carattere"))
-            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+        lens::menu(
+            ui,
+            Popup::menu(&color_response)
+                .id(ui.id().with("colore-carattere"))
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside),
+            |ui| {
                 if let Some(rgb) = picker(ui, style.rgb, false) {
                     style.rgb = rgb;
                 }
-            });
+            },
+        );
         color_response.on_hover_text("Colore carattere");
         let after = InlineStyle {
             style,

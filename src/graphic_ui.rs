@@ -128,6 +128,7 @@ impl Studio {
             .frame(Frame::new().fill(appearance::color(ctx,Color32::from_rgb(248,248,250),appearance::palette(ctx).panel))
                 .inner_margin(Margin{left:16,right:45,top:16,bottom:16}))
             .show(ctx,|ui|{
+                appearance::inspector(ui);
                 let _slide=appearance::slide(ui,reveal,vec2(9.,0.));
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y=9.;

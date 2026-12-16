@@ -512,49 +512,27 @@ impl Engine {
             return Err("Pagina o testo non valido per la sostituzione su una riga.".into());
         }
         let doc = self.editable(bytes)?;
-        let mut target = doc.pages().get(page)?;
+        let target = doc.pages().get(page)?;
         let mut matches = target
             .objects()
             .iter()
             .enumerate()
             .filter(|(_, o)| o.as_text_object().is_some_and(|text| text.text() == from));
-        let (index, mut object) = matches
+        let (index, object) = matches
             .next()
             .ok_or("Testo non trovato come singolo oggetto.")?;
         if matches.next().is_some() {
             return Err("Esistono più oggetti con lo stesso testo.".into());
         }
-        let lines = Lines::capture(&target, &[index])?;
-        let text = object.as_text_object_mut().ok_or("Oggetto non testuale.")?;
-        // T1: con un sottoinsieme Vera la rilettura tramite PDFium restituiva
-        // gli accenti corretti, mentre Poppler mostrava due quadratini.
-        // Finché non si controlla la mappa dei glifi, ammettiamo soltanto
-        // caratteri ASCII già osservati nello stesso oggetto incorporato.
+        let text = object.as_text_object().ok_or("Oggetto non testuale.")?;
         if text.font().is_embedded()? && to.chars().any(|c| !c.is_ascii() || !from.contains(c)) {
             return Err(
                 "Caratteri non verificabili nel font incorporato. Modifica scartata.".into(),
             );
         }
-        let occurrences = |p: &PdfPage<'_>, s: &str| {
-            p.objects()
-                .iter()
-                .filter(|o| o.as_text_object().is_some_and(|t| t.text() == s))
-                .count()
-        };
-        let expected = occurrences(&target, to) + 1;
-        text.set_text(to)?;
-        drop(object);
-        target.regenerate_content()?;
-        let bytes = font_resources::restore(doc.save_to_bytes()?)?;
-        // Un font incorporato parzialmente potrebbe perdere caratteri in scrittura.
-        let check = self.open(&bytes)?;
-        let saved = check.pages().get(page)?;
-        if occurrences(&saved, to) != expected || occurrences(&saved, from) != 0 {
-            return Err(
-                "Il testo riletto è diverso da quello richiesto. Modifica scartata.".into(),
-            );
-        }
-        lines.follow(self, Arc::from(bytes.as_slice()), page)
+        // Anche la sostituzione per stringa usa la modifica puntuale verificata.
+        // La riscrittura di tutta la pagina può perdere maschere e colori ICC.
+        self.edit_line(bytes, page, index, to, self.style_at(bytes, page, index)?)
     }
 
     pub fn select(&self, snapshot: &Snapshot, page: i32, rect: [f32; 4]) -> Result<Selection> {

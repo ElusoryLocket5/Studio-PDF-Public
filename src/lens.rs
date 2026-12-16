@@ -99,19 +99,19 @@ uniform vec3 style;      // mode (0 toolbar, 1 glass, 2 button), dark palette, t
 out vec4 outColor;
 float bell(float x){return exp(-x*x);}
 vec3 field(vec2 p,vec2 size){
-    // Soft folded satin in the opaque chrome. No content behind the window.
-    float x=p.x/size.x, y=1.-p.y/size.y;
-    float t=y+.44*sin(5.5*x-.62)+.72*x;
-    float v=.5+.5*cos(6.7*x-.9+1.3*y);
-    float peach=.4*bell((t-.53)*3.1)+.46*bell((x-.84)*6.5-y*1.1);
-    float plume=.56*bell((t-.60)*13.)+.24*bell((t-1.11)*12.);
-    float fold=bell((t-.64)*44.)+.65*bell((t-1.14)*28.);
-    float shade=bell((t-.70)*15.)+.55*bell((t-1.22)*15.);
-    vec3 pearl=mix(vec3(.79,.80,.83),vec3(.967,.94,.91),v);
-    vec3 warm=mix(pearl,vec3(1.,.64,.40),.84*peach+.31*plume);
-    vec3 ink=mix(vec3(.125,.127,.144),vec3(.27,.225,.21),v);
-    ink=mix(ink,vec3(.57,.295,.13),peach+.27*plume);
-    return mix(warm,ink,style.y)+(.10*fold+.055*plume-.07*shade)*(.33+lens.x);
+    // Two diffuse lights within the opaque toolbar. Sample only this field
+    // under controls, so neither the desktop nor a PDF can colour captions.
+    vec2 uv=vec2(p.x/size.x,1.-p.y/size.y);
+    float v=.5+.5*cos(4.4*uv.x+1.4*uv.y);
+    float left=bell(length((uv-vec2(.045,-.06))*vec2(4.9,1.42)));
+    float right=bell(length((uv-vec2(.95,.12))*vec2(4.55,1.35)));
+    float light=(.55+.45*lens.x)*(.75*left+.94*right);
+    float line=uv.y+.2*sin(5.1*uv.x)-.27;
+    vec3 pearl=mix(vec3(.837,.844,.865),vec3(.931,.921,.912),v);
+    vec3 ink=mix(vec3(.127,.131,.15),vec3(.206,.207,.22),v);
+    vec3 base=mix(pearl,ink,style.y);
+    vec3 warm=mix(vec3(1.,.794,.625),vec3(.477,.305,.212),style.y);
+    return mix(base,warm,light)+lens.x*(.044*bell(4.*line)+.026*bell(18.*line));
 }
 vec3 readAt(vec2 xy){
     vec2 s=clamp(xy-sourcePx.xy,vec2(.5),sourcePx.zw-.5);
@@ -151,9 +151,13 @@ void main(){
     vec2 bulge=p*min(vec2(1.),vec2(50.)/halfSize)*(.028+.14*lens.z);
     vec2 hit=gl_FragCoord.xy+pp*lens.y*(warp-bulge-thickness*bend*n);
     vec2 split=n*(pp*lens.w*(.58+.16*min(shortAxis,28.))*bend);
-    // Dialog centres remain solid, even over high-contrast document text.
-    bool sheet=shortAxis>45. && style.z>.79;
-    if(sheet && inside>=span){outColor=vec4(dye.rgb,1.);return;}
+    // Frosted cores are fully opaque under lettering and text fields.
+    // The thin optical rim is the only part that samples the layer below.
+    bool sheet=style.z>.79;
+    vec2 uv=local/extent;
+    float sheen=bell(length((uv-vec2(.15,1.))*vec2(2.3,3.8)));
+    vec3 base=dye.rgb+vec3(.034,.025,.019)*lens.x*sheen;
+    if(sheet && inside>=span){outColor=vec4(base,1.);return;}
     float blur=pp*(finish.x*finish.x*6.5+(sheet?1.65:0.));
     vec3 src=frosted(hit,blur);
     if(lens.w>0. && bend>.002){
@@ -161,15 +165,15 @@ void main(){
         src.b=frosted(hit+split,blur).b;
     }
     // Preserve foreground contrast over busy PDF pages without tinting the page.
-    bool button=style.x>1.5;
+    bool button=style.x>1.5 && style.x<2.5;
     float opacity=clamp(style.z+.18*finish.x-.24*rim,.12,.91);
-    if(sheet) opacity=1.-.33*rim*rim;
-    vec3 col=mix(src,dye.rgb,opacity);
+    if(sheet) opacity=1.-.23*rim*rim;
+    vec3 col=mix(src,base,opacity);
     float facing=dot(n,vec2(-.55,.835));
     float lip=bell((inside-.92)*1.58);
     float inner=bell((inside-2.65)*.78);
     float glow=pow(max(0.,facing),3.)+.66*pow(max(0.,-facing),5.);
-    float spec=lens.x*(lip*(.40+1.1*glow)+.15*rim*glow+.09*bell((p.y/halfSize.y-.7)*3.));
+    float spec=lens.x*(lip*(.28+.58*glow)+.10*rim*glow+.05*rim*bell((p.y/halfSize.y-.7)*3.));
     if(button) {
         // A single, fine bevel. Keep the actual refracted RGB samples, but
         // avoid stacking a synthetic rainbow, black stroke and bright lip
@@ -186,9 +190,9 @@ void main(){
         col=mix(col,vec3(1.),lens.x*(.36*glow*lip+.12*glow*rim));
     }else{
     col=mix(col,vec3(1.),clamp(spec,0.,.94));
-    col*=1.-lens.z*(.25*inner*(.58-.38*facing)+.095*rim);
+    col*=1.-lens.z*(.11*inner*(.58-.38*facing)+.052*rim);
     vec3 spectrum=cos(vec3(0.,2.094,4.189)+3.6*inside+4.*facing);
-    col+=lens.w*spectrum*(.125*inner+.068*lip)*rim;
+    col+=lens.w*spectrum*(.043*inner+.022*lip)*rim;
     }
     float coverage=smoothstep(0.,1.,inside*pp);
     outColor=vec4(clamp(col,0.,1.)*coverage,coverage);
@@ -380,6 +384,7 @@ impl Pipeline {
             dispersion,
             frost,
             splay,
+            ..
         } = params.settings;
         let [red, green, blue, _] = params.color.to_srgba_unmultiplied();
         let u = &self.locations;
@@ -445,6 +450,7 @@ enum Surface {
     Toolbar,
     Glass,
     Button,
+    Sample,
 }
 #[derive(Clone, Copy)]
 struct Params {
@@ -489,20 +495,16 @@ fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, kind: Surface) -> 
     let ctx = p.ctx();
     let colors = appearance::palette(ctx);
     let chrome = p.layer_id().order == egui::Order::Background && rect.bottom() <= 178.;
-    let tint = if fill == colors.selected {
-        0.72
+    let tint = if kind == Surface::Sample {
+        0.30
+    } else if !chrome {
+        1.0
+    } else if fill == colors.selected {
+        0.77
     } else if fill == colors.hover {
-        0.59
-    } else if chrome {
-        0.33
-    } else if fill == colors.panel || fill == colors.sidebar {
-        if rect.height() > 90. {
-            0.82
-        } else {
-            0.66
-        }
+        0.65
     } else {
-        0.35
+        0.44
     };
     let params = Params {
         settings: optics::current(ctx),
@@ -534,6 +536,9 @@ pub(super) fn toolbar(p: &Painter, r: Rect) {
 pub(super) fn button(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {
     draw_surface(p, r, radius, fill, Surface::Button)
 }
+pub(super) fn sample(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {
+    draw_surface(p, r, radius, fill, Surface::Sample)
+}
 pub(super) fn paint(p: &Painter, r: Rect, radius: f32, fill: Color32) -> bool {
     draw_surface(p, r, radius, fill, Surface::Glass)
 }
@@ -549,6 +554,31 @@ fn draw_surface(p: &Painter, r: Rect, radius: f32, fill: Color32, kind: Surface)
 pub(super) fn underlay(p: &Painter, r: Rect, radius: f32, fill: Color32) -> egui::Shape {
     shape(p, r, radius, fill, Surface::Glass)
 }
+/// Menu content is measured by egui before filling the reserved material
+/// slot. Shortcuts and hit boxes retain the system menu's original spacing.
+pub(super) fn menu(ui: &egui::Ui, popup: egui::Popup<'_>, content: impl FnOnce(&mut egui::Ui)) {
+    let mut surface = Sheet::new(ui.ctx(), appearance::popup(ui));
+    if let Some(result) = popup.frame(surface.frame).show(|ui| {
+        surface.begin(ui);
+        content(ui);
+    }) {
+        surface.finish(result.response.rect);
+    }
+}
+
+pub(super) fn menu_area(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    let mut surface = Sheet::new(ui.ctx(), appearance::popup(ui));
+    let rect = surface
+        .frame
+        .show(ui, |ui| {
+            surface.begin(ui);
+            content(ui);
+        })
+        .response
+        .rect;
+    surface.finish(rect);
+}
+
 /// Reserve the optical pass before the content layout. Only once the window
 /// has its final bounds can we paint that slot. No new widgets or hit regions.
 pub(super) struct Sheet {

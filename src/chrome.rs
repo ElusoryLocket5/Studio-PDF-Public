@@ -85,8 +85,10 @@ fn document_title(
     (p.layout_job(job), mark)
 }
 
-const LEFT_RAIL_TOP: f32 = DOCUMENT_BAR_BOTTOM + 4.;
-const RIGHT_RAIL_TOP: f32 = 139.;
+const RAIL_TOP: f32 = DOCUMENT_BAR_BOTTOM + 4.;
+fn rail_origin(index: usize, width: f32) -> Pos2 {
+    pos2(if index == 0 { 0. } else { width - 41. }, RAIL_TOP)
+}
 const RIBBON_ICON_Y: f32 = 103.;
 const RIBBON_CAPTION_Y: f32 = 123.;
 const RIBBON_ICON_SIZE: f32 = 16.;
@@ -245,7 +247,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
         if ok { Sense::click() } else { Sense::hover() },
     );
     let hover = appearance::hover(ui.ctx(), res.id, ok && res.hovered());
-    let side_button = r.top() >= RIGHT_RAIL_TOP
+    let side_button = r.top() >= RAIL_TOP
         && r.width() == 39.
         && r.height() == 39.
         && matches!(name, "panel" | "bookmark" | "search" | "open" | "sliders");
@@ -340,7 +342,13 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
     clicked
 }
 fn action_button(ui: &mut Ui, name: &str, cmd: Action, act: &mut Option<Action>) {
-    if ui.button(name).clicked() {
+    let response = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
+        let width = if name.ends_with('%') { 85. } else { 215. };
+        ui.add_sized([width, 25.], Button::selectable(false, name))
+    } else {
+        ui.button(name)
+    };
+    if response.clicked() {
         *act = Some(cmd);
         ui.close();
     }
@@ -690,7 +698,7 @@ impl Studio {
                 .order(Order::Foreground)
                 .fixed_pos(pos2(7., 87.))
                 .show(ctx, |ui| {
-                    Frame::popup(ui.style()).show(ui, |ui| {
+                    lens::menu_area(ui, |ui| {
                         ui.set_min_width(215.);
                         ui.vertical(|ui| {
                             action_button(ui, "Apri PDF…", Open, act);
@@ -747,7 +755,7 @@ impl Studio {
                 .order(Order::Foreground)
                 .fixed_pos(pos2(ctx.content_rect().right() - 122., 136.))
                 .show(ctx, |ui| {
-                    Frame::popup(ui.style()).show(ui, |ui| {
+                    lens::menu_area(ui, |ui| {
                         ui.vertical(|ui| {
                             for z in [25, 50, 75, 100, 125, 150, 200, 300, 400, 500] {
                                 action_button(ui, &format!("{z} %"), Zoom(z as f32 / 100.), act);
@@ -1005,16 +1013,18 @@ impl Studio {
                         .on_hover_text("Colore evidenziatore");
                     #[cfg(test)]
                     interaction::record(ui, "comment-color", pick.rect);
-                    Popup::menu(&pick)
-                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
+                    lens::menu(
+                        ui,
+                        Popup::menu(&pick).close_behavior(PopupCloseBehavior::CloseOnClickOutside),
+                        |ui| {
                             if let Some(rgb) = formatting::highlight_picker(ui, rgb) {
                                 self.ui.highlight_rgb = rgb;
                                 if self.ui.draw != "highlight" {
                                     *act = Some(Action::Cmd("highlight"));
                                 }
                             }
-                        });
+                        },
+                    );
                 }
             }
             if hit.clicked() && ok {
@@ -1161,6 +1171,11 @@ impl Studio {
             })
             .collect();
         let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
+        if glass {
+            for (_, _, _, _, r) in &tabs {
+                glass_command(&p, r.shrink2(vec2(3., 4.)), 16., true, false, 0., false);
+            }
+        }
         if let Some((_, _, _, _, r)) = tabs.iter().find(|t| t.0 == self.active) {
             let bounds = r.shrink2(vec2(3., 4.));
             let lens = appearance::travel(ui.ctx(), "document-tabs", bounds);
@@ -1194,7 +1209,9 @@ impl Studio {
                     p.rect_filled(r, 0, fill);
                 }
             }
-            p.vline(r.right(), 138.0..=177., (1_f32, edge));
+            if !glass {
+                p.vline(r.right(), 138.0..=177., (1_f32, edge));
+            }
             let color = appearance::color(ui.ctx(), INK, colors.text);
             let (caption, mark) = document_title(&p, &d.name, dirty, title.width(), color);
             let clipped = p.with_clip_rect(title);
@@ -1255,16 +1272,16 @@ impl Studio {
         let y = ui.min_rect().top() + ((h - 788. * s) * 0.5).clamp(16., 49.);
         let p = ui.painter().clone();
         for (i, (caption, id, c)) in [
-            ("Apri PDF", "open", "open"),
-            ("Converti in PDF", "file", "convert"),
-            ("Unisci file in PDF", "combine", "mergehome"),
-            ("Crea da vuoto", "multi", "new"),
-            ("PDF a Word", "word", "docx"),
-            ("PDF a Excel", "excel", "xlsx"),
-            ("Aggiungi\ncommento", "comment", "comment"),
-            ("Proteggi il tuo\nPDF", "lock", "protect"),
-            ("In lotto", "spread", "batch"),
-            ("Personalizza", "", "settings"),
+            ("Apri PDF", "tile-open", "open"),
+            ("Converti in PDF", "tile-file", "convert"),
+            ("Unisci file in PDF", "tile-combine", "mergehome"),
+            ("Crea da vuoto", "tile-new", "new"),
+            ("PDF a Word", "tile-word", "docx"),
+            ("PDF a Excel", "tile-excel", "xlsx"),
+            ("Aggiungi\ncommento", "tile-comment", "comment"),
+            ("Proteggi il tuo\nPDF", "tile-lock", "protect"),
+            ("In lotto", "tile-batch", "batch"),
+            ("Personalizza", "tile-settings", "settings"),
         ]
         .into_iter()
         .enumerate()
@@ -1276,9 +1293,66 @@ impl Studio {
                 148. * s,
             );
             let res = ui.interact(r, ui.id().with(("tile", i)), Sense::click());
-            outline(&p, r, 3, if res.hovered() { TINT } else { WHITE });
+            let glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
+            let hover = appearance::hover(ui.ctx(), res.id, res.hovered() || res.has_focus());
+            let mut glyph = SLATE;
+            if glass {
+                let radius = (s * 24.).clamp(14., 24.);
+                let colors = appearance::palette(ui.ctx());
+                let pressed = res.is_pointer_button_down_on();
+                let corner = CornerRadius::same(radius.round() as u8);
+                if appearance::optical(ui.ctx()) {
+                    let shadow = epaint::Shadow {
+                        offset: [0, (2. + hover * 2.) as i8],
+                        blur: 10,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if appearance::dark(ui.ctx()) {
+                            50
+                        } else {
+                            16
+                        }),
+                    };
+                    p.add(shadow.as_shape(r, corner));
+                }
+                appearance::glass_surface(
+                    &p,
+                    r,
+                    radius,
+                    if pressed {
+                        colors.selected
+                    } else {
+                        colors.panel
+                    },
+                );
+                if hover > 0. {
+                    p.rect_filled(r, corner, colors.hover.gamma_multiply(hover * 0.62));
+                    p.rect_stroke(
+                        r,
+                        corner,
+                        (
+                            1.,
+                            appearance::accent(ui.ctx()).gamma_multiply(hover * 0.68),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    glyph = BLUE;
+                }
+            } else {
+                outline(&p, r, 3, if res.hovered() { TINT } else { WHITE });
+            }
             if !id.is_empty() {
-                icon(&p, id, r.center() - vec2(0., 19. * s), 32. * s, SLATE);
+                let lift = if glass && appearance::can_animate(ui.ctx()) {
+                    hover * 1.6
+                } else {
+                    0.
+                };
+                icon(
+                    &p.with_clip_rect(p.clip_rect().intersect(r)),
+                    id,
+                    r.center() - vec2(0., 19. * s + lift),
+                    32. * s,
+                    glyph,
+                );
             }
             label(
                 &p,
@@ -1456,7 +1530,7 @@ impl Studio {
                         }),
                 )
                 .show(ctx, |ui| {
-                    appearance::glass_edge(ui.painter(), ui.max_rect().expand2(vec2(8., 8.)), 0.);
+                    appearance::inspector(ui);
                     appearance::record_region(
                         ctx,
                         ui.max_rect().expand2(vec2(8., 8.)),
@@ -1646,7 +1720,7 @@ impl Studio {
                         }),
                 )
                 .show(ctx, |ui| {
-                    appearance::glass_edge(ui.painter(), ui.max_rect(), 0.);
+                    appearance::inspector(ui);
                     appearance::record_region(ctx, ui.max_rect(), 0., glass::Role::Sidebar);
                     let _slide=appearance::slide(ui,right_reveal,vec2(9.,0.));
                     ui.multiply_opacity(0.60 + 0.40 * right_reveal);
@@ -1754,13 +1828,8 @@ impl Studio {
             .iter()
             .enumerate()
             {
-                let (x, top) = if i == 0 {
-                    (0., LEFT_RAIL_TOP)
-                } else {
-                    (w - 41., RIGHT_RAIL_TOP)
-                };
                 Area::new(Id::new(("laterale", i)))
-                    .fixed_pos(pos2(x, top))
+                    .fixed_pos(rail_origin(i, w))
                     .movable(false)
                     .order(Order::Middle)
                     .show(ctx, |ui| {
@@ -2058,7 +2127,19 @@ impl Studio {
                                             ("Copia", Action::Copy),
                                             ("Elimina", Action::Cmd("delete")),
                                         ] {
-                                            if ui.button(name).clicked() {
+                                            let response = if appearance::current(ui.ctx())
+                                                == appearance::ThemeMode::Glass
+                                            {
+                                                let width =
+                                                    if name.ends_with('%') { 85. } else { 215. };
+                                                ui.add_sized(
+                                                    [width, 25.],
+                                                    Button::selectable(false, name),
+                                                )
+                                            } else {
+                                                ui.button(name)
+                                            };
+                                            if response.clicked() {
                                                 *act = Some(command);
                                             }
                                         }
@@ -2128,7 +2209,13 @@ impl Studio {
                         } else {
                             NAVY
                         })
-                        .corner_radius(4)
+                        .corner_radius(
+                            if appearance::current(ctx) == appearance::ThemeMode::Glass {
+                                14
+                            } else {
+                                4
+                            },
+                        )
                         .inner_margin(9)
                         .show(ui, |ui| {
                             ui.set_max_width((w - 410.).max(250.));
@@ -2458,7 +2545,7 @@ mod separate_capsule_tests {
         for hit in [
             box_at(9., 52., 32., 32.),
             box_at(40., 4., 40., 40.),
-            box_at(1., LEFT_RAIL_TOP, 39., 39.),
+            box_at(1., RAIL_TOP, 39., 39.),
             box_at(1096., 51., 34., 33.),
             box_at(0., 89., 24., 47.),
             box_at(1287., 92., 36., 41.),
@@ -2509,6 +2596,18 @@ mod separate_capsule_tests {
     }
 
     #[test]
+    fn rails_start_below_the_tabs_on_both_sides() {
+        for width in [820., 1438., 2560.] {
+            let left = rail_origin(0, width);
+            let right = rail_origin(1, width);
+            assert_eq!(left.y, DOCUMENT_BAR_BOTTOM + 4.);
+            assert_eq!(left.y, right.y);
+            assert_eq!(right.x + 41., width);
+            assert_eq!(left.x, 0.);
+        }
+    }
+
+    #[test]
     fn side_buttons_have_individual_inset_glass_regions() {
         let ctx = Context::default();
         let original = ctx.style().visuals.clone();
@@ -2522,7 +2621,7 @@ mod separate_capsule_tests {
                 {
                     control(
                         ui,
-                        box_at(1., LEFT_RAIL_TOP + j as f32 * 40., 39., 39.),
+                        box_at(1., RAIL_TOP + j as f32 * 40., 39., 39.),
                         name,
                         tip,
                         j == 0,

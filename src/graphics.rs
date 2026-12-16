@@ -26,6 +26,7 @@ pub(super) fn kind(obj: &PdfPageObject<'_>) -> u8 {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Ink {
     index: usize,
     rgb: [u8; 3],
@@ -70,6 +71,82 @@ fn inks(page: &PdfPage<'_>, g: &Graphic) -> Result<Vec<Ink>> {
         }
     }
     Ok(list)
+}
+
+// Un array /Contents è una sequenza continua di operatori. Il separatore
+// temporaneo serve solo all'analizzatore. Non scriverlo nel PDF. Se un tag
+// viene consumato da una sostituzione a cavallo dei flussi, rifiuta l'edit.
+pub(super) fn edit_streams(
+    pdf: &mut Document,
+    page: ObjectId,
+    update: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    const SEP: &[u8] = b"\n%StudioPDF:stream-boundary%\n";
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let refs = overlays::streams(pdf, page)?;
+    if refs.is_empty() || refs.len() > 4096 {
+        return Err(BLOCKED.into());
+    }
+    let ids = refs
+        .iter()
+        .map(|r| r.as_reference())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut buffer = Vec::new();
+    let mut ranges = Vec::with_capacity(ids.len());
+    for &id in &ids {
+        let data = content(pdf.get_object(id)?.as_stream()?)?;
+        if buffer
+            .len()
+            .saturating_add(data.len())
+            .saturating_add(SEP.len())
+            > LIMIT
+            || data.windows(SEP.len()).any(|s| s == SEP)
+        {
+            return Err(BLOCKED.into());
+        }
+        if !ranges.is_empty() {
+            buffer.extend_from_slice(SEP);
+        }
+        let start = buffer.len();
+        buffer.extend_from_slice(&data);
+        ranges.push(start..buffer.len());
+    }
+    let output = update(&buffer)?;
+    let mut rest = output.as_slice();
+    let mut changes = vec![];
+    for (i, range) in ranges.into_iter().enumerate() {
+        let part = if i + 1 == ids.len() {
+            if rest.windows(SEP.len()).any(|s| s == SEP) {
+                return Err(BLOCKED.into());
+            }
+            rest
+        } else {
+            let at = rest
+                .windows(SEP.len())
+                .position(|s| s == SEP)
+                .ok_or(BLOCKED)?;
+            let chunk = &rest[..at];
+            rest = &rest[at + SEP.len()..];
+            chunk
+        };
+        if part != &buffer[range] {
+            let source = pdf.get_object(ids[i])?.as_stream()?;
+            if source.dict.has(b"StudioMark") || source.dict.has(b"StudioOriginal") {
+                return Err(BLOCKED.into());
+            }
+            changes.push((i, part));
+        }
+    }
+    // Le voci originali possono essere condivise con altre pagine.
+    // Sostituisci solo le occorrenze modificate e mantieni rimovibili i contrassegni.
+    for (slot, data) in changes {
+        let current = pdf.get_page_contents(page);
+        if current.len() != ids.len() || current[slot] != ids[slot] {
+            return Err(BLOCKED.into());
+        }
+        commit_stream(pdf, page, current, slot, data.to_vec())?;
+    }
+    Ok(())
 }
 
 fn patch(
@@ -283,7 +360,7 @@ impl Engine {
             if !editor.changed() {
                 return Ok(bytes.clone());
             }
-            if ids.len() != 1 {
+            if !target.children.is_empty() && ids.len() != 1 {
                 return Err(BLOCKED.into());
             }
             let mut resources = overlays::resources(&pdf, id)?;
@@ -293,21 +370,18 @@ impl Engine {
         if !target.children.is_empty() {
             modify_form(&mut pdf, id, &p, &target, &selected, edit, &insert)?;
         } else {
-            if ids.len() != 1 {
-                return Err(BLOCKED.into());
-            }
-            let data = content(pdf.get_object(ids[0])?.as_stream()?)?;
             let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
-            let data = patch(
-                &data,
-                &kinds,
-                &selected,
-                g.bounds,
-                edit,
-                &insert,
-                &inks(&p, g)?,
-            )?;
-            commit_stream(&mut pdf, id, ids, 0, data)?;
+            edit_streams(&mut pdf, id, |data| {
+                patch(
+                    data,
+                    &kinds,
+                    &selected,
+                    g.bounds,
+                    edit,
+                    &insert,
+                    &inks(&p, g)?,
+                )
+            })?;
         }
         let mut next = self.write_structured(pdf, original.pages().len())?;
         if matches!(edit, GraphicEdit::Transform(_) | GraphicEdit::Color { .. }) {
@@ -353,7 +427,10 @@ impl Engine {
                 }
             }
             _ => {
-                if saved.objects().len() != count {
+                if saved.objects().len() != count
+                    || (matches!(edit, GraphicEdit::Transform(_))
+                        && inks(&p, g)? != inks(&saved, g)?)
+                {
                     return Err(BLOCKED.into());
                 }
                 graphic_render::hidden(&mut saved, &target)?;
@@ -475,8 +552,7 @@ impl Engine {
         }
         let ids = top.into_iter().collect::<Vec<_>>();
         let lines = Lines::capture(&p, &ids)?;
-        let joined = operations::joined_transform_streams(bytes, page)?;
-        let mut pdf = Document::load_mem(joined.as_deref().unwrap_or(bytes))?;
+        let mut pdf = Document::load_mem(bytes)?;
         let id = structure::page_id(&pdf, page)?;
         for (graphic, to) in &nested {
             modify_form(
@@ -490,55 +566,52 @@ impl Engine {
             )?;
         }
         if !ids.is_empty() {
-            let streams = pdf.get_page_contents(id);
-            if streams.len() != 1 {
-                return Err(ERROR.into());
-            }
-            let stream = content(pdf.get_object(streams[0])?.as_stream()?)?;
-            let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
-            let updated = match graphic_stream::translate(&stream, &kinds, &ids, delta) {
-                Ok(data) => data,
-                Err(err) => {
-                    // Una riga può iniziare dopo una spunta senza un secondo Tm.
-                    // Per le singole righe si conosce la matrice assoluta dal
-                    // motore PDF. I tratti interni di un disegno restano uniti.
-                    let standalone: Vec<_> = elements
-                        .iter()
-                        .filter_map(|element| match element {
-                            Element::Item(i) if kinds[*i] == b't' => Some(*i),
-                            _ => None,
-                        })
-                        .collect();
-                    if standalone.is_empty() || standalone.len() > 128 {
-                        return Err(err);
+            edit_streams(&mut pdf, id, |stream| {
+                let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
+                let updated = match graphic_stream::translate(stream, &kinds, &ids, delta) {
+                    Ok(data) => data,
+                    Err(err) => {
+                        // Una riga può iniziare dopo una spunta senza un secondo Tm.
+                        // Per le singole righe si conosce la matrice assoluta dal
+                        // motore PDF. I tratti interni di un disegno restano uniti.
+                        let standalone: Vec<_> = elements
+                            .iter()
+                            .filter_map(|element| match element {
+                                Element::Item(i) if kinds[*i] == b't' => Some(*i),
+                                _ => None,
+                            })
+                            .collect();
+                        if standalone.is_empty() || standalone.len() > 128 {
+                            return Err(err);
+                        }
+                        let other: Vec<_> = ids
+                            .iter()
+                            .copied()
+                            .filter(|i| !standalone.contains(i))
+                            .collect();
+                        let mut data = if other.is_empty() {
+                            stream.to_vec()
+                        } else {
+                            graphic_stream::translate(stream, &kinds, &other, delta)?
+                        };
+                        for i in standalone {
+                            let obj = p.objects().get(i)?;
+                            let m = obj.as_text_object().ok_or(ERROR)?.matrix()?;
+                            let tm = [
+                                m.a(),
+                                m.b(),
+                                m.c(),
+                                m.d(),
+                                m.e() + delta[0],
+                                m.f() + delta[1],
+                            ];
+                            data = graphic_stream::restyle(&data, &kinds, i, tm, None, None)?;
+                        }
+                        data
                     }
-                    let other: Vec<_> = ids
-                        .iter()
-                        .copied()
-                        .filter(|i| !standalone.contains(i))
-                        .collect();
-                    let mut data = if other.is_empty() {
-                        stream
-                    } else {
-                        graphic_stream::translate(&stream, &kinds, &other, delta)?
-                    };
-                    for i in standalone {
-                        let obj = p.objects().get(i)?;
-                        let m = obj.as_text_object().ok_or(ERROR)?.matrix()?;
-                        let tm = [
-                            m.a(),
-                            m.b(),
-                            m.c(),
-                            m.d(),
-                            m.e() + delta[0],
-                            m.f() + delta[1],
-                        ];
-                        data = graphic_stream::restyle(&data, &kinds, i, tm, None, None)?;
-                    }
-                    data
-                }
-            };
-            commit_stream(&mut pdf, id, streams, 0, updated)?;
+                };
+                Ok(updated)
+            })?;
         }
         let next = self.write_structured(pdf, original.pages().len())?;
         let next = self.carry_groups(bytes, next, page, None)?;

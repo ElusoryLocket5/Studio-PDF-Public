@@ -672,7 +672,13 @@ impl Edit {
                 1_f32,
                 appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
             ))
-            .corner_radius(12)
+            .corner_radius(
+                if appearance::current(ctx) == appearance::ThemeMode::Glass {
+                    20
+                } else {
+                    12
+                },
+            )
             .inner_margin(14);
         let mut sheet = lens::Sheet::new(ctx, frame);
         let window = Window::new("Paragrafo")

@@ -115,7 +115,11 @@ fn password_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
 }
 
 pub(super) fn section_title(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).strong().size(13.));
+    let mut label = RichText::new(title).strong().size(13.);
+    if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
+        label = label.color(appearance::accent(ui.ctx()));
+    }
+    ui.label(label);
     ui.add_space(3.);
 }
 

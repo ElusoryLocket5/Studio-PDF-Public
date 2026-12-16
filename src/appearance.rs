@@ -222,18 +222,18 @@ impl Palette {
         }
         if mode == ThemeMode::Glass {
             return Self {
-                toolbar: Color32::from_rgb(44, 43, 43),
-                ribbon: Color32::from_rgb(50, 49, 48),
-                panel: Color32::from_rgb(47, 46, 46),
-                sidebar: Color32::from_rgb(45, 44, 43),
-                status: Color32::from_rgb(53, 51, 50),
-                input: Color32::from_rgb(62, 60, 58),
+                toolbar: Color32::from_rgb(36, 35, 38),
+                ribbon: Color32::from_rgb(46, 45, 49),
+                panel: Color32::from_rgb(49, 48, 50),
+                sidebar: Color32::from_rgb(43, 43, 46),
+                status: Color32::from_rgb(50, 49, 52),
+                input: Color32::from_rgb(62, 61, 65),
                 hover: Color32::from_rgb(82, 71, 63),
                 selected: Color32::from_rgb(105, 60, 39),
                 text: Color32::from_rgb(253, 251, 249),
                 secondary_text: Color32::from_rgb(226, 223, 220),
                 edge: Color32::from_rgb(174, 167, 163),
-                canvas: Color32::from_rgb(28, 27, 27),
+                canvas: Color32::from_rgb(34, 35, 38),
             };
         }
         let surface = match (mode, opaque) {
@@ -283,21 +283,21 @@ impl Palette {
         let panel = if opaque {
             Color32::from_rgb(248, 247, 246)
         } else {
-            Color32::from_rgb(241, 240, 239)
+            Color32::from_rgb(250, 249, 247)
         };
         Self {
-            toolbar: Color32::from_rgb(235, 234, 233),
-            ribbon: Color32::from_rgb(231, 230, 229),
+            toolbar: Color32::from_rgb(237, 234, 231),
+            ribbon: Color32::from_rgb(238, 236, 234),
             panel,
-            sidebar: Color32::from_rgb(238, 237, 236),
+            sidebar: Color32::from_rgb(243, 242, 240),
             status: panel,
             input: Color32::from_rgb(248, 247, 246),
             hover: Color32::from_rgb(255, 235, 219),
             selected: Color32::from_rgb(255, 219, 192),
-            text: Color32::from_rgb(31, 29, 28),
+            text: Color32::from_rgb(40, 38, 37),
             secondary_text: Color32::from_rgb(67, 63, 60),
             edge: Color32::from_rgb(190, 185, 180),
-            canvas: Color32::from_rgb(222, 221, 220),
+            canvas: Color32::from_rgb(222, 223, 226),
         }
     }
 }
@@ -419,7 +419,7 @@ fn night_color(c: Color32, colors: Palette) -> Color32 {
 
 pub(super) fn primary(ctx: &Context) -> Color32 {
     if current(ctx) == ThemeMode::Glass {
-        Color32::from_rgb(181, 66, 15)
+        super::optics::current(ctx).accent.ink(false)
     } else {
         super::BLUE
     }
@@ -524,10 +524,36 @@ impl Drop for Slide {
 }
 
 pub(super) fn accent(ctx: &Context) -> Color32 {
-    if dark(ctx) {
-        Color32::from_rgb(255, 168, 103)
-    } else {
-        Color32::from_rgb(168, 57, 9)
+    super::optics::current(ctx).accent.ink(dark(ctx))
+}
+
+/// Same margins and hit areas in both themes. Floating controls use an opaque
+/// background even if the pointer passes over a dark photograph.
+pub(super) fn popup(ui: &egui::Ui) -> egui::Frame {
+    let frame = egui::Frame::popup(ui.style());
+    if current(ui.ctx()) == ThemeMode::Classic {
+        return frame;
+    }
+    frame
+        .fill(palette(ui.ctx()).panel)
+        .corner_radius(16)
+        .stroke(Stroke::new(
+            1_f32,
+            palette(ui.ctx()).edge.gamma_multiply(0.78),
+        ))
+}
+
+/// The inset stays within the panel margins; controls and scroll areas keep
+/// their original coordinates, including when switching between both themes.
+pub(super) fn inspector(ui: &egui::Ui) {
+    if current(ui.ctx()) == ThemeMode::Glass {
+        let r = ui
+            .max_rect()
+            .expand(5.)
+            .intersect(ui.clip_rect().shrink(1.));
+        if r.is_finite() && r.is_positive() {
+            glass_surface(ui.painter(), r, 14., palette(ui.ctx()).panel);
+        }
     }
 }
 
@@ -743,14 +769,21 @@ pub(super) fn apply_theme(
     opaque: bool,
     dark: bool,
 ) {
-    let colors = Palette::for_appearance(mode, opaque, dark);
+    let mut colors = Palette::for_appearance(mode, opaque, dark);
+    let accent = if mode == ThemeMode::Glass {
+        let accent = super::optics::current(ctx).accent;
+        (colors.hover, colors.selected) = accent.tints(dark);
+        accent
+    } else {
+        super::optics::Accent::default()
+    };
     let mut visuals = classic.clone();
     if mode == ThemeMode::Glass {
         // Optical white rims belong to the decorative glass, not to form
         // controls: on a light opaque surface they hide fields and checkboxes.
         let control_edge = Color32::from_rgb(128, 122, 116);
-        let hover_edge = Color32::from_rgb(151, 78, 36);
-        let focus = Color32::from_rgb(146, 55, 9);
+        let focus = accent.ink(false);
+        let hover_edge = focus;
         visuals.panel_fill = colors.panel;
         // Finestre e menu mantengono un fondo leggibile anche fuori dalle regioni native.
         visuals.window_fill = colors.panel;
@@ -761,12 +794,12 @@ pub(super) fn apply_theme(
         visuals.disabled_alpha = 0.65;
         // TextEdit uses selection.stroke for its focused border; the app's
         // Classic selection has white ink, which disappears around a field.
-        visuals.selection.bg_fill = Color32::from_rgb(255, 228, 206);
+        visuals.selection.bg_fill = colors.selected;
         visuals.selection.stroke.color = focus;
         visuals.text_cursor.stroke.color = focus;
-        visuals.window_corner_radius = CornerRadius::same(18);
-        visuals.menu_corner_radius = CornerRadius::same(15);
-        visuals.hyperlink_color = Color32::from_rgb(97, 46, 21);
+        visuals.window_corner_radius = CornerRadius::same(21);
+        visuals.menu_corner_radius = CornerRadius::same(16);
+        visuals.hyperlink_color = focus;
         visuals.window_stroke.color = colors.edge;
         visuals.window_shadow = epaint::Shadow {
             offset: [0, 8],
@@ -774,7 +807,12 @@ pub(super) fn apply_theme(
             spread: 0,
             color: Color32::from_rgba_unmultiplied(53, 38, 29, 42),
         };
-        visuals.popup_shadow = visuals.window_shadow;
+        visuals.popup_shadow = epaint::Shadow {
+            offset: [0, 5],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(44, 37, 30, 39),
+        };
         for widget in [
             &mut visuals.widgets.noninteractive,
             &mut visuals.widgets.inactive,
@@ -789,7 +827,7 @@ pub(super) fn apply_theme(
             widget.bg_stroke.width = widget.bg_stroke.width.max(1.);
             // Compact controls, including checkbox boxes, retain distinct corners.
             // The decorative toolbar capsules use glass_surface separately.
-            widget.corner_radius = CornerRadius::same(4);
+            widget.corner_radius = CornerRadius::same(8);
         }
         visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(158, 152, 146);
         visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(235, 233, 231);
@@ -807,7 +845,7 @@ pub(super) fn apply_theme(
     }
     if dark {
         let focus = if mode == ThemeMode::Glass {
-            Color32::from_rgb(255, 171, 111)
+            accent.ink(true)
         } else {
             night_color(super::BLUE, colors)
         };
@@ -845,6 +883,9 @@ pub(super) fn apply_theme(
             widget.bg_stroke.width = widget.bg_stroke.width.max(1.);
         }
     }
+    if mode == ThemeMode::Glass && !opaque {
+        visuals.window_stroke.color = colors.edge.gamma_multiply(if dark { 0.40 } else { 0.75 });
+    }
     // Non usare Style::default(): cambierebbe font, spaziature e dimensioni dei comandi.
     ctx.style_mut(|style| style.visuals = visuals);
     ctx.data_mut(|data| {
@@ -863,6 +904,22 @@ pub(super) fn apply_theme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_contrast_for_control_states() {
+        use super::super::optics::Accent;
+        for accent in [Accent::Amber, Accent::Blue, Accent::Teal] {
+            assert!(contrast(accent.ink(false), Color32::WHITE) >= 4.5);
+            for dark in [true, false] {
+                let (hover, selected) = accent.tints(dark);
+                let colors = Palette::for_appearance(ThemeMode::Glass, false, dark);
+                for surface in [hover, selected, colors.panel, colors.input] {
+                    assert!(contrast(colors.text, surface) >= 4.5);
+                    assert!(contrast(accent.ink(dark), surface) >= 4.5);
+                }
+            }
+        }
+    }
 
     fn luminance(color: Color32) -> f64 {
         [color.r(), color.g(), color.b()]

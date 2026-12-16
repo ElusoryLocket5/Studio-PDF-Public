@@ -14,9 +14,43 @@ use std::{
 };
 use studio_pdf::Result;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Accent {
+    #[default]
+    Amber,
+    Blue,
+    Teal,
+}
+impl Accent {
+    pub(super) fn ink(self, dark: bool) -> Color32 {
+        match (self, dark) {
+            (Self::Amber, false) => Color32::from_rgb(158, 53, 8),
+            (Self::Blue, false) => Color32::from_rgb(15, 80, 168),
+            (Self::Teal, false) => Color32::from_rgb(0, 98, 91),
+            (Self::Amber, true) => Color32::from_rgb(255, 175, 114),
+            (Self::Blue, true) => Color32::from_rgb(142, 201, 255),
+            (Self::Teal, true) => Color32::from_rgb(105, 220, 202),
+        }
+    }
+    pub(super) fn tints(self, dark: bool) -> (Color32, Color32) {
+        let (hover, selected) = match (self, dark) {
+            (Self::Amber, false) => ([255, 237, 221], [255, 222, 193]),
+            (Self::Blue, false) => ([231, 242, 255], [204, 227, 255]),
+            (Self::Teal, false) => ([222, 246, 241], [193, 236, 227]),
+            (Self::Amber, true) => ([80, 66, 59], [94, 58, 37]),
+            (Self::Blue, true) => ([52, 68, 88], [35, 65, 101]),
+            (Self::Teal, true) => ([46, 72, 72], [27, 71, 68]),
+        };
+        let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        (color(hover), color(selected))
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Optics {
+    #[serde(default)]
+    pub(super) accent: Accent,
     pub(super) light: f32,
     pub(super) refraction: f32,
     pub(super) depth: f32,
@@ -28,6 +62,7 @@ pub(super) struct Optics {
 impl Default for Optics {
     fn default() -> Self {
         Self {
+            accent: Accent::default(),
             light: 0.67,
             refraction: 0.68,
             depth: 0.52,
@@ -230,7 +265,7 @@ fn preview(ui: &mut Ui) {
         p.line_segment([at(x, 1.), at(x + 0.045, 0.)], Stroke::new(1.6_f32, ink));
     }
     let lens = Rect::from_center_size(area.center(), vec2(area.width() * 0.64, 50.));
-    if !super::lens::paint(&p, lens, 24., colors.input) {
+    if !super::lens::sample(&p, lens, 24., colors.input) {
         p.rect_stroke(
             lens,
             24.,
@@ -283,10 +318,10 @@ pub(super) fn controls(ui: &mut Ui) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        enabled && values != Optics::default(),
+                        values != Optics::default() && (enabled || values.accent != Accent::default()),
                         eframe::egui::Button::new("Ripristina"),
                     )
-                    .on_hover_text("Ripristina solo i sei valori iniziali del vetro.")
+                    .on_hover_text("Ripristina il colore e le sei regolazioni del vetro.")
                     .clicked()
                 {
                     values = Optics::default();
@@ -302,7 +337,7 @@ pub(super) fn controls(ui: &mut Ui) {
             ui.spacing_mut().slider_rail_height = 5.;
             let dark = appearance::dark(ui.ctx());
             let visuals = ui.visuals_mut();
-            visuals.selection.bg_fill = if dark {Color32::from_rgb(255,154,85)} else {Color32::from_rgb(222,99,26)};
+            visuals.selection.bg_fill = values.accent.ink(dark);
             visuals.widgets.inactive.bg_fill=if dark {Color32::from_gray(94)} else {Color32::from_rgb(209,204,201)};
             visuals.widgets.inactive.fg_stroke.color=if dark {Color32::from_gray(220)} else {Color32::from_rgb(76,68,61)};
             Grid::new("regolazioni-lenti")
@@ -347,6 +382,13 @@ pub(super) fn controls(ui: &mut Ui) {
                     );
                 });
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Colore dei comandi");
+            for (choice, label) in [(Accent::Amber,"Ambra"),(Accent::Blue,"Blu"),(Accent::Teal,"Giada")] {
+                ui.selectable_value(&mut values.accent, choice, label)
+                    .on_hover_text("Cambia solo i comandi Liquid Glass. I colori del PDF restano invariati.");
+            }
+        });
         if values != before {
             update(ui.ctx(), values);
         }
@@ -366,6 +408,21 @@ pub(super) fn controls(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn migrate_optics_preserving_controls() {
+        let mut data = serde_json::to_value(Optics::default()).unwrap();
+        data.as_object_mut().unwrap().remove("accent");
+        data["light"] = 0.4.into();
+        let mut old: Optics = serde_json::from_value(data).unwrap();
+        assert_eq!(old.accent, Accent::Amber);
+        assert_eq!(old.light, 0.4);
+        old.accent = Accent::Teal;
+        assert_eq!(
+            old,
+            serde_json::from_slice::<Optics>(&serde_json::to_vec(&old).unwrap()).unwrap()
+        );
+    }
+
     use super::*;
     use eframe::egui::RawInput;
 

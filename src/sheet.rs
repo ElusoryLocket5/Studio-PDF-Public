@@ -109,6 +109,13 @@ fn handles(r: Rect) -> [Pos2; 8] {
 
 // Con poco zoom i raggi di presa si sovrappongono sulle righe sottili.
 fn handle_at(r: Rect, pos: Pos2) -> Option<usize> {
+    // Sotto un certo zoom le otto aree di presa si sovrappongono fino al
+    // centro. Riservare il cuore dell’oggetto al trascinamento, senza
+    // spostare né rimpicciolire le maniglie visibili.
+    let core = Rect::from_center_size(r.center(), r.size().min(vec2(24., 24.)) * 0.5);
+    if core.contains(pos) {
+        return None;
+    }
     handles(r.expand(3.))
         .into_iter()
         .enumerate()
@@ -486,12 +493,17 @@ impl Studio {
             .or_else(|| multi_bounds(mix));
         // Le maniglie conservano sempre la forma della selezione. Lo sblocco
         // delle misure nel pannello agisce solo sui valori inseriti lì.
-        let keep_ratio = graphic_index.is_some()
-            || self.selected.as_ref().is_some_and(|s| {
-                s.indices()
-                    .iter()
-                    .any(|&i| matches!(view.items[i].kind, Kind::Image | Kind::Text(_)))
-            });
+        // Anche un singolo tracciato o un gruppo di soli tracciati conserva
+        // le proporzioni. Un cerchio non deve deformarsi in un'ellisse.
+        let keep_ratio = graphic_index.is_some() || self.selected.is_some();
+        // Il riquadro di copia può sfiorare anche oggetti non racchiusi.
+        // Disegna il contorno, ma non offrire maniglie o trascinamento collettivo.
+        let partial = mix.is_empty()
+            && !self.ui.explicit_multi
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.count() > 1 && !s.is_group());
         let size_locked = self.selected.as_ref().is_some_and(|s| {
             s.indices().iter().any(|&i| {
                 matches!(view.items[i].kind, Kind::Image)
@@ -525,7 +537,7 @@ impl Studio {
             }
             let border = r.expand(3.);
             p.rect_stroke(border, 1, Stroke::new(1_f32, BLUE), StrokeKind::Outside);
-            if !size_locked && mix.is_empty() {
+            if !size_locked && mix.is_empty() && !partial {
                 for xy in handles(border) {
                     p.circle(xy, 3., WHITE, Stroke::new(1_f32, BLUE));
                 }
@@ -669,7 +681,7 @@ impl Studio {
             } else if under(pos).is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             } else if let Some(j) = sel
-                .filter(|_| mix.is_empty())
+                .filter(|_| mix.is_empty() && !partial)
                 .and_then(|r| handle_at(r, pos))
             {
                 ui.ctx().set_cursor_icon(if size_locked {
@@ -753,7 +765,8 @@ impl Studio {
                         return press;
                     }
                     // Solo le maniglie già visibili possono iniziare un ridimensionamento.
-                    if mix.is_empty() && sel.is_some_and(|r| handle_at(r, a).is_some()) {
+                    if !partial && mix.is_empty() && sel.is_some_and(|r| handle_at(r, a).is_some())
+                    {
                         press.target = DragTarget::Selected;
                         return press;
                     }
@@ -775,7 +788,7 @@ impl Studio {
                         matches!(item.kind, Kind::Image | Kind::Text(_))
                             && canvas.screen(item.bounds).contains(a)
                     });
-                    let selected = self.selected.as_ref();
+                    let selected = self.selected.as_ref().filter(|_| !partial);
                     // Una didascalia sovrapposta resta modificabile con un clic.
                     // Un trascinamento diretto sulla foto non deve invece aprire
                     // un riquadro di selezione che cattura anche la didascalia.
@@ -1194,6 +1207,23 @@ fn il_sollevamento_cambia_solo_la_sagoma_e_rispetta_riduci_movimento() {
     assert_eq!(sample(0.2, Glass, true), Some(0.));
     assert!((sample(0.265, Glass, true).unwrap() - 0.875).abs() < 0.001);
     assert_eq!(sample(0.4, Glass, true), Some(1.));
+}
+
+#[test]
+fn il_centro_di_un_simbolo_piccolo_resta_trascinabile() {
+    for size in [4., 8., 12., 16., 24.] {
+        let r = Rect::from_min_size(pos2(40., 70.), vec2(size, size));
+        let press = r.center() + vec2(size * 0.125, 0.);
+        let delta = vec2(23., -11.);
+        assert_eq!(handle_at(r, press), None);
+        assert_eq!(
+            drag_to(r, press, press + delta, Some(1.), false),
+            Some(r.translate(delta))
+        );
+        for (i, pos) in handles(r.expand(3.)).iter().enumerate() {
+            assert_eq!(handle_at(r, *pos), Some(i));
+        }
+    }
 }
 
 #[test]

@@ -83,8 +83,8 @@ impl Studio {
             }
             Element::Item(i) => {
                 let item = view.items.get(*i).ok_or("Oggetto assente.")?;
-                let text = matches!(item.kind, Kind::Text(_));
-                if !text && !matches!(item.kind, Kind::Image) {
+                let restore = matches!(item.kind, Kind::Text(_) | Kind::Path);
+                if !restore && !matches!(item.kind, Kind::Image) {
                     return Err(
                         "Seleziona un testo, un’immagine o una grafica modificabile.".into(),
                     );
@@ -98,9 +98,9 @@ impl Studio {
                     return Err("Mantieni la selezione all’interno della pagina.".into());
                 }
                 self.action(ctx, Action::Transform(item.bounds, to))?;
-                // Transform conserva la selezione delle foto. Per il testo
+                // Transform conserva la selezione delle foto. Per testo e tracciati
                 // serve un riferimento alla nuova revisione dello stesso indice.
-                if text {
+                if restore {
                     let doc = self.current();
                     self.selected = Some(self.engine.select_item(
                         doc.history.current(),

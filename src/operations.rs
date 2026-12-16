@@ -135,6 +135,7 @@ fn pp(n: f32) -> PdfPoints {
 // In particular q, cm and Q may be in different streams. Regenerating just
 // the stream containing the image can leave the next one with a different
 // graphics state. Never replace an existing stream or array shared by pages.
+#[cfg(test)]
 pub(super) fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option<Vec<u8>>> {
     use lopdf::{Dictionary, Document, Object, Stream};
     use std::borrow::Cow;
@@ -462,19 +463,68 @@ impl Engine {
             let next = lines.removed(self, removed, sel.page)?;
             return self.groups_after_removal(bytes, next, sel);
         }
-        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        for &idx in sel.indices.iter().rev() {
-            p.objects_mut().remove_object_at_index(idx)?;
-        }
-        p.regenerate_content()?;
-        drop(p);
-        let next = lines.removed(
-            self,
-            self.checked(d.save_to_bytes()?, d.pages().len())?,
-            sel.page,
-        )?;
+        let mut pdf = lopdf::Document::load_mem(bytes)?;
+        let id = structure::page_id(&pdf, sel.page)?;
+        graphics::edit_streams(&mut pdf, id, |data| {
+            graphic_stream::patch(data, &kinds, &sel.indices, None, &[])
+        })?;
+        let saved = self.write_structured(pdf, d.pages().len())?;
+        self.verify_selection_backdrop(&mut p, &saved, sel, true)?;
+        let next = lines.removed(self, saved, sel.page)?;
         self.groups_after_removal(bytes, next, sel)
     }
+
+    // Confronta il rendering effettivamente serializzato prima di aggiornare
+    // le annotazioni di testo. Nessun rettangolo è escluso dal confronto.
+    fn verify_selection_backdrop(
+        &self,
+        before: &mut PdfPage<'_>,
+        saved: &[u8],
+        sel: &Selection,
+        removed: bool,
+    ) -> Result<()> {
+        const ERROR: &str =
+            "La modifica altererebbe altri elementi. Il documento è rimasto invariato.";
+        let doc = self.open(saved)?;
+        let mut after = doc.pages().get(sel.page)?;
+        let removed_count = if removed { sel.count() } else { 0 };
+        if before.objects().len() != after.objects().len() + removed_count {
+            return Err(ERROR.into());
+        }
+        before.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        after.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        for &idx in &sel.indices {
+            let mut old = before.objects().get(idx)?;
+            if !old.is_active()? {
+                return Err(ERROR.into());
+            }
+            if !removed {
+                let mut new = after.objects().get(idx)?;
+                if !new.is_active()? || old.object_type() != new.object_type() {
+                    return Err(ERROR.into());
+                }
+                if let (Some(a), Some(b)) = (old.as_path_object(), new.as_path_object()) {
+                    let rgba = |c: PdfColor| [c.red(), c.green(), c.blue(), c.alpha()];
+                    if a.fill_mode()? != b.fill_mode()?
+                        || a.is_stroked()? != b.is_stroked()?
+                        || (a.fill_mode()? != PdfPathFillMode::None
+                            && rgba(old.fill_color()?) != rgba(new.fill_color()?))
+                        || (a.is_stroked()?
+                            && rgba(old.stroke_color()?) != rgba(new.stroke_color()?))
+                    {
+                        return Err(ERROR.into());
+                    }
+                }
+                new.set_inactive()?;
+            }
+            old.set_inactive()?;
+        }
+        if Self::display_bitmap(before)? != Self::display_bitmap(&after)? {
+            return Err(ERROR.into());
+        }
+        Ok(())
+    }
+
     /// Trasformazione affine con centro nell'angolo inferiore sinistro del riquadro di partenza.
     pub fn transform(
         &self,
@@ -487,44 +537,25 @@ impl Engine {
             return Err("Trasformazione non valida.".into());
         }
         let matrix = transform_matrix(from, to)?;
-        let has_image = {
-            let original = self.open(bytes)?;
-            let page = original.pages().get(sel.page)?;
-            let mut found = false;
-            for &idx in &sel.indices {
-                let o = page.objects().get(idx)?;
-                if o.as_image_object().is_none() && !photo_form(&o) {
-                    continue;
-                }
-                found = true;
-                // PDFium drops redundant rectangular clips, but keeps actual
-                // crops fixed in page space when transforming the image alone.
-                if sel.count() > 1
-                    && (photo_form(&o) || o.get_clip_path().is_some_and(|clip| !clip.is_empty()))
-                {
-                    return Err(
-                        "Il ritaglio di questa immagine resterebbe fermo. Documento invariato."
-                            .into(),
-                    );
-                }
-            }
-            found
-        };
-        let prepared = if has_image {
-            // Same protection check as editable(), without cloning and
-            // rewriting font dictionaries for the single-image path.
-            if !self.allows_replacement(bytes)? {
-                return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
+        if !self.allows_replacement(bytes)? {
+            return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
+        }
+        let d = self.open(bytes)?;
+        let mut p = d.pages().get(sel.page)?;
+        for &idx in &sel.indices {
+            let o = p.objects().get(idx)?;
+            if o.as_image_object().is_none() && !photo_form(&o) {
+                continue;
             }
             if sel.count() == 1 {
                 return self.transform_image(bytes, sel, from, to);
             }
-            joined_transform_streams(bytes, sel.page)?
-        } else {
-            None
-        };
-        let d = self.editable(prepared.as_deref().unwrap_or(bytes))?;
-        let mut p = d.pages().get(sel.page)?;
+            if photo_form(&o) || o.get_clip_path().is_some_and(|clip| !clip.is_empty()) {
+                return Err(
+                    "Il ritaglio di questa immagine resterebbe fermo. Documento invariato.".into(),
+                );
+            }
+        }
         let lines = Lines::capture(&p, &sel.indices)?;
         if let [index] = sel.indices[..] {
             let obj = p.objects().get(index)?;
@@ -548,22 +579,19 @@ impl Engine {
                 return Ok(next);
             }
         }
-        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        for &idx in &sel.indices {
-            let mut o = p.objects().get(idx)?;
-            o.apply_matrix(matrix)?;
-        }
-        p.regenerate_content()?;
-        drop(p);
-        let saved = d.save_to_bytes()?;
-        let count = d.pages().len();
-        drop(d);
-        drop(prepared);
-        let next = lines.follow(self, self.checked(saved, count)?, sel.page)?;
+        // Percorso condiviso dai tracciati grezzi e dai gruppi. La rigenerazione
+        // PDFium dell'intera pagina può perdere colori CMYK e maschere altrui.
+        let kinds = text_stream::kinds(&p);
+        let mut pdf = lopdf::Document::load_mem(bytes)?;
+        let id = structure::page_id(&pdf, sel.page)?;
+        graphics::edit_streams(&mut pdf, id, |data| {
+            graphic_stream::transform(data, &kinds, &sel.indices, from, to)
+        })?;
+        let saved = self.write_structured(pdf, d.pages().len())?;
+        self.verify_selection_backdrop(&mut p, &saved, sel, false)?;
+        let next = lines.follow(self, saved, sel.page)?;
         let next = self.carry_groups(bytes, next, sel.page, None)?;
-        if has_image {
-            self.verify_transform_geometry(bytes, &next, sel, from, to)?;
-        }
+        self.verify_transform_geometry(bytes, &next, sel, from, to)?;
         Ok(next)
     }
 

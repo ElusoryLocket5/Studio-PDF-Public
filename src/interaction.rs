@@ -1289,7 +1289,12 @@ fn relocated_navigation_and_info_keep_their_actions() -> Result<()> {
     let bookmarks = at("Segnalibri");
     let right = at("Proprietà");
     assert!(pages.top() > 178. && bookmarks.top() > pages.bottom());
-    assert_eq!(right.top(), 219.);
+    let search = at("Cerca");
+    let open = at("Apri file");
+    assert_eq!(search.top(), pages.top());
+    assert_eq!(open.top(), bookmarks.top());
+    assert_eq!(right.top() - open.top(), bookmarks.top() - pages.top());
+    assert!(right.top() > open.bottom());
     let pos = layout
         .iter()
         .find(|(s, _)| s == "Proprietà del documento")

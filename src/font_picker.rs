@@ -209,7 +209,15 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
         }
         response.on_hover_text(tip);
         let (lens, click) = ui.allocate_exact_size(vec2(22., 26.), Sense::click());
-        if enabled && click.hovered() {
+        if enabled
+            && click.hovered()
+            && !appearance::glass_surface(
+                ui.painter(),
+                lens,
+                10.,
+                appearance::palette(ui.ctx()).hover,
+            )
+        {
             ui.painter()
                 .rect_filled(lens, 4, appearance::ui_color(ui.ctx(), TINT));
         }
@@ -402,9 +410,14 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
                         for index in range {
                             match rows[index] {
                                 FontRow::Family(name) => {
+                                    let mut label = RichText::new(name).strong();
+                                    if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass
+                                    {
+                                        label = label.color(appearance::accent(ui.ctx()));
+                                    }
                                     ui.add_sized(
                                         [ui.available_width(), 28.],
-                                        Label::new(RichText::new(name).strong()).halign(Align::Min),
+                                        Label::new(label).halign(Align::Min),
                                     );
                                 }
                                 FontRow::Installed(id) => {

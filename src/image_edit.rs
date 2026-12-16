@@ -356,6 +356,7 @@ impl Studio {
                     }),
             )
             .show(ctx, |ui| {
+                appearance::inspector(ui);
                 let _slide=appearance::slide(ui,reveal,vec2(9.,0.));
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y = 9.;

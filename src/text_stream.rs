@@ -22,15 +22,6 @@ fn content(pdf: &Document, id: lopdf::ObjectId) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn replace(pdf: &mut Document, id: lopdf::ObjectId, data: Vec<u8>) -> Result<()> {
-    let mut stream = Stream::new(Dictionary::new(), data);
-    stream.compress()?;
-    let stream = pdf.add_object(stream);
-    pdf.get_dictionary_mut(id)?.set("Contents", stream);
-    pdf.prune_objects();
-    Ok(())
-}
-
 // Il motore genera i codici dei glifi per il font esistente su una
 // copia usa e getta. Della copia utilizziamo solo gli operandi di testo.
 pub(super) fn encoded_text(bytes: &[u8], page: i32, kinds: &[u8], index: usize) -> Result<Vec<u8>> {
@@ -65,25 +56,39 @@ impl Engine {
     ) -> Result<Snapshot> {
         let mut pdf = Document::load_mem(appended.map_or(before, |s| s.as_ref()))?;
         let id = structure::page_id(&pdf, page)?;
-        let mut data = content(&pdf, id)?;
-        let original_len = if appended.is_some() {
+        // Mantieni separati tutti i flussi originali, comprese numerazione
+        // e filigrana. Il testo nuovo è generato da PDFium in coda, fuori
+        // dagli indici di oggetto da sostituire.
+        let added = if appended.is_some() {
             let src = Document::load_mem(before)?;
-            let original = content(&src, structure::page_id(&src, page)?)?;
-            if !data.starts_with(&original) || data.len() <= original.len() {
+            let original_id = structure::page_id(&src, page)?;
+            let n = overlays::streams(&src, original_id)?.len();
+            let mut entries = overlays::streams(&pdf, id)?;
+            if n == 0 || entries.len() <= n {
                 return Err(UNSAFE.into());
             }
-            original.len()
+            let extra = entries.split_off(n);
+            pdf.get_dictionary_mut(id)?.set("Contents", entries);
+            if content(&pdf, id)? != content(&src, original_id)? {
+                return Err(UNSAFE.into());
+            }
+            extra
         } else {
-            data.len()
+            Vec::new()
         };
-        let new = data.split_off(original_len);
-        let mut kept = graphic_stream::patch(&data, kinds, old, None, &[])?;
-        if !new.is_empty() {
-            // Ripristina lo stato di ingresso prima del nuovo testo.
-            // Non lasciare che erediti ritagli, colori o spaziatura.
-            kept = [b"q\n".as_slice(), &kept, b"\nQ\n", &new].concat();
+        graphics::edit_streams(&mut pdf, id, |data| {
+            graphic_stream::patch(data, kinds, old, None, &[])
+        })?;
+        if !added.is_empty() {
+            // Isola i nuovi glifi da matrici, ritagli e colori preesistenti.
+            let mut entries = overlays::streams(&pdf, id)?;
+            let open = pdf.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
+            let close = pdf.add_object(Stream::new(Dictionary::new(), b"\nQ\n".to_vec()));
+            entries.insert(0, open.into());
+            entries.push(close.into());
+            entries.extend(added);
+            pdf.get_dictionary_mut(id)?.set("Contents", entries);
         }
-        replace(&mut pdf, id, kept)?;
         let pages = self.page_count(before)?;
         self.write_structured(pdf, pages)
     }
@@ -101,9 +106,9 @@ impl Engine {
         let p = source.pages().get(page)?;
         let mut pdf = Document::load_mem(bytes)?;
         let id = structure::page_id(&pdf, page)?;
-        let data =
-            graphic_stream::restyle(&content(&pdf, id)?, &kinds(&p), index, matrix, rgb, encoded)?;
-        replace(&mut pdf, id, data)?;
+        graphics::edit_streams(&mut pdf, id, |data| {
+            graphic_stream::restyle(data, &kinds(&p), index, matrix, rgb, encoded)
+        })?;
         self.write_structured(pdf, source.pages().len())
     }
 

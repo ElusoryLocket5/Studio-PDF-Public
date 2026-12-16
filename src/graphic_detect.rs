@@ -133,6 +133,88 @@ fn background(page: &PdfPage<'_>, items: &[Item], index: usize, page_area: f32) 
         && shadow(page, index, bounds).is_some()
 }
 
+// Icona composta da un disco e, sopra, una corona con pittogramma
+// ritagliato. La tinta può cambiare. Il tratto di richiamo è separato.
+fn ring_icon(page: &PdfPage<'_>, items: &[Item], i: usize, side: f32) -> Option<Graphic> {
+    use PdfPathSegmentType::{BezierTo, MoveTo};
+    let next = items.get(i + 1)?;
+    if !matches!(next.kind, Kind::Path) {
+        return None;
+    }
+    let inner = items[i].bounds;
+    let outer = next.bounds;
+    let (w, h) = size(outer);
+    if w.min(h) < 2.
+        || w.max(h) > side * 0.5
+        || w.max(h) > w.min(h) * 1.03
+        || overlap(inner, outer) < 0.72
+        || (inner[0] + inner[2] - outer[0] - outer[2]).abs() > 0.03 * w
+        || (inner[1] + inner[3] - outer[1] - outer[3]).abs() > 0.03 * h
+        || inner[0] < outer[0]
+        || inner[1] < outer[1]
+        || inner[2] > outer[2]
+        || inner[3] > outer[3]
+    {
+        return None;
+    }
+    let base = page.objects().get(i).ok()?;
+    let face = page.objects().get(i + 1).ok()?;
+    let disc = base.as_path_object()?;
+    let ring = face.as_path_object()?;
+    if !filled(&base)
+        || !filled(&face)
+        || disc.is_stroked().ok()?
+        || ring.is_stroked().ok()?
+        || disc.segments().len() != 13
+        || !(29..=512).contains(&ring.segments().len())
+    {
+        return None;
+    }
+    let circle = |s: &[Point]| {
+        s[0].0 == MoveTo
+            && s[1..13].iter().all(|p| p.0 == BezierTo)
+            && (s[0].1 - s[12].1).abs() < 0.01
+            && (s[0].2 - s[12].2).abs() < 0.01
+    };
+    let a: Vec<_> = disc.segments().iter().map(point).collect();
+    let b: Vec<_> = ring.segments().iter().map(point).collect();
+    if a.len() != 13
+        || b.len() < 29
+        || a.iter()
+            .chain(&b)
+            .any(|&(_, x, y)| !x.is_finite() || !y.is_finite())
+        || !circle(&a)
+        || !circle(&b)
+        || !circle(&b[13..])
+        || b[26].0 != MoveTo
+    {
+        return None;
+    }
+    // Il pittogramma deve trovarsi all'interno del foro della corona.
+    let hole = b[13..26].iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |r, &(_, x, y)| union(r, [x, y, x, y]),
+    );
+    if !operations::inside(hole)
+        || b[26..]
+            .iter()
+            .any(|&(_, x, y)| x < hole[0] || y < hole[1] || x > hole[2] || y > hole[3])
+    {
+        return None;
+    }
+    Some(Graphic {
+        kind: GraphicKind::Badge,
+        bounds: outer,
+        indices: vec![i, i + 1],
+        children: vec![],
+    })
+}
+
 // Il simbolo e l'eventuale sigla devono seguire il fondo nell'ordine
 // di disegno ed essere interamente interni. Mai estendere a un vicino.
 fn badge_len(items: &[Item], page_side: f32) -> Option<usize> {
@@ -397,6 +479,11 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
                 }
             }
             Kind::Path => {
+                if let Some(icon) = ring_icon(page, items, i, side) {
+                    skip = i + 2;
+                    callouts.push(icon);
+                    continue;
+                }
                 let (kind, n) = if background(page, items, i, width * height) {
                     (GraphicKind::Background, 1)
                 } else if let Some(len) = badge_len(&items[i..], side) {
