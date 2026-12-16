@@ -1,39 +1,118 @@
-# Studio PDF
+<p align="center">
+  <img src="strumenti/studio-pdf.svg" width="100%" alt="Studio PDF · Editor di documenti per macOS 13 e successivi · Apple silicon e Intel">
+</p>
 
-Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision.
+<p align="center">
+  <strong>Modifica il testo, ritocca le foto e sposta la grafica direttamente nel PDF.</strong><br>
+  Scegli fra Classico e Liquid Glass. I comandi restano nello stesso posto.
+</p>
 
-- Modifica e trasferimento di testo, immagini e oggetti fra documenti.
-- Pannello immagini con misure, blocco delle dimensioni e proporzioni mantenute.
-- Editor fotografico locale con ritaglio, timbro clone, maschera e correzione prospettica.
-- Menu macOS, inserimento da iPhone/iPad e comandi di zoom.
-- Aspetto Classico o Liquid Glass, conservando la disposizione dei comandi.
-- Aggiornamenti firmati tramite un canale pubblico, senza token GitHub.
+<p align="center">
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.0.7/Studio-PDF-2.0.7-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.0.7 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
+</p>
 
-## Guida rapida
+<p align="center">
+  <a href="#primi-passi">Primi passi</a> &nbsp;·&nbsp;
+  <a href="#strumenti">Strumenti</a> &nbsp;·&nbsp;
+  <a href="#guida-rapida">Guida rapida</a> &nbsp;·&nbsp;
+  <a href="BUILD.md">Compilazione</a>
+</p>
+
+<a id="primi-passi"></a>
+## 🚀 Primi passi
+
+1. Apri il **DMG universale** e trascina **Studio PDF** in **Applicazioni**. Se hai già l’app, scegli **Studio PDF → Verifica aggiornamenti…** e premi **Installa**.
+2. Scegli **☰ → Apri i due esempi** per fare una prova. Nel documento A, passa a **Modifica** e seleziona l’immagine del paesaggio.
+3. Tieni premuto <kbd>⇧</kbd> o <kbd>⌘</kbd> mentre fai clic sugli altri elementi. Trascina la selezione per spostarli insieme.
+
+<p align="center">
+  <a href="strumenti/studio-anteprima.png"><img src="strumenti/studio-anteprima.png" width="100%" alt="Aspetto Classico. La selezione comprende il paesaggio, il titolo e il percorso disegnato sul documento di esempio."></a>
+</p>
+
+<a id="strumenti"></a>
+## 🎨 Strumenti
+
+| Testo e caratteri | Editor foto |
+| :--- | :--- |
+| [![Barra del testo con ricerca e anteprima del carattere](strumenti/studio-caratteri.png)](strumenti/studio-caratteri.png) | [![Editor foto con ritaglio, timbro clone e strumenti per lo sfondo](strumenti/studio-editor.png)](strumenti/studio-editor.png) |
+| Fai doppio clic su una riga e scegli il carattere dall’anteprima. Con **¶** puoi riunire più righe e regolare rientri, allineamento e interlinea. | Apri **Modifica immagine → Apri editor foto…**. Ritaglia, clona una zona o rimuovi lo sfondo. Confronta il risultato con l’originale e conferma con **Applica foto**. |
+
+<sub>Schermate di Studio PDF 2.0.7 su documenti di esempio. Fai clic sulle immagini per ingrandirle.</sub>
+
+- **Liquid Glass** · La selezione scorre tra le schede e i pannelli si aprono dal lato dei comandi. Durante il trascinamento il contorno segue il puntatore. Per disattivare questi movimenti usa **Riduci movimento** in macOS o scegli **Classico**.
+- **Colori** · Scegli **A** per il testo o la freccia accanto ad **ab** per l’evidenziatore. Ogni tavolozza offre 56 colori e **Altri colori…** per una tinta personalizzata. Per le evidenziazioni a mano libera usa la freccia accanto a **Commento → Evidenzia**.
+- **Dimensioni del testo** · Trascina un angolo per mantenere le proporzioni. Per impostare separatamente larghezza e altezza, seleziona la riga con un clic, apri **Proprietà → Dimensioni testo** sulla destra e disattiva **Mantieni proporzioni**.
+- **Allineamento** · Mentre sposti un elemento, le guide indicano bordi, centri e spazi uguali. Tieni premuto **⌥** per ignorarle. Le guide scompaiono al rilascio e restano fuori dal PDF.
+- **Foto e grafica** · Trascina le maniglie per mantenere le proporzioni. Nel pannello laterale puoi bloccare le dimensioni o impostarle in punti, pixel e centimetri. Per raggiungere un fondo coperto dalla foto scegli **Modifica sfondo**. Per spostarli insieme, premi **Seleziona foto e sfondo**.
+- **Scansioni e conversioni** · Con l’OCR locale puoi rendere ricercabile una scansione. Controlla nomi, importi e tabelle dopo la conversione. Per riprodurre la disposizione originale in Word, esporta le pagine come immagini.
+- **Strumenti del Mac** · Inserisci una foto da iPhone o iPad, usa il trackpad per lo zoom e passa da un documento all’altro per trasferire testo, foto e oggetti.
+
+---
+
+<a id="guida-rapida"></a>
+## ⌨️ Guida rapida
 
 | Operazione | Comando |
-| --- | --- |
-| Salva il PDF aperto | ⌘S |
-| Salva con nome e continua sul nuovo file | ⇧⌘S |
-| Salva una copia e continua sull’originale | ⌥⌘S |
+| :--- | :--- |
+| Sposta la selezione di 1 punto | <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> |
+| Sposta la selezione di 10 punti | <kbd>⇧</kbd> + freccia |
+| Trascina senza aggancio alle guide | <kbd>⌥</kbd> + trascinamento |
+| Raggruppa la selezione | <kbd>⌘</kbd> <kbd>G</kbd> |
+| Separa il gruppo | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>G</kbd> |
+| Salva il PDF aperto | <kbd>⌘</kbd> <kbd>S</kbd> |
+| Salva con nome e continua sul nuovo file | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>S</kbd> |
+| Salva una copia e continua sull’originale | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>S</kbd> |
 | Scegli intervallo di recupero, cronologia e aspetto | Studio PDF → Impostazioni |
 | Consulta una copia del documento corrente | Finestra → Apri istantanea in nuova finestra |
 | Riapri una versione salvata in una nuova scheda | File → Versioni precedenti |
-| Verifica e installa una versione firmata | Studio PDF → Verifica aggiornamenti… |
 
-Se il PDF è cambiato sul disco, scegli un nome nuovo per conservare le modifiche.
-La cronologia è facoltativa e inizialmente disattivata. Conserva sul Mac fino a 10 copie
-per file e 50 in totale, senza cifratura aggiuntiva. Il limite è 64 MiB a copia e
-256 MiB in totale. La pulizia dopo 30 giorni avviene all’avvio o al salvataggio.
-La cronologia dei salvataggi è separata dalle bozze automatiche per il recupero.
+> [!TIP]
+> Se il PDF è cambiato sul disco mentre lavoravi, usa **Salva con nome** e scegli un nome nuovo per conservare entrambe le versioni.
 
-Per una sessione di aggiornamento sono previsti al massimo 128 schede, 512 MiB per
-singolo PDF e 2 GiB complessivi contando le basi salvate e le revisioni correnti.
-Se la sessione non può essere verificata, salva il lavoro prima di riprovare.
-Controlla i risultati di OCR e conversione, soprattutto nomi, importi e tabelle.
-Per conservare la disposizione in Word puoi esportare ogni pagina come immagine.
+<details>
+<summary><strong>Salvataggio, recupero e cronologia locale</strong></summary>
 
-## Novità
+Il recupero dopo una chiusura imprevista usa l’ultima bozza completa. In **Impostazioni** puoi scegliere fra 5, 10, 30 e 60 secondi. Le modifiche successive all’ultima copia e i ritocchi fotografici ancora da applicare possono andare persi.
+
+La cronologia dei salvataggi è separata dalle bozze automatiche. È facoltativa e inizialmente disattivata. Conserva sul Mac fino a 10 copie per file e 50 in totale, senza cifratura aggiuntiva. Il limite è 64 MiB a copia e 256 MiB in totale. L’app elimina le copie più vecchie di 30 giorni all’avvio o al salvataggio.
+
+</details>
+
+<details>
+<summary><strong>Aggiornamenti e documenti aperti</strong></summary>
+
+Gli aggiornamenti sono firmati e arrivano dal canale pubblico. Non servono un account GitHub, un token o l’accesso al Portachiavi. La firma dell’app è locale e il pacchetto non è notarizzato da Apple.
+
+Prima di installare un aggiornamento, applica o annulla i ritocchi dell’editor foto. L’app verifica la sessione prima del riavvio per ripristinare schede, modifiche e bozze di testo. La cronologia di Annulla riparte dalla versione salvata e dallo stato corrente.
+
+Una sessione può contenere fino a 128 schede, 512 MiB per PDF e 2 GiB complessivi, contando sia le basi salvate sia le revisioni correnti. Se la verifica non riesce, salva il lavoro prima di riprovare.
+
+</details>
+
+<details>
+<summary><strong>Requisiti e limiti di modifica</strong></summary>
+
+Studio PDF richiede **macOS 13** o successivo. La rimozione automatica dello sfondo usa Vision da macOS 14. In macOS 13 puoi usare gli strumenti manuali.
+
+L’elaborazione fotografica avviene sul dispositivo. Una modifica raster produce un’immagine RGBA a 8 bit. Il profilo ICC e la profondità colore originali potrebbero cambiare.
+
+I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certifica la firma remota E-Sign né la conformità PDF/A.
+
+</details>
+
+## ✨ Novità
+
+### 2.0.7
+
+Quando cambi carattere, Studio PDF conserva i comandi che disegnano immagini e sfondi e confronta la pagina prima e dopo, escludendo dal controllo solo il testo interessato. Se il testo fa parte di una maschera che modifica la grafica, la modifica viene fermata. Per le spunte codificate come simboli privati, seleziona la scritta accanto per cambiarne il carattere.
+
+In **Modifica** puoi spostare un bollino riconosciuto insieme al bordo, all’ombra, all’eventuale illustrazione e a tutte le righe di testo. La foto sottostante resta al suo posto.
+
+Per creare un gruppo, aggiungi gli elementi alla selezione con **Maiuscole + clic** o **⌘ + clic**. Scegli **Raggruppa** nella barra o premi **⌘G**. Salva il PDF e, quando lo riapri in Studio PDF, ritrovi il gruppo. Per tornare ai singoli elementi scegli **Separa** o premi **⇧⌘G**.
+
+<details>
+<summary><strong>Cronologia delle versioni precedenti · 0.8.7 – 2.0.6</strong></summary>
 
 ### 0.8.7
 
@@ -127,24 +206,16 @@ L’editor foto ora si apre anche sulle immagini ritagliate e sulle foto racchiu
 
 In Modifica puoi selezionare loghi, icone e sfondi vettoriali riconosciuti, cambiarne i colori, spostarli o eliminarli. Per raggiungere un fondo coperto dalla foto, scegli la foto e poi Modifica sfondo nel pannello a destra. Il doppio clic apre l’editor foto. Solo se applichi un ritocco la grafica selezionata diventa un’immagine. Un singolo Annulla ripristina la modifica.
 
+</details>
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
-Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
-L’app richiede macOS 13 o successivo. Lo sfondo automatico usa Vision da macOS 14;
-le modifiche manuali restano disponibili sulle versioni supportate precedenti.
-I PDF firmati o protetti hanno limitazioni di modifica. La firma remota E-Sign e
-la conformità PDF/A non sono certificate da questo progetto.
+---
 
-L’elaborazione fotografica avviene sul dispositivo. Una modifica raster produce
-RGBA a 8 bit; non garantisce di conservare il profilo ICC o la profondità colore
-originaria. L’editor fotografico va applicato o annullato prima di installare un
-aggiornamento. Il recupero dopo una chiusura imprevista usa la bozza privata più recente.
-Le modifiche successive all’ultima copia e i ritocchi fotografici ancora da applicare
-possono andare persi. In Impostazioni scegli tra 5, 10, 30 e 60 secondi.
+## 🛠️ Sorgenti e licenza
 
-Questo repository contiene sorgenti, test e campioni sintetici. Non contiene
-cronologie di lavoro precedenti, documenti personali, credenziali, chiavi di
-firma o screenshot di applicazioni di terzi.
+Studio PDF è sviluppato in **Rust** con integrazioni native **AppKit** e **Vision**. Per compilare e verificare l’app sul Mac, segui la [guida alla compilazione](BUILD.md).
 
-Codice del progetto sotto [GPL-3.0](LICENSE). Dipendenze e campioni con font
-incorporati sono descritti in [THIRD_PARTY.md](THIRD_PARTY.md).
+Questo repository contiene sorgenti, test e campioni sintetici. Non contiene cronologie di lavoro precedenti, documenti personali, credenziali, chiavi di firma o schermate di applicazioni di terzi.
+
+[Licenza GPL-3.0](LICENSE) &nbsp;·&nbsp; [Dipendenze e font dei campioni](THIRD_PARTY.md) &nbsp;·&nbsp; [Versioni pubblicate](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
