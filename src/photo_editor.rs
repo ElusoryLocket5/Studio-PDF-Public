@@ -855,7 +855,7 @@ impl PhotoEditor {
                     self.choosing_source = true;
                 }
                 ui.label(if self.choosing_source {
-                    RichText::new("Fai clic sulla zona da copiare.").color(BLUE)
+                    RichText::new("Fai clic sulla zona da copiare.").color(appearance::ui_color(ui.ctx(),BLUE))
                 } else {
                     RichText::new("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic.")
                 });
@@ -1298,9 +1298,9 @@ impl Studio {
                     });
                 });
                 if let Some(error)=&state.error {
-                    ui.label(RichText::new(error).color(RED));
+                    ui.label(RichText::new(error).color(appearance::ui_color(ui.ctx(),RED)));
                 } else if state.comparing {
-                    ui.label(RichText::new("Foto originale. Rilascia per tornare alla modifica.").color(BLUE));
+                    ui.label(RichText::new("Foto originale. Rilascia per tornare alla modifica.").color(appearance::ui_color(ui.ctx(),BLUE)));
                 } else if state.filter().is_some() {
                     ui.label("Anteprima. Conferma per continuare il ritocco o scegli Applica foto per aggiornare il PDF.");
                 } else {

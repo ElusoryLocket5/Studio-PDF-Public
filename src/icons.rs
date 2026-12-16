@@ -1,6 +1,7 @@
 //! Pittogrammi vettoriali disegnati sulla griglia 20 × 20.
 use eframe::egui::*;
 pub fn icon(p: &Painter, name: &str, c: Pos2, s: f32, col: Color32) {
+    let col = super::appearance::ui_color(p.ctx(), col);
     let u = s / 20.;
     let pt = |x: i16, y: i16| c + vec2((x - 10) as f32, (y - 10) as f32) * u;
     let stroke = Stroke::new((1.35 * u).max(1.), col);

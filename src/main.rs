@@ -45,9 +45,12 @@ mod saving;
 #[cfg(target_os = "macos")]
 mod scanner;
 mod session;
+#[cfg(target_os = "macos")]
+mod sharing;
 mod sheet;
 #[cfg(target_os = "macos")]
 mod updates;
+mod versions;
 mod workflows;
 use live::Edit;
 #[cfg(target_os = "macos")]
@@ -160,6 +163,8 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
         println!("{}", glass::probe()?);
         println!("{}", glass::diagnostic_report());
         println!("{}", updates::probe()?);
+        apple::probe_reference()?;
+        println!("PDFKit ha aperto e chiuso la finestra di consultazione.");
         photo_background::probe()?;
         println!("Foto: controlli maschere RGBA nativi riusciti.");
         return Ok(());
@@ -561,6 +566,7 @@ struct Studio {
     session: Option<session::Store>,
     session_initialized: bool,
     recovery: Option<session::Recovery>,
+    versions: versions::Archive,
     ui: UiState,
     engine: Engine,
     docs: Vec<Document>,
@@ -613,6 +619,7 @@ impl Studio {
             session: None,
             session_initialized: false,
             recovery: None,
+            versions: versions::Archive::load(isolated),
             engine,
             docs: if demo { vec![a, b] } else { vec![b] },
             ui: UiState {
@@ -890,6 +897,11 @@ impl Studio {
                 edit.enable_paragraph(view.points.x);
                 self.status.clear();
                 ctx.request_repaint();
+            }
+            #[cfg(target_os = "macos")]
+            Cmd("reference-window") if !self.ui.empty => {
+                apple::reference_window(&self.current().name, &data, page)?;
+                self.status="Istantanea aperta in sola lettura. Le modifiche successive restano nella finestra principale.".into();
             }
             Cmd(name) => self.command(ctx, name)?,
             Choose(n) => {
@@ -1679,11 +1691,12 @@ impl Studio {
             .get_or_insert_with(|| ctx.style().visuals.clone())
             .clone();
         let material = glass::availability();
-        appearance::apply(
+        appearance::apply_theme(
             ctx,
             self.ui.appearance.mode(),
             &classic,
             material.kind == glass::MaterialKind::Opaque,
+            self.ui.appearance.dark(),
         );
         appearance::begin_frame(ctx);
         #[cfg(target_os = "macos")]
@@ -1954,6 +1967,8 @@ impl Studio {
             self.ui.tip = Some(ctx.input(|i| i.time) + if self.error { 7. } else { 3. });
             ctx.request_repaint();
         }
+        #[cfg(target_os = "macos")]
+        sharing::sync(self);
         if close_for_update {
             let result = self.checkpoint_session(true).and_then(|()| {
                 #[cfg(unix)]

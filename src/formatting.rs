@@ -106,7 +106,9 @@ impl Studio {
         let marker = ui
             .selectable_label(
                 marks[0],
-                RichText::new("ab").background_color(Color32::from_rgb(255, 235, 114)),
+                RichText::new("ab")
+                    .color(INK)
+                    .background_color(Color32::from_rgb(255, 235, 114)),
             )
             .on_hover_text("Colore evidenziatore: giallo");
         #[cfg(test)]
@@ -121,7 +123,7 @@ impl Studio {
             Align2::CENTER_CENTER,
             "A",
             FontId::proportional(17.),
-            INK,
+            appearance::ui_color(ui.ctx(), INK),
         );
         ui.painter().line_segment(
             [

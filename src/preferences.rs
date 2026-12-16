@@ -9,12 +9,14 @@ impl Studio {
         let mut open = true;
         let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let mut chosen = self.ui.appearance.mode();
+        let mut dark = self.ui.appearance.dark();
         let response = Window::new("Impostazioni")
             .id(Id::new("impostazioni-studio-pdf"))
             .collapsible(false).resizable(false).default_width(480.)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.;
+                ScrollArea::vertical().max_height((ctx.content_rect().height()-130.).max(260.)).show(ui, |ui| {
                 ui.label(RichText::new("Aspetto").strong());
                 ui.horizontal(|ui| {
                     for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
@@ -24,6 +26,10 @@ impl Studio {
                         #[cfg(not(test))]
                         let _ = button;
                     }
+                    ui.add_space(8.);
+                    let _toggle = ui.checkbox(&mut dark,"Modalità scura");
+                    #[cfg(test)]
+                    interaction::record(ui,"Modalità scura",_toggle.rect);
                 });
                 ui.label("Categorie, nomi e posizioni dei comandi rimangono gli stessi.");
                 let material = glass::availability();
@@ -49,6 +55,7 @@ impl Studio {
                     ui.small("L’originale cambia solo quando premi Salva. Applica le modifiche nell’editor foto per includerle nella bozza.");
                     ui.separator();
                 }
+                self.versions.settings(ui);
                 #[cfg(target_os = "macos")]
                 {
                     ui.label(RichText::new("Aggiornamenti").strong());
@@ -64,14 +71,15 @@ impl Studio {
                     });
                     ui.label(RichText::new("Gli aggiornamenti pubblici non richiedono un account. Prima del riavvio l’app conserva i documenti aperti e le modifiche, poi li ripristina senza sovrascrivere gli originali.").small().color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)));
                 }
-                if let Some(error) = &self.ui.update_error { ui.colored_label(RED, error); }
+                if let Some(error) = &self.ui.update_error { ui.colored_label(appearance::ui_color(ui.ctx(),RED), error); }
+                });
                 ui.separator();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Fine").clicked() { close = true; }
                 });
             });
-        if chosen != self.ui.appearance.mode() {
-            if let Err(error) = self.ui.appearance.set_mode(chosen) {
+        if chosen != self.ui.appearance.mode() || dark != self.ui.appearance.dark() {
+            if let Err(error) = self.ui.appearance.set_appearance(chosen, dark) {
                 self.ui.update_error = Some(error.to_string());
             }
             ctx.request_repaint();

@@ -63,7 +63,10 @@ impl Canvas {
                 }
                 if rulers {
                     let a = r.left_top() + vec2(d, 0.);
-                    p.line_segment([a, a - vec2(0., 6.)], (1_f32, SLATE));
+                    p.line_segment(
+                        [a, a - vec2(0., 6.)],
+                        (1_f32, appearance::ui_color(p.ctx(), SLATE)),
+                    );
                     if i % 2 == 0 {
                         label(p, a - vec2(0., 13.), &(i * 36).to_string(), 10., SLATE);
                     }
@@ -79,7 +82,10 @@ impl Canvas {
                 }
                 if rulers {
                     let a = r.left_top() + vec2(0., d);
-                    p.line_segment([a, a - vec2(6., 0.)], (1_f32, SLATE));
+                    p.line_segment(
+                        [a, a - vec2(6., 0.)],
+                        (1_f32, appearance::ui_color(p.ctx(), SLATE)),
+                    );
                     if i % 2 == 0 {
                         label(p, a - vec2(18., 0.), &(i * 36).to_string(), 10., SLATE);
                     }
@@ -665,4 +671,49 @@ impl Studio {
             });
         }
     }
+}
+
+#[test]
+fn foglio_e_colori_originali_in_entrambe_le_modalita() {
+    let ctx = Context::default();
+    let original =
+        ColorImage::from_rgba_unmultiplied([2, 1], &[218, 72, 81, 255, 36, 174, 88, 255]);
+    let texture = ctx.load_texture("Pagina di prova", original.clone(), TextureOptions::LINEAR);
+    let bounds = Rect::from_min_size(pos2(10., 10.), vec2(80., 40.));
+    let mut uploaded = false;
+    for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
+        for dark in [false, true] {
+            let frame = ctx.run(Default::default(), |ctx| {
+                appearance::apply_theme(ctx, mode, &Visuals::light(), false, dark);
+                paper(
+                    &ctx.layer_painter(LayerId::background()),
+                    bounds,
+                    &texture,
+                    0,
+                );
+            });
+            for (id, delta) in frame.textures_delta.set {
+                if id == texture.id() {
+                    let ImageData::Color(bitmap) = delta.image;
+                    assert_eq!(*bitmap, original);
+                    uploaded = true;
+                }
+            }
+            assert!(frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Rect(r) if r.rect==bounds && r.fill==WHITE)));
+            let mesh = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture.id() => Some(mesh),
+                    _ => None,
+                })
+                .expect("texture della pagina");
+            assert_eq!(mesh.vertices.len(), 4);
+            assert!(mesh.vertices.iter().all(|v| v.color == WHITE));
+        }
+    }
+    assert!(uploaded);
 }

@@ -13,6 +13,7 @@ pub(super) struct Extra {
     pub location: String,
     pub file: Option<PathBuf>,
     pub choice: usize,
+    pub versions: Vec<versions::Entry>,
     pub store: esign::Store,
     pub contact_name: String,
     pub contact_email: String,
@@ -21,7 +22,8 @@ pub(super) struct Extra {
 pub(super) fn is_dialog(c: &str) -> bool {
     matches!(
         c,
-        "permissions"
+        "versions"
+            | "permissions"
             | "digital"
             | "redapply"
             | "redsearch"
@@ -150,7 +152,7 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
         ui.label(
             RichText::new("La password dei permessi è obbligatoria.")
                 .small()
-                .color(SLATE),
+                .color(appearance::ui_color(ui.ctx(), SLATE)),
         );
     });
     ui.add_space(8.);
@@ -164,7 +166,7 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
     ui.label(
         RichText::new("Verrà salvata una copia protetta con cifratura AES-256.")
             .small()
-            .color(SLATE),
+            .color(appearance::ui_color(ui.ctx(), SLATE)),
     );
 }
 
@@ -174,6 +176,23 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
     ui.add_space(10.);
     let mut cancel = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if d.cmd == "versions" {
+            let can_open = !d.extra.versions.is_empty();
+            if ui
+                .add_enabled(
+                    can_open,
+                    Button::new(RichText::new("Apri in nuova scheda").color(WHITE))
+                        .fill(BLUE)
+                        .min_size(vec2(158., 26.)),
+                )
+                .clicked()
+                || (can_open && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                *action = Some(Action::Submit);
+            }
+            cancel = ui.add_sized([70., 26.], Button::new("Chiudi")).clicked();
+            return;
+        }
         let show_ok = d.cmd != "insert";
         #[cfg(target_os = "macos")]
         let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
@@ -202,6 +221,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
 pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     ui.spacing_mut().item_spacing.y = 10.;
     match d.cmd {
+        "versions" => versions::list_ui(ui, d),
         "openpassword" | "sessionpassword" => {
             section_title(ui, "Sicurezza");
             field(ui, "Password del documento", &mut d.extra.secret, true);
@@ -249,7 +269,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                 "Appiattisci le pagine interessate (per immagini e contenuti complessi)",
             );
             if d.extra.flags[7] {
-                ui.colored_label(RED,"Il testo e gli oggetti delle pagine coinvolte non saranno più modificabili singolarmente.");
+                ui.colored_label(appearance::ui_color(ui.ctx(),RED),"Il testo e gli oggetti delle pagine coinvolte non saranno più modificabili singolarmente.");
             }
             ui.small("I contenuti visibili estranei si conservano; dati nascosti, allegati e azioni sono rimossi dal documento. Salva una copia con nome nuovo.");
         }
@@ -274,7 +294,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             );
             if d.extra.flags[7] {
                 ui.colored_label(
-                    RED,
+                    appearance::ui_color(ui.ctx(), RED),
                     "Tutto il testo e tutti i moduli diventano immagini, su ogni pagina.",
                 );
             }
@@ -728,6 +748,15 @@ impl Studio {
         }
         let bytes = self.current().history.current().clone();
         match d.cmd {
+            "versions" => {
+                let entry = d
+                    .extra
+                    .versions
+                    .get(d.extra.choice)
+                    .cloned()
+                    .ok_or("Scegli una versione.")?;
+                self.open_previous(ctx, &entry)?;
+            }
             "openpassword" => {
                 let path = d.extra.file.clone().ok_or("File assente.")?;
                 let data: Snapshot = fs::read(&path)?.into();

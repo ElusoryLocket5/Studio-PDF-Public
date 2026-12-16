@@ -34,10 +34,13 @@ impl ThemeMode {
 struct Saved {
     schema: u8,
     theme: ThemeMode,
+    #[serde(default)]
+    dark: bool,
 }
 
 pub(super) struct Preferences {
     mode: ThemeMode,
+    dark: bool,
     path: Option<PathBuf>,
 }
 
@@ -107,23 +110,35 @@ impl Preferences {
         } else {
             preference_path()
         };
-        let mode = path.as_deref().and_then(read_mode).unwrap_or(default);
-        Self { mode, path }
+        let (mode, dark) = path
+            .as_deref()
+            .and_then(read_mode)
+            .unwrap_or((default, false));
+        Self { mode, dark, path }
     }
 
     pub(super) fn mode(&self) -> ThemeMode {
         self.mode
     }
 
-    /// Il cambio diventa corrente soltanto dopo un salvataggio riuscito.
+    pub(super) fn dark(&self) -> bool {
+        self.dark
+    }
+
     pub(super) fn set_mode(&mut self, mode: ThemeMode) -> Result<()> {
-        if self.mode == mode {
+        self.set_appearance(mode, self.dark)
+    }
+
+    /// Il cambio diventa corrente soltanto dopo un salvataggio riuscito.
+    pub(super) fn set_appearance(&mut self, mode: ThemeMode, dark: bool) -> Result<()> {
+        if self.mode == mode && self.dark == dark {
             return Ok(());
         }
         if let Some(path) = &self.path {
-            save_mode(path, mode)?;
+            save_mode(path, mode, dark)?;
         }
         self.mode = mode;
+        self.dark = dark;
         Ok(())
     }
 }
@@ -139,15 +154,15 @@ fn preference_path() -> Option<PathBuf> {
     Some(directory.join("appearance.json"))
 }
 
-fn read_mode(path: &Path) -> Option<ThemeMode> {
+fn read_mode(path: &Path) -> Option<(ThemeMode, bool)> {
     if fs::metadata(path).ok()?.len() > 4096 {
         return None;
     }
     let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    (saved.schema == 1).then_some(saved.theme)
+    (saved.schema == 1).then_some((saved.theme, saved.dark))
 }
 
-fn save_mode(path: &Path, mode: ThemeMode) -> Result<()> {
+fn save_mode(path: &Path, mode: ThemeMode, dark: bool) -> Result<()> {
     let directory = path.parent().ok_or("Cartella delle preferenze assente.")?;
     fs::create_dir_all(directory)?;
     #[cfg(unix)]
@@ -169,6 +184,7 @@ fn save_mode(path: &Path, mode: ThemeMode) -> Result<()> {
         let saved = Saved {
             schema: 1,
             theme: mode,
+            dark,
         };
         file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
         file.write_all(b"\n")?;
@@ -200,6 +216,31 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    pub(super) fn for_appearance(mode: ThemeMode, opaque: bool, dark: bool) -> Self {
+        if !dark {
+            return Self::for_mode(mode, opaque);
+        }
+        let surface = match (mode, opaque) {
+            (ThemeMode::Classic, _) => Color32::from_rgb(39, 40, 44),
+            (ThemeMode::Glass, true) => Color32::from_rgb(39, 44, 52),
+            (ThemeMode::Glass, false) => Color32::from_rgb(40, 47, 57),
+        };
+        Self {
+            toolbar: surface,
+            ribbon: surface,
+            panel: surface,
+            sidebar: surface,
+            status: surface,
+            input: Color32::from_rgb(53, 59, 69),
+            hover: Color32::from_rgb(59, 76, 96),
+            selected: Color32::from_rgb(32, 79, 128),
+            text: Color32::from_rgb(245, 248, 253),
+            secondary_text: Color32::from_rgb(210, 221, 233),
+            edge: Color32::from_rgb(147, 166, 188),
+            canvas: Color32::from_rgb(22, 24, 29),
+        }
+    }
+
     /// Le basi sono sempre opache. `opaque` riduce i riflessi per l'accessibilità
     /// o in assenza del materiale nativo, senza mostrare il desktop in alcun caso.
     pub(super) fn for_mode(mode: ThemeMode, opaque: bool) -> Self {
@@ -256,25 +297,69 @@ fn state_id() -> Id {
     Id::new("studio-pdf-appearance")
 }
 
+#[derive(Clone, Copy)]
+struct State {
+    mode: ThemeMode,
+    opaque: bool,
+    dark: bool,
+    colors: Palette,
+}
+
+fn state(ctx: &Context) -> State {
+    ctx.data(|data| data.get_temp(state_id()))
+        .unwrap_or_else(|| State {
+            mode: ThemeMode::Classic,
+            opaque: true,
+            dark: false,
+            colors: Palette::for_mode(ThemeMode::Classic, true),
+        })
+}
+
 pub(super) fn current(ctx: &Context) -> ThemeMode {
-    ctx.data(|data| {
-        data.get_temp::<(ThemeMode, bool)>(state_id())
-            .unwrap_or((ThemeMode::Classic, true))
-            .0
-    })
+    state(ctx).mode
+}
+
+pub(super) fn dark(ctx: &Context) -> bool {
+    state(ctx).dark
 }
 
 pub(super) fn palette(ctx: &Context) -> Palette {
-    let (mode, opaque) = ctx.data(|data| {
-        data.get_temp::<(ThemeMode, bool)>(state_id())
-            .unwrap_or((ThemeMode::Classic, true))
-    });
-    Palette::for_mode(mode, opaque)
+    state(ctx).colors
 }
 
-/// Il tema Classico conserva esattamente ogni colore originario del chiamante.
+/// Colori convenzionali dei soli comandi, mai dei contenuti o delle texture.
+fn night_color(c: Color32, colors: Palette) -> Color32 {
+    match c {
+        super::INK => colors.text,
+        super::SLATE => colors.secondary_text,
+        super::FADE => Color32::from_rgb(151, 161, 173),
+        super::EDGE => colors.edge,
+        super::BLUE => Color32::from_rgb(115, 192, 255),
+        super::RED => Color32::from_rgb(255, 144, 141),
+        super::TINT => colors.hover,
+        super::PAPER => colors.selected,
+        _ => c,
+    }
+}
+
+pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
+    let state = state(ctx);
+    if state.dark {
+        night_color(light, state.colors)
+    } else {
+        light
+    }
+}
+
 pub(super) fn color(ctx: &Context, classic: Color32, glass: Color32) -> Color32 {
-    if current(ctx) == ThemeMode::Glass {
+    let state = state(ctx);
+    if state.dark {
+        if classic == super::EDGE {
+            state.colors.edge
+        } else {
+            night_color(glass, state.colors)
+        }
+    } else if state.mode == ThemeMode::Glass {
         glass
     } else {
         classic
@@ -287,10 +372,12 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
     if current(p.ctx()) != ThemeMode::Glass || !rect.is_positive() {
         return;
     }
-    let opaque = p.ctx().data(|data| {
-        data.get_temp::<(ThemeMode, bool)>(state_id())
-            .is_none_or(|(_, opaque)| opaque)
-    });
+    let State {
+        opaque,
+        dark,
+        colors,
+        ..
+    } = state(p.ctx());
     let radius = radius
         .min(rect.height() * 0.5)
         .min(rect.width() * 0.5)
@@ -300,7 +387,14 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
         p.rect_stroke(
             rect,
             corner,
-            Stroke::new(1_f32, Color32::from_rgb(181, 197, 213)),
+            Stroke::new(
+                1_f32,
+                if dark {
+                    colors.edge
+                } else {
+                    Color32::from_rgb(181, 197, 213)
+                },
+            ),
             StrokeKind::Inside,
         );
         return;
@@ -317,7 +411,10 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
         p.rect_stroke(
             rect.shrink(0.8),
             corner,
-            Stroke::new(0.9_f32, Color32::from_white_alpha(192)),
+            Stroke::new(
+                0.9_f32,
+                Color32::from_white_alpha(if dark { 47 } else { 192 }),
+            ),
             StrokeKind::Inside,
         );
     }
@@ -328,7 +425,10 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
                 pos2(rect.left() + inset, rect.top() + 1.3),
                 pos2(rect.right() - inset, rect.top() + 1.3),
             ],
-            Stroke::new(1.1_f32, Color32::from_white_alpha(230)),
+            Stroke::new(
+                1.1_f32,
+                Color32::from_white_alpha(if dark { 71 } else { 230 }),
+            ),
         );
         p.line_segment(
             [
@@ -357,10 +457,21 @@ pub(super) fn glass_surface(p: &Painter, rect: Rect, radius: f32, fill: Color32)
     true
 }
 
+#[cfg(test)]
 pub(super) fn apply(ctx: &Context, mode: ThemeMode, classic: &Visuals, opaque: bool) {
+    apply_theme(ctx, mode, classic, opaque, false);
+}
+
+pub(super) fn apply_theme(
+    ctx: &Context,
+    mode: ThemeMode,
+    classic: &Visuals,
+    opaque: bool,
+    dark: bool,
+) {
+    let colors = Palette::for_appearance(mode, opaque, dark);
     let mut visuals = classic.clone();
     if mode == ThemeMode::Glass {
-        let colors = Palette::for_mode(mode, opaque);
         // Optical white rims belong to the decorative glass, not to form
         // controls: on a light opaque surface they hide fields and checkboxes.
         let control_edge = Color32::from_rgb(128, 142, 158);
@@ -420,9 +531,55 @@ pub(super) fn apply(ctx: &Context, mode: ThemeMode, classic: &Visuals, opaque: b
         visuals.widgets.open.bg_fill = colors.selected;
         visuals.widgets.open.weak_bg_fill = colors.selected;
     }
+    if dark {
+        let focus = night_color(super::BLUE, colors);
+        visuals.dark_mode = true;
+        visuals.override_text_color = None;
+        visuals.panel_fill = colors.panel;
+        visuals.window_fill = colors.panel;
+        visuals.extreme_bg_color = colors.input;
+        visuals.text_edit_bg_color = Some(colors.input);
+        visuals.faint_bg_color = colors.input;
+        visuals.weak_text_color = Some(colors.secondary_text);
+        visuals.disabled_alpha = 0.68;
+        visuals.selection.bg_fill = colors.selected;
+        visuals.selection.stroke.color = colors.text;
+        visuals.text_cursor.stroke.color = focus;
+        visuals.hyperlink_color = focus;
+        visuals.error_fg_color = night_color(super::RED, colors);
+        visuals.warn_fg_color = Color32::from_rgb(255, 201, 101);
+        visuals.code_bg_color = colors.input;
+        visuals.window_stroke.color = colors.edge;
+        visuals.window_shadow.color = Color32::from_black_alpha(106);
+        visuals.popup_shadow.color = visuals.window_shadow.color;
+        let widgets = &mut visuals.widgets;
+        for (widget, fill, edge) in [
+            (&mut widgets.noninteractive, colors.panel, colors.edge),
+            (&mut widgets.inactive, colors.input, colors.edge),
+            (&mut widgets.hovered, colors.hover, focus),
+            (&mut widgets.active, colors.selected, focus),
+            (&mut widgets.open, colors.selected, focus),
+        ] {
+            widget.fg_stroke.color = colors.text;
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke.color = edge;
+            widget.bg_stroke.width = widget.bg_stroke.width.max(1.);
+        }
+    }
     // Non usare Style::default(): cambierebbe font, spaziature e dimensioni dei comandi.
     ctx.style_mut(|style| style.visuals = visuals);
-    ctx.data_mut(|data| data.insert_temp(state_id(), (mode, opaque)));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            state_id(),
+            State {
+                mode,
+                opaque,
+                dark,
+                colors,
+            },
+        )
+    });
 }
 
 #[cfg(test)]
@@ -557,6 +714,59 @@ mod tests {
     }
 
     #[test]
+    fn dark_surfaces_stay_opaque_and_controls_readable_in_both_modes() {
+        let ctx = Context::default();
+        let classic = Visuals::light();
+        for mode in [ThemeMode::Classic, ThemeMode::Glass] {
+            for opaque in [false, true] {
+                apply_theme(&ctx, mode, &classic, opaque, false);
+                let before = ctx.style().as_ref().clone();
+                apply_theme(&ctx, mode, &classic, opaque, true);
+                let colors = palette(&ctx);
+                assert!(dark(&ctx));
+                let mut after = ctx.style().as_ref().clone();
+                let v = &after.visuals;
+                assert!(v.dark_mode);
+                for surface in [
+                    colors.toolbar,
+                    colors.ribbon,
+                    colors.sidebar,
+                    colors.panel,
+                    colors.canvas,
+                    colors.status,
+                    colors.input,
+                    colors.hover,
+                    colors.selected,
+                    v.panel_fill,
+                    v.window_fill,
+                    v.extreme_bg_color,
+                ] {
+                    assert_eq!(surface.a(), 255);
+                    assert!(luminance(surface) < 0.10);
+                    assert!(contrast(surface, colors.text) >= 4.5);
+                    assert!(contrast(surface, colors.secondary_text) >= 4.5);
+                }
+                for widget in [
+                    v.widgets.noninteractive,
+                    v.widgets.inactive,
+                    v.widgets.hovered,
+                    v.widgets.active,
+                    v.widgets.open,
+                ] {
+                    assert!(contrast(widget.bg_fill, widget.fg_stroke.color) >= 4.5);
+                    assert!(contrast(widget.bg_fill, widget.bg_stroke.color) >= 3.);
+                }
+                assert!(contrast(v.error_fg_color, colors.panel) >= 4.5);
+                assert!(contrast(v.hyperlink_color, colors.panel) >= 4.5);
+                after.visuals = before.visuals.clone();
+                assert_eq!(before, after);
+                apply_theme(&ctx, mode, &classic, opaque, false);
+                assert_eq!(ctx.style().as_ref(), &before);
+            }
+        }
+    }
+
+    #[test]
     fn preference_store_is_private_and_capture_is_isolated() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -565,14 +775,23 @@ mod tests {
         let directory =
             env::temp_dir().join(format!("studio-appearance-{}-{stamp}", std::process::id()));
         let path = directory.join("appearance.json");
-        save_mode(&path, ThemeMode::Glass).unwrap();
-        assert_eq!(read_mode(&path), Some(ThemeMode::Glass));
+        save_mode(&path, ThemeMode::Glass, false).unwrap();
+        assert_eq!(read_mode(&path), Some((ThemeMode::Glass, false)));
         let mut preferences = Preferences {
             mode: ThemeMode::Glass,
+            dark: false,
             path: Some(path.clone()),
         };
+        fs::write(&path, br#"{"schema":1,"theme":"glass"}"#).unwrap();
+        assert_eq!(read_mode(&path), Some((ThemeMode::Glass, false)));
+        preferences.set_appearance(ThemeMode::Glass, true).unwrap();
+        assert_eq!(read_mode(&path), Some((ThemeMode::Glass, true)));
         preferences.set_mode(ThemeMode::Classic).unwrap();
-        assert_eq!(read_mode(&path), Some(ThemeMode::Classic));
+        assert_eq!(read_mode(&path), Some((ThemeMode::Classic, true)));
+        preferences
+            .set_appearance(ThemeMode::Classic, false)
+            .unwrap();
+        assert_eq!(read_mode(&path), Some((ThemeMode::Classic, false)));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

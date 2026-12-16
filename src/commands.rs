@@ -153,6 +153,9 @@ impl Studio {
         self.status = catalog::help(cmd).into();
     }
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
+        if c == "versions" {
+            return self.show_versions();
+        }
         if c == "settings" {
             self.ui.settings_open = true;
             return Ok(());

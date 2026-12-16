@@ -130,6 +130,172 @@ pub fn spelling(items: &[Item]) -> Result<Vec<Spelling>> {
     Ok(list)
 }
 
+// A reference window displays the exact current revision via PDFKit. It is
+// independent of the Winit editor and never writes or stores the PDF on disk.
+mod reference {
+    use super::*;
+    use objc2::{rc::Retained, MainThreadOnly};
+    use objc2_app_kit::{NSBackingStoreType, NSWindowStyleMask as Style};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_pdf_kit::PDFView;
+    use std::cell::RefCell;
+
+    struct Reference {
+        window: Retained<NSWindow>,
+        view: Retained<PDFView>,
+        _document: Retained<PDFDocument>,
+    }
+    thread_local! {
+        static WINDOWS:RefCell<Vec<Reference>>=const{RefCell::new(Vec::new())};
+    }
+
+    pub(super) fn open(name: &str, bytes: &[u8], page: i32) -> Result<()> {
+        let mtm = MainThreadMarker::new().ok_or("Apri la finestra dal menu Finestra.")?;
+        prune();
+        let count = WINDOWS.with(|list| list.borrow().len());
+        if count >= 5 {
+            return Err("Chiudi una finestra di consultazione per aprirne un’altra.".into());
+        }
+        let data = NSData::with_bytes(bytes);
+        // SAFETY: all AppKit and PDFKit objects stay on the main thread.
+        let doc = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
+            .ok_or("PDF non leggibile in una seconda finestra.")?;
+        if unsafe { doc.isLocked() } {
+            return Err("Questo PDF protetto non consente una seconda vista.".into());
+        }
+        let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(640., 670.));
+        let style = Style::Titled | Style::Closable | Style::Resizable | Style::Miniaturizable;
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // We retain each window until it is no longer visible.
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        let view = unsafe { PDFView::initWithFrame(PDFView::alloc(mtm), rect) };
+        unsafe {
+            view.setDocument(Some(&doc));
+            view.setAutoScales(true);
+            if let Some(page) = doc.pageAtIndex(page.max(0) as usize) {
+                view.goToPage(&page);
+            }
+        }
+        window.setTitle(&NSString::from_str(&format!(
+            "{name}.pdf — Istantanea in sola lettura"
+        )));
+        window.setContentView(Some(&view));
+        window.center();
+        let top = window.frame();
+        let offset = 24. * count as f64;
+        window.cascadeTopLeftFromPoint(NSPoint::new(
+            top.origin.x + offset,
+            top.origin.y + top.size.height - offset,
+        ));
+        window.makeKeyAndOrderFront(None);
+        WINDOWS.with(|refs| {
+            refs.borrow_mut().push(Reference {
+                window,
+                view,
+                _document: doc,
+            })
+        });
+        Ok(())
+    }
+
+    pub(crate) fn prune() {
+        WINDOWS.with(|refs| {
+            let removed = {
+                let mut refs = refs.borrow_mut();
+                let mut removed = Vec::new();
+                for i in (0..refs.len()).rev() {
+                    if !refs[i].window.isVisible()
+                        && !refs[i].window.isMiniaturized()
+                        && !refs[i].window.isKeyWindow()
+                    {
+                        removed.push(refs.remove(i));
+                    }
+                }
+                removed
+            };
+            drop(removed);
+        });
+    }
+    pub(crate) fn probe() -> Result<()> {
+        open(
+            "Prova Studio PDF",
+            include_bytes!("../output/pdf/A-origine.pdf"),
+            0,
+        )?;
+        let (w, v) = WINDOWS.with(|list| {
+            let refs = list.borrow();
+            let r = refs.last().unwrap();
+            (r.window.clone(), r.view.clone())
+        });
+        // The isolated diagnostic owns this window and its synthetic document.
+        let loaded = unsafe { v.document().is_some_and(|doc| doc.pageCount() > 0) };
+        w.close();
+        prune();
+        if !loaded || !WINDOWS.with(|list| list.borrow().is_empty()) {
+            return Err("Errore nella prova della finestra PDFKit.".into());
+        }
+        Ok(())
+    }
+    fn active() -> Option<(Retained<NSWindow>, Retained<PDFView>)> {
+        WINDOWS.with(|list| {
+            list.try_borrow()
+                .ok()?
+                .iter()
+                .find(|r| r.window.isKeyWindow())
+                .map(|r| (r.window.clone(), r.view.clone()))
+        })
+    }
+    pub(crate) fn allowed(id: &str) -> Option<bool> {
+        active()?;
+        Some(matches!(
+            id,
+            "close"
+                | "zoom-in"
+                | "zoom-out"
+                | "selectall"
+                | "copy"
+                | "quit"
+                | "help"
+                | "about"
+                | "updates"
+        ))
+    }
+    pub(crate) fn handle(id: &str) -> bool {
+        let Some((w, v)) = active() else {
+            return false;
+        };
+        // SAFETY: command dispatch occurs on the main thread with both objects retained.
+        unsafe {
+            match id {
+                "close" => w.close(),
+                "zoom-in" => v.zoomIn(None),
+                "zoom-out" => v.zoomOut(None),
+                "selectall" => v.selectAll(None),
+                "copy" => v.copy(None),
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+pub(super) fn reference_window(name: &str, bytes: &[u8], page: i32) -> Result<()> {
+    reference::open(name, bytes, page)
+}
+pub(super) use reference::{
+    allowed as reference_allowed, handle as reference_command, probe as probe_reference,
+    prune as prune_references,
+};
+
 #[cfg(test)]
 mod tests {
     use super::choose_document_window;

@@ -10,7 +10,7 @@ pub(super) fn label(p: &Painter, pos: Pos2, s: &str, size: f32, color: Color32) 
     } else if color == SLATE {
         appearance::color(p.ctx(), color, colors.secondary_text)
     } else {
-        color
+        appearance::ui_color(p.ctx(), color)
     };
     let count = s.lines().count() as f32;
     for (i, line) in s.lines().enumerate() {
@@ -32,7 +32,7 @@ pub(super) fn outline(p: &Painter, r: Rect, k: u8, fill: Color32) {
     let fill = if fill == WHITE {
         appearance::color(p.ctx(), fill, colors.input)
     } else {
-        fill
+        appearance::ui_color(p.ctx(), fill)
     };
     if appearance::glass_surface(p, r, f32::from(k).max(12.), fill) {
         if r.top() >= 0. && r.bottom() <= 138. {
@@ -115,6 +115,8 @@ fn glass_command(
     let colors = appearance::palette(p.ctx());
     let base = if enabled {
         colors.input
+    } else if appearance::dark(p.ctx()) {
+        colors.panel
     } else {
         Color32::from_rgb(237, 242, 247)
     };
@@ -132,14 +134,24 @@ fn glass_command(
         p.rect_stroke(
             r,
             CornerRadius::same(radius.round() as u8),
-            Stroke::new(0.8_f32, Color32::from_rgb(204, 214, 224)),
+            Stroke::new(
+                0.8_f32,
+                if appearance::dark(p.ctx()) {
+                    colors.hover
+                } else {
+                    Color32::from_rgb(204, 214, 224)
+                },
+            ),
             StrokeKind::Inside,
         );
     } else if selected || pressed {
         p.rect_stroke(
             r.shrink(0.8),
             CornerRadius::same(radius.round() as u8),
-            Stroke::new(1.0_f32, BLUE.gamma_multiply(0.55)),
+            Stroke::new(
+                1.0_f32,
+                appearance::ui_color(p.ctx(), BLUE).gamma_multiply(0.55),
+            ),
             StrokeKind::Inside,
         );
     }
@@ -202,7 +214,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
                         Color32::from_gray(57)
                     }
                 } else {
-                    TINT
+                    appearance::ui_color(ui.ctx(), TINT)
                 }
                 .gamma_multiply(hover),
             );
@@ -216,7 +228,7 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
                 r.shrink(1.)
             },
             if individual { 12 } else { 5 },
-            Stroke::new(2.0_f32, BLUE),
+            Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
             StrokeKind::Inside,
         );
     }
@@ -409,7 +421,7 @@ impl Studio {
                 if home {
                     let r = box_at(41., 52., 32., 32.);
                     if !appearance::glass_surface(&p, r, 14., colors.selected) {
-                        p.rect_filled(r, 4, TINT);
+                        p.rect_filled(r, 4, appearance::ui_color(ctx, TINT));
                     }
                 }
                 if control(ui, box_at(41., 52., 32., 32.), "home", "Home", true, false) {
@@ -455,7 +467,7 @@ impl Studio {
                             p.rect_stroke(
                                 r.shrink2(vec2(2.5, 2.)),
                                 8,
-                                Stroke::new(2.0_f32, BLUE),
+                                Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
                                 StrokeKind::Inside,
                             );
                         }
@@ -467,7 +479,7 @@ impl Studio {
                             colors.hover
                         };
                         if !appearance::glass_surface(&p, pill, 12., fill) {
-                            p.rect_filled(pill, 5, TINT);
+                            p.rect_filled(pill, 5, appearance::ui_color(ctx, TINT));
                         }
                     }
                     if active {
@@ -494,7 +506,7 @@ impl Studio {
                                 68.,
                             ),
                             7.5,
-                            SLATE,
+                            appearance::ui_color(ctx, SLATE),
                         );
                         label(
                             &p,
@@ -650,18 +662,27 @@ impl Studio {
         let is_glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
         let n = self.ui.tab;
         let entries = BARS[n];
+        let p = ui.painter().clone();
+        let right = w - 158.;
+        let band = box_at(0., 88., right, 49.);
+        // Measure the icon, caption and any menu arrow. At either scroll limit
+        // the end command must fit *between* both chevrons, including its lens.
+        let first = ribbon_content(&p, &entries[0], 0.);
         let last = entries.last().unwrap();
         let end = last.center + last.label.chars().count() as f32 * 3.4 + 30.;
-        let right = w - 158.;
-        let overflow = (end - right + 10.).max(0.);
-        let buttons = overflow > 0.;
-        let band = box_at(0., 88., right, 49.);
-        let p = ui.painter().clone();
+        let content_end = ribbon_content(&p, last, 0.).right() + 10.;
+        let buttons = content_end > band.width();
         let display = if buttons {
             band.shrink2(vec2(25., 0.))
         } else {
             band
         };
+        let start = if buttons {
+            (9. - first.left()).max(0.)
+        } else {
+            0.
+        };
+        let overflow = (content_end + start - display.width()).max(0.);
         let painter = p.with_clip_rect(display);
         let mut scroll = self.ui.ribbon_scroll[n].min(overflow);
         if buttons {
@@ -691,7 +712,7 @@ impl Studio {
             }
         }
         self.ui.ribbon_scroll[n] = scroll;
-        let dx = if buttons { 25. - scroll } else { 0. };
+        let dx = display.left() + start - scroll;
         let rects = ribbon_rects(&painter, entries, dx, end);
         for &pos in SEPARATORS[n].iter().filter(|_| !is_glass) {
             painter.vline(
@@ -792,14 +813,15 @@ impl Studio {
                     colors.hover.gamma_multiply(hover)
                 };
                 if !appearance::glass_surface(&painter, r, 16., fill) {
-                    painter.rect_filled(r, 6, if on { TINT } else { TINT.gamma_multiply(hover) });
+                    let tint = appearance::ui_color(ui.ctx(), TINT);
+                    painter.rect_filled(r, 6, if on { tint } else { tint.gamma_multiply(hover) });
                 }
             }
             if ok && hit.has_focus() {
                 painter.rect_stroke(
                     if is_glass { lens.shrink(1.) } else { r },
                     if is_glass { 8 } else { 6 },
-                    Stroke::new(2.0_f32, BLUE),
+                    Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
                     StrokeKind::Inside,
                 );
             }
@@ -976,7 +998,8 @@ impl Studio {
             #[cfg(test)]
             appearance::record_layout(ui.ctx(), &text, r);
             if self.active == i || hit.hovered() {
-                let fill = if self.active == i { PAPER } else { TINT };
+                let fill =
+                    appearance::ui_color(ui.ctx(), if self.active == i { PAPER } else { TINT });
                 if !appearance::glass_surface(
                     &p,
                     r.shrink2(vec2(3., 4.)),
@@ -1215,7 +1238,8 @@ impl Studio {
                                         colors.hover
                                     },
                                 ) {
-                                    ui.painter().rect_filled(r, 4, TINT);
+                                    ui.painter()
+                                        .rect_filled(r, 4, appearance::ui_color(ctx, TINT));
                                 }
                             }
                             if !self.ui.thumbs.contains_key(&i) {
@@ -1484,8 +1508,19 @@ impl Studio {
                         ui.painter().rect(
                             r,
                             4,
-                            Color32::from_white_alpha(232),
-                            Stroke::new(1_f32, Color32::from_gray(222)),
+                            if appearance::dark(ctx) {
+                                colors.status
+                            } else {
+                                Color32::from_white_alpha(232)
+                            },
+                            Stroke::new(
+                                1_f32,
+                                if appearance::dark(ctx) {
+                                    colors.edge
+                                } else {
+                                    Color32::from_gray(222)
+                                },
+                            ),
                             StrokeKind::Inside,
                         );
                     }
@@ -1891,7 +1926,7 @@ impl Studio {
                         }
                     }
                 });
-                if self.error { ui.colored_label(RED, &self.status); }
+                if self.error { ui.colored_label(appearance::ui_color(ui.ctx(),RED), &self.status); }
                 ui.add_space(4.);
                 ui.separator();
                 cancel |= workflows::dialog_footer(ui, d, act);

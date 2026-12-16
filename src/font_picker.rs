@@ -145,7 +145,9 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
         let (rect, response) = ui.allocate_exact_size(vec2(168., 26.), Sense::click());
         let enabled = ui.is_enabled();
         let fill = if enabled && response.hovered() {
-            TINT
+            appearance::ui_color(ui.ctx(), TINT)
+        } else if appearance::dark(ui.ctx()) {
+            appearance::palette(ui.ctx()).input
         } else {
             WHITE
         };
@@ -153,7 +155,7 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
             rect,
             4,
             fill,
-            Stroke::new(1.0_f32, EDGE),
+            Stroke::new(1.0_f32, appearance::ui_color(ui.ctx(), EDGE)),
             StrokeKind::Inside,
         );
         let caption = family_name(style.face);
@@ -166,11 +168,15 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
         ui.painter().galley(
             pos2(rect.left() + 7., rect.center().y - galley.size().y * 0.5),
             galley,
-            if enabled { INK } else { FADE },
+            appearance::ui_color(ui.ctx(), if enabled { INK } else { FADE }),
         );
         if response.has_focus() {
-            ui.painter()
-                .rect_stroke(rect, 4, Stroke::new(2.0_f32, BLUE), StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                4,
+                Stroke::new(2.0_f32, appearance::ui_color(ui.ctx(), BLUE)),
+                StrokeKind::Inside,
+            );
         }
         response
             .widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), caption));
@@ -204,7 +210,8 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
         response.on_hover_text(tip);
         let (lens, click) = ui.allocate_exact_size(vec2(22., 26.), Sense::click());
         if enabled && click.hovered() {
-            ui.painter().rect_filled(lens, 4, TINT);
+            ui.painter()
+                .rect_filled(lens, 4, appearance::ui_color(ui.ctx(), TINT));
         }
         icon(
             ui.painter(),
@@ -593,7 +600,13 @@ fn paint_preview(ui: &mut Ui, preview: &mut PreviewState) {
     };
     match &entry.image {
         Ok(texture) => {
-            let _response = ui.image((texture.id(), vec2(310., 38.)));
+            // Preserve the actual CoreText preview (dark glyphs on transparent pixels).
+            let preview = egui::Image::new((texture.id(), vec2(310., 38.)));
+            let _response = ui.add(if appearance::dark(ui.ctx()) {
+                preview.bg_fill(WHITE)
+            } else {
+                preview
+            });
             #[cfg(test)]
             ui.ctx().data_mut(|d| {
                 d.insert_temp(

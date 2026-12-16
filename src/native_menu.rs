@@ -135,8 +135,12 @@ define_class!(
     // SAFETY: NSObjectProtocol does not add invariants.
     unsafe impl NSObjectProtocol for Target {}
 
-    // SAFETY: the retained target implements only the documented menu-open hook.
+    // SAFETY: the retained target implements the documented menu delegate hooks.
     unsafe impl NSMenuDelegate for Target {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self,menu:&NSMenu) {
+            crate::sharing::prepare(menu);
+        }
         #[unsafe(method(menuWillOpen:))]
         fn menu_will_open(&self, menu: &NSMenu) {
             menu.update();
@@ -149,6 +153,7 @@ define_class!(
         fn command(&self, sender: &NSMenuItem) {
             let Some(route) = self.route(sender) else { return };
             if !self.allowed(route) { return; }
+            if crate::apple::reference_command(route.id){return;}
             // Cocoa modal fields keep their editing commands and native undo manager.
             if native_text_command(route.id) { return; }
             self.ivars().pending.borrow_mut().push(Command {
@@ -186,6 +191,9 @@ impl Target {
     }
 
     fn allowed(&self, route: Route) -> bool {
+        if let Some(allowed) = crate::apple::reference_allowed(route.id) {
+            return allowed;
+        }
         if is_text_command(route.id) && native_text_editor() {
             return true;
         }
@@ -397,6 +405,8 @@ impl Controller {
         controller.add(mtm, &file, "Salva una copia…", "savecopy", "s", option);
         separator(mtm, &file);
         controller.add(mtm, &file, "Stampa…", "print", "p", cmd);
+        crate::sharing::placeholder(&file, mtm);
+        controller.add(mtm, &file, "Versioni precedenti…", "versions", "", cmd);
         separator(mtm, &file);
         crate::continuity::append_menu_item(&file, mtm);
         file.setDelegate(Some(ProtocolObject::from_ref(&*controller.target)));
@@ -440,6 +450,15 @@ impl Controller {
         );
 
         let window = submenu(mtm, &controller.menu, "Finestra");
+        controller.add(
+            mtm,
+            &window,
+            "Apri istantanea in nuova finestra",
+            "reference-window",
+            "n",
+            shift,
+        );
+        separator(mtm, &window);
         Self::standard(mtm, &window, "Contrai", sel!(performMiniaturize:), "m", cmd);
         Self::standard(mtm, &window, "Ridimensiona", sel!(performZoom:), "", cmd);
         separator(mtm, &window);
@@ -696,6 +715,7 @@ fn populate(
                 let child = submenu(mtm, menu, title);
                 populate(mtm, target, &child, items, text_input);
             }
+            MenuEntry::Item { id: "share", .. } => crate::sharing::append(menu, mtm),
             MenuEntry::Item {
                 title,
                 id,

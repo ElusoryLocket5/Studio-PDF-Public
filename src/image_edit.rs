@@ -272,10 +272,10 @@ impl Studio {
                             ui.label(
                                 RichText::new("Inserisci due misure valide, maggiori di zero.")
                                     .small()
-                                    .color(RED),
+                                    .color(appearance::ui_color(ui.ctx(),RED)),
                             );
                         } else if !fits {
-                            ui.label(RichText::new("Le dimensioni superano la pagina.").small().color(RED));
+                            ui.label(RichText::new("Le dimensioni superano la pagina.").small().color(appearance::ui_color(ui.ctx(),RED)));
                         }
                         let apply = ui.add_enabled(
                             fits && points.is_some_and(|p| state.dirty(p)),

@@ -185,6 +185,11 @@ impl Studio {
             return Err("Documento firmato o protetto. Salva una copia separata.".into());
         }
         write_pdf(&path, &current, same.then_some(doc.saved.as_ref()))?;
+        let archive_warning = if same {
+            self.versions.record(&path, &doc.saved, &current).err()
+        } else {
+            None
+        };
         if mode != Mode::Copy {
             let doc = &mut self.docs[index];
             doc.saved = current;
@@ -198,6 +203,10 @@ impl Studio {
             self.status = "Documento salvato.".into();
         } else {
             self.status = "Copia salvata. Il documento aperto resta invariato.".into();
+        }
+        if let Some(error) = archive_warning {
+            self.error = true;
+            self.status = format!("PDF salvato. Versione precedente non archiviata. {error}");
         }
         self.remember(path);
         self.recovery_changed();

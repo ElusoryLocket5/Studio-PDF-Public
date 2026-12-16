@@ -274,6 +274,7 @@ impl Engine {
                 let mut pictures = Vec::new();
                 let mut rendered = None;
                 let mut image_area = 0.;
+                let mut ocr_layer = None;
                 for object in p
                     .objects()
                     .iter()
@@ -289,9 +290,26 @@ impl Engine {
                     if (r - l) < 1. || (b - t) < 1. {
                         continue;
                     }
-                    // On a scan with an OCR layer, exporting both the background
-                    // and its transcript would duplicate the full page in Word.
-                    if !text.trim().is_empty() && (r - l) * (b - t) > 0.85 * pw * ph {
+                    // A header or page number is not a transcript. Only omit
+                    // a full-page scan when the visible crop actually has
+                    // searchable, non-painting PDF text (3 Tr). Check once,
+                    // and only for pages with a large background image.
+                    if (r - l) * (b - t) > 0.85 * pw * ph
+                        && !text.trim().is_empty()
+                        && *ocr_layer.get_or_insert_with(|| {
+                            p.objects().iter().any(|obj| {
+                                obj.as_text_object().is_some_and(|run| {
+                                    run.render_mode() == PdfPageTextRenderMode::Invisible
+                                        && run
+                                            .bounds()
+                                            .ok()
+                                            .and_then(|b| plane.project(b.to_rect()))
+                                            .is_some()
+                                        && !run.text().trim().is_empty()
+                                })
+                            })
+                        })
+                    {
                         continue;
                     }
                     image_area += (r - l) * (b - t);
@@ -796,4 +814,65 @@ impl Engine {
         p.xml("ppt/presentation.xml","presentationml.presentation.main",&format!(r#"<p:presentation {ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="{width}" cy="{height}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#))?;
         p.finish()
     }
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn word_keeps_a_numbered_scan_and_omits_only_the_ocr_background() -> Result<()> {
+    use std::{io::Read, path::PathBuf};
+    fn inspect(bytes: Vec<u8>, expected: &str, scan: bool) -> Result<()> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")?
+            .read_to_string(&mut xml)?;
+        assert!(
+            xml.contains(&format!(">{expected}</w:t>")),
+            "Testo modificabile mancante nel DOCX"
+        );
+        assert_eq!(xml.matches("<w:drawing>").count(), usize::from(scan));
+        assert_eq!(
+            archive
+                .file_names()
+                .filter(|n| n.starts_with("word/media/"))
+                .count(),
+            usize::from(scan)
+        );
+        if scan {
+            let mut png = Vec::new();
+            archive
+                .by_name("word/media/immagine1.png")?
+                .read_to_end(&mut png)?;
+            let bitmap = image::load_from_memory(&png)?.into_rgb8();
+            let center = bitmap.get_pixel(bitmap.width() / 2, bitmap.height() / 2);
+            assert!(
+                center[2] > 180 && center[0] < 80,
+                "Contenuto della scansione mancante"
+            );
+        }
+        Ok(())
+    }
+    let engine = Engine::load(&PathBuf::from(
+        std::env::var_os("PDFIUM_LIB").ok_or("Impostare PDFIUM_LIB")?,
+    ))?;
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        100,
+        130,
+        image::Rgb([43, 121, 223]),
+    ));
+    let original = engine.image_document(&image, [400., 520.])?;
+    let numbered = engine.insert_text(&original, 0, [192., 16.], "17", Style::default())?;
+    let (ocr, pages) = engine.searchable_pdf(
+        &original,
+        &[vec![OcrLine {
+            text: "Testo riconosciuto".into(),
+            bounds: [0.1, 0.5, 0.8, 0.55],
+        }]],
+    )?;
+    assert_eq!(pages, 1);
+    for mode in [Office::Word, Office::WordTables] {
+        inspect(engine.office(&numbered, mode)?, "17", true)?;
+        inspect(engine.office(&ocr, mode)?, "Testo riconosciuto", false)?;
+    }
+    Ok(())
 }

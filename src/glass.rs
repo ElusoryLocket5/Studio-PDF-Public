@@ -61,6 +61,7 @@ mod native {
     unsafe extern "C" {
         static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: &'static NSString;
         static NSAppearanceNameAqua: &'static NSString;
+        static NSAppearanceNameDarkAqua: &'static NSString;
     }
 
     #[link(name = "QuartzCore", kind = "framework")]
@@ -170,6 +171,7 @@ mod native {
         original: Retained<NSView>,
         parent: Retained<NSView>,
         kind: MaterialKind,
+        dark: bool,
         plates: Vec<Plate>,
     }
 
@@ -239,25 +241,34 @@ mod native {
         });
     }
 
-    fn opaque_plate_color() -> Result<Retained<AnyObject>> {
+    fn opaque_plate_color(dark: bool) -> Result<Retained<AnyObject>> {
         let color = AnyClass::get(c"NSColor").ok_or("Colori AppKit non disponibili.")?;
+        let rgb = crate::appearance::Palette::for_appearance(
+            crate::appearance::ThemeMode::Glass,
+            false,
+            dark,
+        )
+        .panel;
+        let [red, green, blue] = [rgb.r(), rgb.g(), rgb.b()].map(|v| f64::from(v) / 255.);
         // SAFETY: an app-owned, non-dynamic sRGB colour with alpha exactly one.
         Ok(unsafe {
             msg_send![color,
-            colorWithSRGBRed: 248.0f64 / 255.0, green: 252.0f64 / 255.0, blue: 1.0f64, alpha: 1.0f64]
+            colorWithSRGBRed: red, green: green, blue: blue, alpha: 1.0f64]
         })
     }
 
-    fn window_material(window: &NSWindow, glass: bool) {
+    fn window_material(window: &NSWindow, glass: bool, dark: bool) {
         let Some(color) = AnyClass::get(c"NSColor") else {
             return;
         };
         // SAFETY: public NSColor/NSWindow methods; only the window background and
         // compositing flag change. The OpenGL view/layer are never reparented.
         unsafe {
-            let background: Retained<AnyObject> = if glass {
-                msg_send![color,
-                    colorWithSRGBRed: 248.0f64 / 255.0, green: 252.0f64 / 255.0, blue: 1.0f64, alpha: 1.0f64]
+            let background: Retained<AnyObject> = if glass || dark {
+                let Ok(color) = opaque_plate_color(dark) else {
+                    return;
+                };
+                color
             } else {
                 msg_send![color, windowBackgroundColor]
             };
@@ -270,7 +281,7 @@ mod native {
     /// Opaque app-owned backing, native rim and shadow; no wallpaper bitmap.
     /// Together with opaque egui surfaces this prevents desktop/window bleed-through.
     /// Layers remain on the decorative sibling, never on the winit content view.
-    fn plate_edge(host: &Background, radius: f32, role: Role) -> Result<()> {
+    fn plate_edge(host: &Background, radius: f32, role: Role, dark: bool) -> Result<()> {
         host.setWantsLayer(true);
         let color = AnyClass::get(c"NSColor").ok_or("Colori AppKit non disponibili.")?;
         // SAFETY: wantsLayer creates an ordinary public CALayer. NSColor's
@@ -281,7 +292,7 @@ mod native {
             let border: Retained<AnyObject> = msg_send![color,
                 colorWithSRGBRed: 1.0f64, green: 1.0f64, blue: 1.0f64, alpha: 0.34f64];
             let shadow: Retained<AnyObject> = msg_send![color, blackColor];
-            let backing = opaque_plate_color()?;
+            let backing = opaque_plate_color(dark)?;
             let border_color: *const c_void = msg_send![&*border, CGColor];
             let shadow_color: *const c_void = msg_send![&*shadow, CGColor];
             let backing_color: *const c_void = msg_send![&*backing, CGColor];
@@ -318,7 +329,12 @@ mod native {
         Ok(())
     }
 
-    fn effect(mtm: MainThreadMarker, kind: MaterialKind, region: Region) -> Result<Plate> {
+    fn effect(
+        mtm: MainThreadMarker,
+        kind: MaterialKind,
+        region: Region,
+        dark: bool,
+    ) -> Result<Plate> {
         let class = AnyClass::get(if kind == MaterialKind::LiquidGlass {
             c"NSGlassEffectView"
         } else {
@@ -329,14 +345,19 @@ mod native {
         // SAFETY: these runtime classes are NSView subclasses. NSView owns their
         // frame/lifetime; no subclass ivars are accessed through a cast.
         let effect: Retained<NSView> = unsafe { msg_send![class, new] };
-        // The egui interface is deliberately light in both modes. Keep these
-        // decorative materials light when macOS itself is dark; no window/app
-        // or system appearance preference is changed.
+        // Only the decorative views follow the in-app appearance.
+        let name = unsafe {
+            if dark {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        };
         let appearance_class =
             AnyClass::get(c"NSAppearance").ok_or("Aspetto AppKit non disponibile.")?;
         let appearance: Option<Retained<AnyObject>> =
-            unsafe { msg_send![appearance_class, appearanceNamed: NSAppearanceNameAqua] };
-        let appearance = appearance.ok_or("Aspetto chiaro AppKit non disponibile.")?;
+            unsafe { msg_send![appearance_class, appearanceNamed: name] };
+        let appearance = appearance.ok_or("Aspetto AppKit non disponibile.")?;
         unsafe {
             let _: () = msg_send![&*host, setAppearance: &*appearance];
             let _: () = msg_send![&*effect, setAppearance: &*appearance];
@@ -354,7 +375,7 @@ mod native {
             unsafe {
                 let layer: Option<Retained<AnyObject>> = msg_send![&*content, layer];
                 let layer = layer.ok_or("Fondo opaco del materiale non disponibile.")?;
-                let backing = opaque_plate_color()?;
+                let backing = opaque_plate_color(dark)?;
                 let backing_color: *const c_void = msg_send![&*backing, CGColor];
                 let _: () = msg_send![&*layer, setBackgroundColor: backing_color];
                 let _: () = msg_send![&*effect, setContentView: &*content];
@@ -380,7 +401,7 @@ mod native {
             None
         };
         host.addSubview(&effect);
-        plate_edge(&host, region.radius, region.role)?;
+        plate_edge(&host, region.radius, region.role, dark)?;
         Ok(Plate {
             host,
             effect,
@@ -473,20 +494,29 @@ mod native {
             return Ok(MaterialKind::Opaque);
         };
         let before = identity(window, mtm);
+        let dark = crate::appearance::dark(context);
+        let changed = context.data_mut(|data| {
+            let key = eframe::egui::Id::new("studio-window-dark");
+            let changed = data.get_temp::<bool>(key) != Some(dark);
+            if changed {
+                data.insert_temp(key, dark);
+            }
+            changed
+        });
         let result = BRIDGE.with(|slot| {
             let mut slot = slot.borrow_mut();
-            let reset = slot.as_ref().is_some_and(|bridge| bridge.kind != kind
+            let reset = slot.as_ref().is_some_and(|bridge| bridge.kind != kind || bridge.dark != dark
                 || !ptr::eq(&*bridge.original, &*content) || !ptr::eq(&*bridge.parent, &*parent));
             if reset || kind == MaterialKind::Opaque {
-                if let Some(bridge) = slot.take() { window_material(&bridge.window, false); }
+                if let Some(bridge) = slot.take() { window_material(&bridge.window, false, dark); }
             }
             if kind == MaterialKind::Opaque {
-                if !window.isOpaque() { window_material(window, false); }
+                if changed || !window.isOpaque() { window_material(window, false, dark); }
                 return Ok(kind);
             }
             if slot.is_none() {
-                window_material(window, true);
-                *slot = Some(Bridge { window: window.retain(), original: content.clone(), parent: parent.clone(), kind, plates: Vec::new() });
+                window_material(window, true, dark);
+                *slot = Some(Bridge { window: window.retain(), original: content.clone(), parent: parent.clone(), kind, dark, plates: Vec::new() });
             }
             let bridge = slot.as_mut().unwrap();
             let regions = regions.iter().copied().map(|mut region| { region.rect = region.rect.intersect(context.content_rect()); region })
@@ -494,7 +524,7 @@ mod native {
             bridge.plates.truncate(regions.len());
             for (index, region) in regions.into_iter().enumerate() {
                 if index == bridge.plates.len() {
-                    let plate = effect(mtm, kind, region)?;
+                    let plate = effect(mtm, kind, region, dark)?;
                     // SAFETY: public ordering API, NSWindowBelow=-1. Neither
                     // the original view nor its responder/superview is changed.
                     unsafe { let _: () = msg_send![&*parent, addSubview: &*plate.host,
@@ -514,7 +544,7 @@ mod native {
                     } else {
                         vibrancy_corner(&plate.effect, region.radius)?;
                     }
-                    plate_edge(&plate.host, region.radius, region.role)?;
+                    plate_edge(&plate.host, region.radius, region.role, dark)?;
                     plate.radius = region.radius;
                 }
                 if kind == MaterialKind::Vibrancy && region.role != plate.role {
@@ -522,7 +552,7 @@ mod native {
                     unsafe { let _: () = msg_send![&*plate.effect, setMaterial: material]; }
                 }
                 if region.role != plate.role {
-                    plate_edge(&plate.host, region.radius, region.role)?;
+                    plate_edge(&plate.host, region.radius, region.role, dark)?;
                     plate.role = region.role;
                 }
             }

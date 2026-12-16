@@ -247,7 +247,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
+pub(super) fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink()
         || (directory && !metadata.is_dir())
@@ -274,7 +274,7 @@ fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
     Ok(metadata)
 }
 
-fn create_private_directory(path: &Path) -> Result<()> {
+pub(super) fn create_private_directory(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -287,7 +287,7 @@ fn create_private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn open_private(path: &Path, new: bool) -> Result<fs::File> {
+pub(super) fn open_private(path: &Path, new: bool) -> Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).read(true);
     if new {
@@ -322,7 +322,7 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+pub(super) fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     use std::io::Read;
     let metadata = private_metadata(path, false)?;
     if metadata.len() > maximum {
@@ -357,7 +357,7 @@ fn read_private(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = open_private(path, true)?;
     file.write_all(bytes)?;
     file.sync_all()?;

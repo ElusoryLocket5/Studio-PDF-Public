@@ -35,6 +35,7 @@ impl Studio {
         if cfg!(test) {
             return None;
         }
+        apple::prune_references();
         if !self.ui.native_ready {
             if let Err(error) = native_menu::install(ctx) {
                 self.status = error.to_string();
@@ -191,6 +192,7 @@ impl Studio {
         if cfg!(test) {
             return;
         }
+        sharing::sync(self);
         let has_doc = !self.ui.empty;
         native_menu::popup_at_cursor_with_continuity(&[
             MenuEntry::item("Apri PDF…", "open", true),
@@ -201,6 +203,8 @@ impl Studio {
             MenuEntry::item("Salva con nome…", "saveas", has_doc),
             MenuEntry::item("Salva una copia…", "savecopy", has_doc),
             MenuEntry::item("Stampa…", "print", has_doc),
+            MenuEntry::item("Condividi…", "share", has_doc),
+            MenuEntry::item("Versioni precedenti…", "versions", has_doc),
             MenuEntry::item("Chiudi documento", "close", has_doc),
             MenuEntry::Separator,
             MenuEntry::item("Guida rapida", "help", true),

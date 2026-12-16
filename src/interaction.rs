@@ -1927,8 +1927,18 @@ fn classico_e_vetro_conservano_tutte_le_barre_e_i_controlli() -> Result<()> {
         };
         let _ = pilot.ctx.run(input, |ctx| pilot.studio.draw(ctx));
     }
-    fn snapshot(pilot: &mut Pilot, mode: appearance::ThemeMode, width: f32) -> Vec<(String, Rect)> {
-        pilot.studio.ui.appearance.set_mode(mode).unwrap();
+    fn snapshot(
+        pilot: &mut Pilot,
+        mode: appearance::ThemeMode,
+        width: f32,
+        dark: bool,
+    ) -> Vec<(String, Rect)> {
+        pilot
+            .studio
+            .ui
+            .appearance
+            .set_appearance(mode, dark)
+            .unwrap();
         for _ in 0..3 {
             frame_at(pilot, width);
         }
@@ -1936,12 +1946,20 @@ fn classico_e_vetro_conservano_tutte_le_barre_e_i_controlli() -> Result<()> {
         appearance::layout(&pilot.ctx)
     }
     let mut pilot = gesture_pilot()?;
-    for width in [1440., 1100., 2560.] {
+    for width in [1440., 1100., 2560., 850.] {
         for (tab, module) in MODULES.iter().enumerate() {
             pilot.studio.action(&pilot.ctx, Action::Tab(tab))?;
             let original = pilot.studio.current().history.current().clone();
-            let classic = snapshot(&mut pilot, appearance::ThemeMode::Classic, width);
-            let glass = snapshot(&mut pilot, appearance::ThemeMode::Glass, width);
+            let classic = snapshot(&mut pilot, appearance::ThemeMode::Classic, width, false);
+            let glass = snapshot(&mut pilot, appearance::ThemeMode::Glass, width, false);
+            assert_eq!(
+                classic,
+                snapshot(&mut pilot, appearance::ThemeMode::Classic, width, true)
+            );
+            assert_eq!(
+                glass,
+                snapshot(&mut pilot, appearance::ThemeMode::Glass, width, true)
+            );
             assert!(
                 classic.len() > 25,
                 "Copertura incompleta della scheda {}",
@@ -1966,11 +1984,101 @@ fn classico_e_vetro_conservano_tutte_le_barre_e_i_controlli() -> Result<()> {
         &image,
         studio_pdf::image_layout::ImageInfo::from_image(&image),
     )?;
-    for width in [1440., 1100., 2560.] {
-        let classic = snapshot(&mut picture, appearance::ThemeMode::Classic, width);
+    for width in [1440., 1100., 2560., 850.] {
+        let classic = snapshot(&mut picture, appearance::ThemeMode::Classic, width, false);
         assert!(classic.iter().any(|(name, _)| name == "Larghezza immagine"));
-        let glass = snapshot(&mut picture, appearance::ThemeMode::Glass, width);
+        let glass = snapshot(&mut picture, appearance::ThemeMode::Glass, width, false);
         assert_eq!(classic, glass, "Pannello immagine modificato a {width}px");
+        assert_eq!(
+            classic,
+            snapshot(&mut picture, appearance::ThemeMode::Classic, width, true)
+        );
+        assert_eq!(
+            glass,
+            snapshot(&mut picture, appearance::ThemeMode::Glass, width, true)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn modalita_scura_indipendente_dallo_stile_e_dalla_bozza() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::Pick(6, true))?;
+    t.studio.edit.as_mut().unwrap().new = "Bozza intatta".into();
+    t.studio.action(&t.ctx, Action::Cmd("settings"))?;
+    for _ in 0..10 {
+        t.frame(vec![]);
+    }
+    t.tool("Modalità scura");
+    assert!(appearance::dark(&t.ctx));
+    t.tool("Liquid Glass");
+    assert_eq!(appearance::current(&t.ctx), appearance::ThemeMode::Glass);
+    assert!(appearance::dark(&t.ctx));
+    t.tool("Classico");
+    assert_eq!(appearance::current(&t.ctx), appearance::ThemeMode::Classic);
+    assert!(appearance::dark(&t.ctx));
+    t.tool("Modalità scura");
+    assert!(!appearance::dark(&t.ctx));
+    assert_eq!(t.studio.edit.as_ref().unwrap().new, "Bozza intatta");
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.ok();
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn barra_stretta_primo_e_ultimo_comando_interamente_visibili() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    t.studio
+        .ui
+        .appearance
+        .set_appearance(appearance::ThemeMode::Glass, true)?;
+    for width in [850., 1024., 1280.] {
+        for (tab, entries) in catalog::BARS.iter().enumerate() {
+            t.studio.action(&t.ctx, Action::Tab(tab))?;
+            for (offset, name) in [
+                (0., entries[0].label),
+                (f32::MAX, entries.last().unwrap().label),
+            ] {
+                t.studio.ui.ribbon_scroll[tab] = offset;
+                for _ in 0..3 {
+                    t.time += 0.035;
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.))),
+                        time: Some(t.time),
+                        ..Default::default()
+                    };
+                    let _ = t.ctx.run(input, |ctx| t.studio.draw(ctx));
+                }
+                let layout = appearance::layout(&t.ctx);
+                let (hit, text) = {
+                    let mut rects = layout
+                        .iter()
+                        .filter(|(title, r)| title == name && r.top() >= 88. && r.bottom() <= 138.)
+                        .map(|(_, r)| *r);
+                    (rects.next().unwrap(), rects.next().unwrap())
+                };
+                assert!(
+                    hit.expand(0.5).contains_rect(text),
+                    "{name} @ {width}: {hit:?} vs {text:?}"
+                );
+                let search = layout.iter().find(|(title, _)| title == "Cerca").unwrap().1;
+                for title in MODULES {
+                    let r = layout
+                        .iter()
+                        .find(|(label, r)| label == title && r.top() > 48. && r.bottom() <= 87.)
+                        .unwrap()
+                        .1;
+                    assert!(
+                        r.right() <= search.left(),
+                        "{title} @ {width}: {r:?} vs {search:?}"
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

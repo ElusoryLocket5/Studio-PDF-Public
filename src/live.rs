@@ -670,7 +670,7 @@ impl Edit {
                 paragraph_controls(ui, options, limit);
                 if overlap {
                     let hint = "Nella colonna c’è altro testo. Verifica le sovrapposizioni.";
-                    ui.colored_label(Color32::from_rgb(157, 69, 0), hint);
+                    ui.colored_label(if ui.visuals().dark_mode {ui.visuals().warn_fg_color} else {Color32::from_rgb(157, 69, 0)}, hint);
                 } else {
                     ui.small("La barra in alto cambia lo stile del paragrafo. Le altre righe restano fisse.");
                 }
