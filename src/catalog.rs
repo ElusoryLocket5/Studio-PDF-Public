@@ -222,11 +222,11 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "ocr",
-        "Riconoscimento locale con Apple Vision. Esporta il testo del documento in TXT.",
+        "Salva un PDF ricercabile o esporta il testo in TXT con Apple Vision.",
     ),
     (
         "ocrimage",
-        "Riconosci il testo di un’immagine PNG, JPEG o HEIC/HEIF con Apple Vision.",
+        "Crea un PDF ricercabile o un TXT da una foto PNG, JPEG o HEIC/HEIF.",
     ),
     (
         "ocrsettings",
@@ -238,11 +238,11 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "docx",
-        "Esporta il testo estraibile in paragrafi Word modificabili, senza immagini.",
+        "Esporta in Word con testo e immagini modificabili o con una copia visiva di ogni pagina.",
     ),
     (
         "xlsx",
-        "Esporta le righe di testo in Excel, con il numero di pagina.",
+        "Esporta righe e numeri di pagina in Excel. Le tabelle riconosciute hanno un foglio dedicato.",
     ),
     (
         "pptx",

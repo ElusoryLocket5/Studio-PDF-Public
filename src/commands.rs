@@ -15,9 +15,6 @@ fn png(path: &Path, img: &DynamicImage) -> Result<()> {
     img.write_to(&mut buf, ::image::ImageFormat::Png)?;
     store(path, buf.get_ref())
 }
-fn image_file() -> Result<Option<DynamicImage>> {
-    Ok(image_source()?.map(|(image, _)| image))
-}
 fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::ImageInfo)>> {
     use std::io::Read;
     #[cfg(target_os = "macos")]
@@ -272,41 +269,18 @@ impl Studio {
                 self.status = "Lettura in corso. Premi di nuovo per interrompere.".into();
             }
             #[cfg(target_os = "macos")]
-            "ocrsettings" => self.ask(c, "Opzioni OCR", ""),
-            #[cfg(target_os = "macos")]
-            "ocr" | "ocrimage" | "ocrselected" => {
-                let mut out = String::new();
-                if c == "ocrselected" {
-                    let sel = self.selected.as_ref().ok_or("Seleziona un’immagine.")?;
-                    let img = self.engine.selected_image(sel)?;
-                    out = vision::recognize(&img, self.ui.english)?;
-                } else if c == "ocrimage" {
-                    let Some(img) = image_file()? else {
-                        return Ok(());
-                    };
-                    out = vision::recognize(&img, self.ui.english)?;
-                } else {
-                    self.engine.readable_text(&bytes, page)?;
-                    for i in 0..n {
-                        let img =
-                            DynamicImage::ImageRgba8(self.engine.render_page(&bytes, i, 2050)?);
-                        if i > 0 {
-                            out.push('\x0c');
-                        }
-                        out.push_str(&vision::recognize(&img, self.ui.english)?);
-                    }
-                }
-                if out.trim().is_empty() {
-                    return Err("Nessun testo riconosciuto.".into());
-                }
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("Testo OCR.txt")
-                    .add_filter("Testo", &["txt"])
-                    .save_file()
-                {
-                    store(&path, out.as_bytes())?;
-                    self.status = "Testo OCR salvato.".into();
-                }
+            "ocrsettings" | "ocr" | "ocrimage" | "ocrselected" => {
+                let mut dialog = Dialog::new(
+                    c,
+                    if c == "ocrsettings" {
+                        "Opzioni OCR"
+                    } else {
+                        "Riconoscimento testo"
+                    },
+                    "",
+                );
+                dialog.extra.flags[0] = self.ui.english;
+                self.ui.dialog = Some(dialog);
             }
             "docx" | "xlsx" | "pptx" => {
                 use studio_pdf::Office;
@@ -318,9 +292,16 @@ impl Studio {
                         return Ok(());
                     };
                     self.open_path(ctx, file)?;
+                    // Keep the password dialog. Never export a different tab.
+                    if self.ui.dialog.is_some() {
+                        return Ok(());
+                    }
+                }
+                if c == "docx" {
+                    self.ask("wordformat", "PDF a Word", "");
+                    return Ok(());
                 }
                 let format = match c {
-                    "docx" => Office::Word,
                     "xlsx" => Office::Excel,
                     _ => Office::Slides,
                 };
@@ -753,6 +734,93 @@ impl Studio {
             }
         };
         let result = match ask.cmd {
+            #[cfg(target_os = "macos")]
+            "ocrsettings" => {
+                self.ui.english = ask.extra.flags[0];
+                self.ui.dialog = None;
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            "ocr" | "ocrimage" | "ocrselected" => {
+                let source = match ask.cmd {
+                    "ocrimage" => {
+                        let Some((img, info)) = image_source()? else {
+                            return Ok(());
+                        };
+                        self.engine.image_document(&img, info.natural_points())?
+                    }
+                    "ocrselected" => {
+                        self.engine.check_extraction(&bytes)?;
+                        let sel = self.selected.as_ref().ok_or("Seleziona un’immagine.")?;
+                        let img = self.engine.selected_image(sel)?;
+                        let info = studio_pdf::image_layout::ImageInfo::from_image(&img);
+                        self.engine.image_document(&img, info.natural_points())?
+                    }
+                    _ => bytes,
+                };
+                let mut progress = Dialog::new("ocrprogress", "Riconoscimento testo", "");
+                let job = vision::Job::new(
+                    &self.engine,
+                    source,
+                    ask.extra.flags[0],
+                    ask.extra.choice == 0,
+                )?;
+                let stem = if ask.cmd == "ocr" {
+                    self.current().name.as_str()
+                } else {
+                    "Immagine"
+                };
+                progress.text = if job.pdf {
+                    format!("{stem} - ricercabile.pdf")
+                } else {
+                    format!("{stem} - OCR.txt")
+                };
+                progress.extra.ocr = Some(job);
+                self.ui.english = ask.extra.flags[0];
+                self.ui.dialog = Some(progress);
+                return Ok(());
+            }
+            #[cfg(target_os = "macos")]
+            "ocrprogress" => {
+                let job = ask.extra.ocr.as_ref().ok_or("Riconoscimento interrotto.")?;
+                let data = job.output.as_ref().ok_or("Riconoscimento in corso.")?;
+                let (title, ext) = if job.pdf {
+                    ("Salva PDF ricercabile", "pdf")
+                } else {
+                    ("Salva testo riconosciuto", "txt")
+                };
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(title)
+                    .set_file_name(&ask.text)
+                    .add_filter(title, &[ext])
+                    .save_file()
+                {
+                    store(&path, data)?;
+                    self.ui.dialog = None;
+                    self.status = "Copia OCR salvata.".into();
+                }
+                return Ok(());
+            }
+            "wordformat" => {
+                let format = if ask.extra.choice != 0 {
+                    studio_pdf::Office::WordPages
+                } else if ask.extra.flags[0] {
+                    studio_pdf::Office::WordTables
+                } else {
+                    studio_pdf::Office::Word
+                };
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Salva documento Word")
+                    .set_file_name(format!("{}.docx", self.current().name))
+                    .add_filter("Word", &["docx"])
+                    .save_file()
+                {
+                    store(&path, &self.engine.office(&bytes, format)?)?;
+                    self.ui.dialog = None;
+                    self.status = "Documento Word salvato.".into();
+                }
+                return Ok(());
+            }
             "metadata" => self.engine.page_op(&bytes, page, Op::Metadata)?,
             "unmark" => self
                 .engine

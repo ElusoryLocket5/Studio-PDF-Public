@@ -5,6 +5,8 @@ mod font_resources;
 pub mod fonts;
 pub mod image_layout;
 mod office;
+mod searchable;
+pub use searchable::OcrLine;
 mod operations;
 pub mod photo;
 pub use arrange::Arrangement;
@@ -178,7 +180,16 @@ impl Engine {
                 let r = o.bounds()?.to_rect();
                 let kind = match o.object_type() {
                     PdfPageObjectType::Image => Kind::Image,
-                    PdfPageObjectType::Text => Kind::Text(o.as_text_object().unwrap().text()),
+                    PdfPageObjectType::Text => {
+                        let text = o.as_text_object().unwrap();
+                        // Invisible search layers are selectable via PDF text
+                        // extraction, but must not be edited as painted text.
+                        if text.is_visible() {
+                            Kind::Text(text.text())
+                        } else {
+                            Kind::Other
+                        }
+                    }
                     PdfPageObjectType::Path => Kind::Path,
                     _ => Kind::Other,
                 };

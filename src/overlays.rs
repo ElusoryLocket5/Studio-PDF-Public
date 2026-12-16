@@ -4,7 +4,7 @@ use super::{Engine, Result, Snapshot};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use pdfium_render::prelude::*;
 
-fn resources(d: &Document, id: ObjectId) -> Result<Dictionary> {
+pub(super) fn resources(d: &Document, id: ObjectId) -> Result<Dictionary> {
     let mut node = d.get_dictionary(id)?;
     for _ in 0..128 {
         if let Ok(r) = node.get(b"Resources") {
@@ -17,7 +17,7 @@ fn resources(d: &Document, id: ObjectId) -> Result<Dictionary> {
     }
     Err("Albero delle pagine non valido.".into())
 }
-fn resource(
+pub(super) fn resource(
     d: &Document,
     resources: &mut Dictionary,
     category: &str,
@@ -36,7 +36,7 @@ fn resource(
     resources.set(category.as_bytes(), table);
     Ok(name)
 }
-fn streams(d: &Document, page: ObjectId) -> Result<Vec<Object>> {
+pub(super) fn streams(d: &Document, page: ObjectId) -> Result<Vec<Object>> {
     let Ok(value) = d.get_dictionary(page)?.get(b"Contents") else {
         return Ok(vec![]);
     };

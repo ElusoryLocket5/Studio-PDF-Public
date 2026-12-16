@@ -5,6 +5,8 @@ use studio_pdf::{crypto, esign, security};
 #[derive(Default)]
 pub(super) struct Extra {
     pub flags: [bool; 8],
+    #[cfg(target_os = "macos")]
+    pub ocr: Option<vision::Job>,
     pub secret: String,
     pub owner: String,
     pub confirm: String,
@@ -172,16 +174,24 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
     ui.add_space(10.);
     let mut cancel = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let accepted = d.cmd != "insert"
+        let show_ok = d.cmd != "insert";
+        #[cfg(target_os = "macos")]
+        let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
+        let title = match d.cmd {
+            "ocr" | "ocrimage" | "ocrselected" => "Avvia",
+            "ocrprogress" | "wordformat" => "Salva…",
+            _ => "OK",
+        };
+        let accepted = show_ok
             && ui
                 .add_sized(
                     [70., 26.],
-                    Button::new(RichText::new("OK").color(WHITE))
+                    Button::new(RichText::new(title).color(WHITE))
                         .fill(BLUE)
                         .corner_radius(6),
                 )
                 .clicked();
-        if d.cmd != "insert" && (accepted || ui.input(|i| i.key_pressed(Key::Enter))) {
+        if show_ok && (accepted || ui.input(|i| i.key_pressed(Key::Enter))) {
             *action = Some(Action::Submit);
         }
         cancel = ui.add_sized([70., 26.], Button::new("Annulla")).clicked();
@@ -672,6 +682,7 @@ impl Studio {
                 #[cfg(target_os = "macos")]
                 if let Some(pdf) = scanner::scan()? {
                     self.open_doc(ctx, "Scansione", pdf.into())?;
+                    self.docs[self.active].needs_save = true;
                     if c == "scanocr" {
                         self.command(ctx, "ocr")?;
                     }
