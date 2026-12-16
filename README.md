@@ -79,6 +79,10 @@ Il timbro clone segue il movimento tra tratti, con lente e correzione locale di 
 
 Segnalibri PDF navigabili, estrazione di pagine in ordine personalizzato e divisione in parti per intervalli, numero di pagine o segnalibri principali. Puoi riordinare gli oggetti in primo piano e sullo sfondo e raggrupparli per spostarli insieme.
 
+### 1.5.0
+
+Excel riceve una scheda Dati con tabelle filtrabili, importi e percentuali. In PowerPoint puoi scegliere tra testo modificabile e aspetto fedele della pagina. In lotto crea copie numerate in background, con annullamento e resoconto. La compressione riconosce le immagini duplicate. Le Impostazioni aperte non bloccano più il riavvio.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
