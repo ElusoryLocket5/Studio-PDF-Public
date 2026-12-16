@@ -59,6 +59,10 @@ Modalità scura indipendente da Classico e Liquid Glass e barra scorrevole nelle
 
 Il salvataggio rileva anche modifiche esterne della stessa lunghezza. Il recupero conserva i font di sistema e protegge le bozze anche se l’app si interrompe durante il riavvio. I PDF generati chiedono di essere salvati. Il controllo manuale cerca le release appena pubblicate. Categorie e comandi restano nelle stesse posizioni.
 
+### 1.0.1
+
+Le foto conservano il blocco delle dimensioni dopo le modifiche al testo e al ripristino della sessione. Una volta riattivate le proporzioni, i bordi riprendono subito il rapporto originale. Avviso più chiaro per i caratteri incompatibili.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
