@@ -75,6 +75,10 @@ Compila e Firma permette di aggiungere spunte e croci, disegnare una firma grafi
 
 Il timbro clone segue il movimento tra tratti, con lente e correzione locale di luce e colore. Per lo sfondo puoi selezionare un colore, regolare la tolleranza e attenuare gli aloni. Ottimizza scansione corregge le ombre a colori, in grigio o in bianco e nero.
 
+### 1.4.0
+
+Segnalibri PDF navigabili, estrazione di pagine in ordine personalizzato e divisione in parti per intervalli, numero di pagine o segnalibri principali. Puoi riordinare gli oggetti in primo piano e sullo sfondo e raggrupparli per spostarli insieme.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
