@@ -5,7 +5,7 @@
 //! ribbon. Gli editor egui ricevono eventi testo; gli editor Cocoa mantengono la
 //! normale responder chain (per esempio nei pannelli Apri e Salva).
 use block2::RcBlock;
-use eframe::egui::{Context, Event, Key, Modifiers};
+use eframe::egui::{Context, Event, Key, Modifiers, Rect, Ui};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
     NSEvent, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem,
     NSMenuItemImportFromDeviceIdentifier, NSPasteboard, NSPasteboardTypeString,
-    NSTitlebarSeparatorStyle, NSUserInterfaceItemIdentification, NSWindowTitleVisibility,
+    NSTitlebarSeparatorStyle, NSUserInterfaceItemIdentification, NSView, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSString};
 use std::cell::{Cell, RefCell};
@@ -274,7 +274,7 @@ fn item(
     action: Option<Sel>,
     key: &str,
 ) -> Retained<NSMenuItem> {
-    // SAFETY: all selectors are either standard AppKit actions or the owned Target method.
+    // SAFETY: selectors are standard AppKit actions or methods on our own targets.
     unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -283,6 +283,126 @@ fn item(
             &NSString::from_str(key),
         )
     }
+}
+
+// A field selection belongs to this one tracking loop. Never borrow or drain the
+// application's command queue here, even when a shortcut is already pending.
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "StudioPDFChoiceTarget"]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Cell<Option<usize>>]
+    struct ChoiceTarget;
+
+    // SAFETY: NSObjectProtocol does not add invariants.
+    unsafe impl NSObjectProtocol for ChoiceTarget {}
+
+    impl ChoiceTarget {
+        #[unsafe(method(studioPickIndex:))]
+        fn choose(&self, sender: &NSMenuItem) {
+            self.ivars().set(usize::try_from(sender.tag()).ok());
+        }
+    }
+);
+
+pub(super) struct ChoiceMenu {
+    menu: Retained<NSMenu>,
+    // NSMenuItem.target is weak. Keep it alive until the menu has been dropped.
+    target: Retained<ChoiceTarget>,
+}
+
+impl ChoiceMenu {
+    pub(super) fn new(mtm: MainThreadMarker, entries: &[String], current: usize) -> Self {
+        let this = ChoiceTarget::alloc(mtm).set_ivars(Cell::new(None));
+        // SAFETY: NSObject initializer with initialized Rust ivars.
+        let target: Retained<ChoiceTarget> = unsafe { msg_send![super(this), init] };
+        let menu = new_menu(mtm, "");
+        menu.setAutoenablesItems(false);
+        for (index, label) in entries.iter().enumerate() {
+            let entry = item(mtm, label, Some(sel!(studioPickIndex:)), "");
+            entry.setTag(index as isize);
+            entry.setState(isize::from(index == current));
+            // SAFETY: our retained target implements this item's action.
+            unsafe { entry.setTarget(Some(&target)) };
+            menu.addItem(&entry);
+        }
+        Self { menu, target }
+    }
+
+    pub(super) fn menu(&self) -> &NSMenu {
+        &self.menu
+    }
+
+    pub(super) fn track_at(&self, ui: &Ui, rect: Rect, current: usize) -> Option<usize> {
+        track_menu_at(ui, rect, self.menu(), current);
+        self.selected()
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.target
+            .ivars()
+            .take()
+            .filter(|&index| index < self.menu.numberOfItems() as usize)
+    }
+}
+
+fn track_menu(menu: &NSMenu, current: usize, point: NSPoint, view: Option<&NSView>) -> bool {
+    let count = menu.numberOfItems() as usize;
+    if count == 0 {
+        return false;
+    }
+    let anchor = if current < count {
+        menu.itemAtIndex(current as isize)
+    } else {
+        None
+    };
+    menu.popUpMenuPositioningItem_atLocation_inView(anchor.as_deref(), point, view)
+}
+
+/// Anchor the selected row to the field, including for keyboard activation.
+pub(super) fn track_menu_at(ui: &Ui, rect: Rect, menu: &NSMenu, current: usize) -> bool {
+    let Some(view) = crate::apple::document_window().and_then(|window| window.contentView()) else {
+        return track_menu(menu, current, NSEvent::mouseLocation(), None);
+    };
+    // Both spaces use points, so Retina backing pixels must not enter this transform.
+    let rect = ui
+        .ctx()
+        .layer_transform_to_global(ui.layer_id())
+        .unwrap_or_default()
+        * rect;
+    let scale = f64::from(ui.ctx().zoom_factor());
+    let bounds = view.bounds();
+    let top = f64::from(rect.top()) * scale;
+    let point = NSPoint::new(
+        bounds.origin.x + f64::from(rect.left()) * scale,
+        bounds.origin.y
+            + if view.isFlipped() {
+                top
+            } else {
+                bounds.size.height - top
+            },
+    );
+    menu.setMinimumWidth(f64::from(rect.width()) * scale);
+    track_menu(menu, current, point, Some(&view))
+}
+
+/// Show an unanchored choice menu. Cancelling leaves the field untouched.
+pub(super) fn pick_index(entries: &[String], current: usize) -> Option<usize> {
+    let choice = ChoiceMenu::new(MainThreadMarker::new()?, entries, current);
+    track_menu(&choice.menu, current, NSEvent::mouseLocation(), None);
+    choice.selected()
+}
+
+pub(super) fn pick_index_at(
+    ui: &Ui,
+    rect: Rect,
+    entries: &[String],
+    current: usize,
+) -> Option<usize> {
+    if !rect.is_positive() || !rect.is_finite() {
+        return pick_index(entries, current);
+    }
+    ChoiceMenu::new(MainThreadMarker::new()?, entries, current).track_at(ui, rect, current)
 }
 
 fn submenu(mtm: MainThreadMarker, parent: &NSMenu, title: &str) -> Retained<NSMenu> {
@@ -746,20 +866,30 @@ fn populate(
 /// so it remains correct on Retina screens and monitors with different backing scales.
 /// This synchronously tracks the menu, but only queues actions for the next egui frame.
 pub(super) fn popup_at_cursor(entries: &[MenuEntry<'_>]) -> bool {
-    popup(entries, false, false)
+    popup(entries, false, false, None)
+}
+
+/// A control can be activated by keyboard with the pointer on another display.
+pub(super) fn popup_at_field(ui: &Ui, field: Rect, entries: &[MenuEntry<'_>]) -> bool {
+    popup(entries, false, false, Some((ui, field)))
 }
 
 /// Editing and File menus may opt in to AppKit's Continuity augmentation.
 pub(super) fn popup_at_cursor_with_continuity(entries: &[MenuEntry<'_>]) -> bool {
-    popup(entries, false, true)
+    popup(entries, false, true, None)
 }
 
 /// Text editing menus retain their scope even if focus is temporarily moved by AppKit.
 pub(super) fn popup_text_at_cursor(entries: &[MenuEntry<'_>]) -> bool {
-    popup(entries, true, true)
+    popup(entries, true, true, None)
 }
 
-fn popup(entries: &[MenuEntry<'_>], text_input: bool, continuity: bool) -> bool {
+fn popup(
+    entries: &[MenuEntry<'_>],
+    text_input: bool,
+    continuity: bool,
+    anchor: Option<(&Ui, Rect)>,
+) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
@@ -776,12 +906,18 @@ fn popup(entries: &[MenuEntry<'_>], text_input: bool, continuity: bool) -> bool 
     };
     let menu = new_menu(mtm, "");
     populate(mtm, &target, &menu, entries, text_input);
-    let point = NSEvent::mouseLocation();
-    let selected = if continuity && crate::continuity::contextual_popup(&menu) {
+    let selected = if let Some((ui, rect)) = anchor {
+        let current = menu
+            .itemArray()
+            .iter()
+            .position(|item| item.state() == 1)
+            .unwrap_or(usize::MAX);
+        track_menu_at(ui, rect, &menu, current)
+    } else if continuity && crate::continuity::contextual_popup(&menu) {
         // The class context API lets AppKit insert its own Continuity actions.
         true
     } else {
-        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(point.x, point.y), None)
+        menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None)
     };
     // Menu has stopped tracking and cannot dispatch after returning. Drop it before
     // discarding temporary routing entries so all targets remain valid during dealloc.
@@ -876,8 +1012,20 @@ pub(super) fn probe(context: &Context) -> Result<String> {
         let pending_count = controller.target.ivars().pending.borrow().len();
         // SAFETY: target owns this selector and copy is a live NSMenuItem.
         let _: () = unsafe { msg_send![&*controller.target, studioCommand: &*copy.0] };
+        // A field with duplicate labels must route by index without consuming
+        // the pending Copy action or adding anything to the command queue.
+        let mtm = MainThreadMarker::new().ok_or("Thread non principale.")?;
+        let choices = ChoiceMenu::new(mtm, &["A".into(), "B".into(), "A".into()], 1);
+        let choice_ok = choices.selected().is_none()
+            && choices.menu().itemAtIndex(0).is_some_and(|item| item.state() == 0)
+            && choices.menu().itemAtIndex(1).is_some_and(|item| item.state() == 1);
+        choices.menu().performActionForItemAtIndex(2);
+        let choice_ok = choice_ok && choices.selected() == Some(2) && choices.selected().is_none();
         let queued = controller.target.ivars().pending.borrow_mut().pop();
         controller.target.ivars().state.set(original);
+        if !choice_ok {
+            return Err("Selezione del menu a comparsa non valida.".into());
+        }
         if queued
             != Some(Command {
                 id: "copy",
@@ -888,8 +1036,7 @@ pub(super) fn probe(context: &Context) -> Result<String> {
             return Err("Azione Copia non instradata correttamente.".into());
         }
         let route_count = controller.target.ivars().routes.borrow().len();
-        let context_menu = new_menu(MainThreadMarker::new().ok_or("Thread non principale.")?, "");
-        let mtm = MainThreadMarker::new().ok_or("Thread non principale.")?;
+        let context_menu = new_menu(mtm, "");
         let arrange = [
             MenuEntry::item("Porta avanti", "front", true),
             MenuEntry::item("Porta indietro", "back", false),
@@ -1018,6 +1165,12 @@ pub(super) fn probe(context: &Context) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scelta_fuori_dal_thread_principale_non_apre_appkit() {
+        let choice = std::thread::spawn(|| pick_index(&["A".into(), "B".into()], 0));
+        assert_eq!(choice.join().unwrap(), None);
+    }
 
     #[test]
     fn disponibilita_menu_rispetta_documento_e_campi_testo() {

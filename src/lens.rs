@@ -613,7 +613,8 @@ impl Sheet {
             slot: None,
         }
     }
-    pub(super) fn begin(&mut self, ui: &egui::Ui) {
+    pub(super) fn begin(&mut self, ui: &mut egui::Ui) {
+        super::preferences::form_style(ui);
         if available(ui.ctx()) && ui.is_visible() {
             let mut p = ui.painter().clone();
             p.set_clip_rect(ui.ctx().content_rect());

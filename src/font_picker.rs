@@ -188,7 +188,16 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
             if enabled { SLATE } else { FADE },
         );
         if response.clicked() {
-            match word_menu::popup(style.face, actual, [rect.left(), rect.bottom() + 2.]) {
+            // Come per il menu delle dimensioni, AppKit vuole punti finestra,
+            // anche quando il livello egui ha una trasformazione propria.
+            let rect = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default()
+                * rect;
+            let scale = ui.ctx().zoom_factor();
+            let anchor = [rect.left() * scale, (rect.bottom() + 2.) * scale];
+            match word_menu::popup(style.face, actual, anchor) {
                 Ok(Some(word_menu::Choice::Font(face))) => {
                     style.face = face;
                     remember_font(ui.ctx(), face);
@@ -248,7 +257,11 @@ pub(super) fn open_search(ctx: &Context) {
 
 #[cfg(target_os = "macos")]
 pub(super) fn native_probe() -> studio_pdf::Result<String> {
-    word_menu::probe()
+    Ok(format!(
+        "{}\n{}",
+        word_menu::probe()?,
+        formatting::palette_probe()?
+    ))
 }
 
 const PREVIEW_LIMIT: usize = 8;
@@ -410,11 +423,10 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
                         for index in range {
                             match rows[index] {
                                 FontRow::Family(name) => {
-                                    let mut label = RichText::new(name).strong();
-                                    if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass
-                                    {
-                                        label = label.color(appearance::accent(ui.ctx()));
-                                    }
+                                    let label = RichText::new(name)
+                                        .small()
+                                        .strong()
+                                        .color(appearance::ui_color(ui.ctx(), SLATE));
                                     ui.add_sized(
                                         [ui.available_width(), 28.],
                                         Label::new(label).halign(Align::Min),

@@ -2,8 +2,8 @@
 //! dall’app, mai il documento, altre finestre o lo sfondo del desktop.
 use super::{appearance, glass};
 use eframe::egui::{
-    pos2, vec2, Align, Color32, Context, Grid, Id, Layout, Rect, RichText, Sense, Slider, Stroke,
-    StrokeKind, Ui,
+    pos2, vec2, Align, Color32, Context, Grid, Id, Layout, Rect, Sense, Slider, Stroke, StrokeKind,
+    Ui,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -325,14 +325,7 @@ fn unavailable(material: glass::Capabilities) -> Option<&'static str> {
     }
 }
 
-fn accent_controls(ui: &mut Ui, before: Optics, mut values: Optics) {
-    ui.horizontal_wrapped(|ui| {
-            ui.label("Colore dei comandi");
-            for (choice, label) in [(Accent::Amber,"Ambra"),(Accent::Blue,"Blu"),(Accent::Teal,"Giada")] {
-                ui.selectable_value(&mut values.accent, choice, label)
-                    .on_hover_text("Cambia il colore dei comandi e della Home in entrambi gli stili. I colori del PDF restano invariati.");
-            }
-        });
+fn save_controls(ui: &mut Ui, before: Optics, values: Optics) {
     if values != before {
         update(ui.ctx(), values);
     }
@@ -346,9 +339,67 @@ fn accent_controls(ui: &mut Ui, before: Optics, mut values: Optics) {
     }
 }
 
-pub(super) fn classic_controls(ui: &mut Ui) {
-    let values = current(ui.ctx());
-    accent_controls(ui, values, values);
+pub(super) fn accent_choice(ui: &mut Ui) {
+    let before = current(ui.ctx());
+    let mut values = before;
+    ui.horizontal(|ui| {
+        for (choice, label) in [
+            (Accent::Amber, "Ambra"),
+            (Accent::Blue, "Blu"),
+            (Accent::Teal, "Giada"),
+        ] {
+            let selected = values.accent == choice;
+            let (r, response) =
+                ui.allocate_exact_size(vec2(84., 27.), eframe::egui::Sense::click());
+            response.widget_info(|| {
+                eframe::egui::WidgetInfo::selected(
+                    eframe::egui::WidgetType::RadioButton,
+                    ui.is_enabled(),
+                    selected,
+                    label,
+                )
+            });
+            #[cfg(test)]
+            super::interaction::record(ui, label, r);
+            if response.clicked() {
+                values.accent = choice;
+            }
+            let dark = appearance::dark(ui.ctx());
+            let ink = choice.ink(dark);
+            let p = ui.painter();
+            if selected || response.hovered() || response.has_focus() {
+                p.rect_filled(r, 6, choice.tints(dark).0);
+                if selected || response.has_focus() {
+                    p.rect_stroke(r, 6, Stroke::new(1_f32, ink), StrokeKind::Inside);
+                }
+            }
+            let c = r.left_center() + vec2(16., 0.);
+            p.circle_filled(c, 7., choice.ink(false));
+            if dark {
+                p.circle_stroke(c, 7., Stroke::new(1_f32, ink));
+            }
+            if selected {
+                p.line_segment(
+                    [c + vec2(-3., 0.), c + vec2(-1., 2.)],
+                    Stroke::new(1.5_f32, Color32::WHITE),
+                );
+                p.line_segment(
+                    [c + vec2(-1., 2.), c + vec2(3., -2.)],
+                    Stroke::new(1.5_f32, Color32::WHITE),
+                );
+            }
+            p.text(
+                c + vec2(13., 0.),
+                eframe::egui::Align2::LEFT_CENTER,
+                label,
+                eframe::egui::FontId::proportional(13.),
+                appearance::palette(ui.ctx()).text,
+            );
+            response
+                .on_hover_text("Cambia il colore dei comandi e della Home in entrambi gli stili.");
+        }
+    });
+    save_controls(ui, before, values);
 }
 
 pub(super) fn controls(ui: &mut Ui) {
@@ -362,7 +413,7 @@ pub(super) fn controls(ui: &mut Ui) {
         let enabled = reason.is_none();
         ui.spacing_mut().item_spacing.y = 4.;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Regolazioni Liquid Glass").strong());
+            ui.label("Aspetto del vetro");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
@@ -430,7 +481,7 @@ pub(super) fn controls(ui: &mut Ui) {
                     );
                 });
         });
-        accent_controls(ui, before, values);
+        save_controls(ui, before, values);
         if enabled {
             preview(ui);
         }

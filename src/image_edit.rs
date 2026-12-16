@@ -402,31 +402,19 @@ impl Studio {
                     );
                     ui.add_enabled_ui(!state.locked, |ui| {
                         let previous = state.units;
-                        let combo = ComboBox::from_id_salt("unita-immagine")
-                            .width(112.)
-                            .selected_text(match state.units {
-                                Unit::Points => "Punti (pt)",
-                                Unit::Pixels => "Pixel (px)",
-                                Unit::Centimetres => "Centimetri (cm)",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (unit, label) in [
-                                    (Unit::Points, "Punti (pt)"),
-                                    (Unit::Pixels, "Pixel (px)"),
-                                    (Unit::Centimetres, "Centimetri (cm)"),
-                                ] {
-                                    let response = ui.selectable_value(&mut state.units, unit, label);
-                                    #[cfg(test)]
-                                    interaction::record(ui, label, response.rect);
-                                    #[cfg(not(test))]
-                                    let _ = response;
-                                }
-                            });
+                        let units = [
+                            (Unit::Points, "Punti (pt)"),
+                            (Unit::Pixels, "Pixel (px)"),
+                            (Unit::Centimetres, "Centimetri (cm)"),
+                        ];
+                        let mut index = units.iter().position(|&(unit, _)| unit == previous).unwrap_or(0);
+                        let combo = crate::choices::popup(
+                            ui, "unita-immagine", 112., &mut index, &units.map(|(_, name)| name),
+                        );
                         #[cfg(test)]
-                        interaction::record(ui, "Unità immagine", combo.response.rect);
-                        #[cfg(not(test))]
-                        let _ = combo;
-                        if previous != state.units {
+                        interaction::record(ui, "Unità immagine", combo.rect);
+                        if combo.changed() {
+                            state.units = units[index].0;
                             state.change_units(previous);
                         }
                         ui.add_space(3.);

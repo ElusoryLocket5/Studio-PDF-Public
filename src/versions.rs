@@ -303,13 +303,17 @@ impl Archive {
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Versioni precedenti").strong());
+        workflows::section_title(ui, "Cronologia locale");
         let mut enabled = self.enabled;
         if ui
-            .add_enabled(
-                self.root.is_some(),
-                Checkbox::new(&mut enabled, "Conserva le versioni salvate su questo Mac"),
-            )
+            .add_enabled_ui(self.root.is_some(), |ui| {
+                preferences::check(
+                    ui,
+                    &mut enabled,
+                    "Conserva le versioni salvate su questo Mac",
+                )
+            })
+            .inner
             .changed()
         {
             self.message = match self.enable(enabled) {
@@ -322,7 +326,12 @@ impl Archive {
                 Err(error) => error.to_string(),
             };
         }
-        ui.small("Copie private locali, senza cifratura aggiuntiva. Fino a 10 per file, 50 in totale, 64 MiB per copia e 256 MiB complessivi. Pulizia dopo 30 giorni all’avvio o al salvataggio.");
+        preferences::hint(ui,"Le copie restano sul Mac senza cifratura aggiuntiva. Studio PDF conserva fino a 10 versioni per PDF e 50 in totale (64 MiB per copia, 256 MiB complessivi).");
+        preferences::hint(
+            ui,
+            "Le copie più vecchie di 30 giorni vengono eliminate all’avvio o al salvataggio.",
+        );
+        ui.separator();
         if self.confirm {
             ui.label(
                 "Eliminare tutte le versioni conservate? I PDF originali resteranno invariati.",
@@ -354,7 +363,6 @@ impl Archive {
         if !self.message.is_empty() {
             ui.small(&self.message);
         }
-        ui.separator();
     }
 }
 

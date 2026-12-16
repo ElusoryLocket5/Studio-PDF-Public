@@ -3257,3 +3257,54 @@ fn selezione_con_modificatori_trascina_in_blocco_e_separa() -> Result<()> {
     assert_eq!(t.studio.elements(), [Element::Item(1)]);
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn impostazioni_e_divisione_isolano_scelte_e_tastiera() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::Cmd("settings"))?;
+    for _ in 0..8 {
+        t.frame(vec![]);
+    }
+    for (name, tab) in [
+        ("Recupero automatico", 1usize),
+        ("Versioni precedenti", 2),
+        #[cfg(target_os = "macos")]
+        ("Aggiornamenti", 3),
+        ("Aspetto", 0),
+    ] {
+        t.tool(name);
+        assert_eq!(
+            t.ctx.data(|d| d.get_temp::<usize>(Id::new("settings-tab"))),
+            Some(tab)
+        );
+    }
+    let center = |label: &str| {
+        t.ctx
+            .data(|d| d.get_temp::<Pos2>(Id::new(("comando-testo", label))))
+            .unwrap()
+    };
+    // 145 pt for the caption, 84 pt for a swatch, and the column gap.
+    assert!(center("Ambra").x - center("Colore dei comandi").x >= 125.);
+    assert!(center("Classico").x - center("Stile").x >= 118.);
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert!(!t.studio.ui.settings_open);
+    t.studio.action(&t.ctx, Action::Cmd("split"))?;
+    for _ in 0..12 {
+        t.frame(vec![]);
+    }
+    for (choice, method) in [
+        (1, "Parti di lunghezza fissa"),
+        (2, "All’inizio di ogni segnalibro principale"),
+        (0, "Dopo le pagine indicate"),
+    ] {
+        t.tool(method);
+        assert_eq!(t.studio.ui.dialog.as_ref().unwrap().extra.choice, choice);
+    }
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert!(t.studio.ui.dialog.is_none());
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.ok();
+    Ok(())
+}

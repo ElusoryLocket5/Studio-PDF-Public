@@ -158,7 +158,7 @@ impl Studio {
                         }
                         ui.horizontal(|ui|{
                             ui.label("Nuovo colore");
-                            ui.color_edit_button_srgb(&mut panel.color);
+                            formatting::color_field(ui, &mut panel.color, "Colore della grafica");
                         });
                         let apply=ui.add_enabled(panel.color!=panel.original,Button::new("Applica colore"));
                         #[cfg(test)] interaction::record(ui,"Applica colore",apply.rect);

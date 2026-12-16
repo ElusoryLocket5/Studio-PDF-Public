@@ -662,26 +662,10 @@ impl Edit {
         };
         let limit = (view.points.x - self.original_layout.anchor[0]).max(4.);
         let original_width = options.width;
-        let frame = Frame::window(&ctx.style())
-            .fill(appearance::color(
-                ctx,
-                WHITE,
-                appearance::palette(ctx).panel,
-            ))
-            .stroke(Stroke::new(
-                1_f32,
-                appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
-            ))
-            .corner_radius(
-                if appearance::current(ctx) == appearance::ThemeMode::Glass {
-                    20
-                } else {
-                    12
-                },
-            )
-            .inner_margin(14);
+        let frame = preferences::frame(ctx, Frame::window(&ctx.style()));
         let mut sheet = lens::Sheet::new(ctx, frame);
         let window = Window::new("Paragrafo")
+            .title_bar(false)
             .id(Id::new("editor-paragrafo"))
             .frame(sheet.frame)
             .collapsible(false)
@@ -692,8 +676,8 @@ impl Edit {
             .show(ctx, |ui| {
                 sheet.begin(ui);
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(7., 9.);
-                ui.label("Seleziona le parole e usa la barra Carattere.");
+                preferences::heading(ui, "Paragrafo", false);
+                preferences::hint(ui, "Seleziona le parole e usa la barra Carattere.");
                 let previous = (!options.spans.is_empty()).then(|| self.new.clone());
                 let output = ScrollArea::vertical()
                     .id_salt("testo-paragrafo-scroll")

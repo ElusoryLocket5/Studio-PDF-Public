@@ -919,7 +919,7 @@ impl PhotoEditor {
                 (ScanMode::Gray, "Scala di grigi"),
                 (ScanMode::Binary, "Bianco e nero"),
             ] {
-                let response = ui.radio_value(&mut scan.mode, mode, label);
+                let response = crate::preferences::radio(ui, &mut scan.mode, mode, label);
                 #[cfg(test)]
                 interaction::record(ui, label, response.rect);
                 #[cfg(not(test))]
@@ -1166,8 +1166,8 @@ impl PhotoEditor {
             ui.label("Fai clic sul colore da rimuovere.");
             ui.label("Tolleranza colore");
             ui.add(Slider::new(&mut self.tolerance, 0..=160));
-            ui.checkbox(&mut self.connected, "Solo zone collegate");
-            ui.checkbox(&mut self.soft, "Bordo sfumato");
+            crate::preferences::check(ui, &mut self.connected, "Solo zone collegate");
+            crate::preferences::check(ui, &mut self.soft, "Bordo sfumato");
             if !self.connected {
                 ui.small("Il colore verrà tolto anche dalle zone separate della foto.");
             }
@@ -1176,11 +1176,11 @@ impl PhotoEditor {
                 if button(ui, "Scegli area da copiare", true) {
                     self.choosing_source = true;
                 }
-                ui.checkbox(&mut self.blend, "Adatta colore e luce")
+                crate::preferences::check(ui, &mut self.blend, "Adatta colore e luce")
                     .on_hover_text(
                         "Mantiene la trama copiata e la adatta al colore dei bordi del ritocco.",
                     );
-                if ui.checkbox(&mut self.aligned,"Mantieni distanza")
+                if crate::preferences::check(ui,&mut self.aligned,"Mantieni distanza")
                     .on_hover_text("Continua dal punto di origine relativo anche dopo aver rilasciato il mouse.").changed() {self.offset=None;}
                 ui.label(if self.choosing_source {
                     RichText::new("Fai clic sulla zona da copiare.").color(appearance::ui_color(ui.ctx(),BLUE))
@@ -1204,7 +1204,7 @@ impl PhotoEditor {
             self.opacity = percent / 100.;
         }
         if self.tool != Tool::Crop {
-            ui.checkbox(&mut self.magnify, "Lente di precisione")
+            crate::preferences::check(ui, &mut self.magnify, "Lente di precisione")
                 .on_hover_text("Mostra i pixel della foto attorno al puntatore.");
         }
         ui.separator();
@@ -1885,9 +1885,7 @@ impl Studio {
         let height = (available.y - 64.).clamp(450., 860.);
         let mut sheet = lens::Sheet::new(
             ctx,
-            Frame::window(&ctx.style())
-                .fill(appearance::palette(ctx).panel)
-                .inner_margin(16.),
+            preferences::frame(ctx, Frame::window(&ctx.style())).inner_margin(16.),
         );
         let modal = Modal::new(Id::new("editor-fotografia"))
             .frame(sheet.frame)
@@ -1895,7 +1893,7 @@ impl Studio {
                 sheet.begin(ui);
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.heading("Editor foto");
+                    ui.label(RichText::new("Editor foto").size(14.).strong());
                     ui.label(format!("{} × {} pixel", state.pixels[0], state.pixels[1]));
                     state.zoom_controls(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

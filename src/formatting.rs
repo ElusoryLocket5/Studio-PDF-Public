@@ -5,6 +5,63 @@ const SIZES: [f32; 18] = [
     8., 9., 10., 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 36., 48., 72., 96., 144.,
 ];
 
+fn size_menu(ui: &mut Ui, size: &mut f32, field: Rect) {
+    let (rect, button) = ui.allocate_exact_size(vec2(18., 26.), Sense::click());
+    button.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::ComboBox,
+            ui.is_enabled(),
+            "Dimensioni del carattere",
+        )
+    });
+    if button.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            5,
+            (2., appearance::accent(ui.ctx())),
+            StrokeKind::Inside,
+        );
+    }
+    icon(ui.painter(), "down", rect.center(), 12., SLATE);
+    let button = button.on_hover_text("Dimensioni del carattere");
+    #[cfg(test)]
+    interaction::record(ui, "font-size", rect);
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) && env::var_os("STUDIO_TEST_SCREENSHOTS").is_none() {
+        if button.clicked() {
+            // Una dimensione digitata a mano può non corrispondere a nessuna voce.
+            let current = SIZES.iter().position(|v| v == size).unwrap_or(usize::MAX);
+            let labels = SIZES.map(|v| format!("{v:.0}"));
+            if let Some(choice) =
+                native_menu::pick_index_at(ui, field.union(rect), &labels, current)
+                    .and_then(|i| SIZES.get(i))
+            {
+                *size = *choice;
+            }
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
+    lens::menu(
+        ui,
+        Popup::menu(&button)
+            .id(ui.id().with("dimensioni-carattere"))
+            .anchor(field.union(rect)),
+        |ui| {
+            ui.set_min_width(field.union(rect).width());
+            for value in SIZES {
+                if ui
+                    .selectable_label(*size == value, format!("{value:.0}"))
+                    .clicked()
+                {
+                    *size = value;
+                    ui.close();
+                }
+            }
+        },
+    );
+}
+
 type Rgb = [u8; 3];
 const TEXT: [(&str, Rgb); 8] = [
     ("Nero", [0, 0, 0]),
@@ -55,6 +112,160 @@ fn color([r, g, b]: Rgb) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+type ColorRow = [(&'static str, Rgb); 8];
+
+#[derive(Clone, Copy)]
+struct Palette {
+    title: &'static str,
+    standard: &'static ColorRow,
+}
+
+const TEXT_PALETTE: Palette = Palette {
+    title: "Colore carattere",
+    standard: &TEXT,
+};
+const MARKER_PALETTE: Palette = Palette {
+    title: "Colore evidenziatore",
+    standard: &MARKERS,
+};
+
+fn palette_rows(palette: Palette) -> impl Iterator<Item = ColorRow> {
+    std::iter::once(*palette.standard).chain(SHADES.map(|shades| {
+        std::array::from_fn(|i| {
+            let [_, r, g, b] = shades[i].to_be_bytes();
+            let name = if shades[i] == 0xFFFFFF {
+                "Bianco"
+            } else {
+                HUES[i]
+            };
+            (name, [r, g, b])
+        })
+    }))
+}
+
+#[cfg(target_os = "macos")]
+enum PaletteChoice {
+    Color(Rgb),
+    Custom,
+}
+
+#[cfg(target_os = "macos")]
+struct NativePalette {
+    choice: native_menu::ChoiceMenu,
+    selected: std::rc::Rc<std::cell::Cell<Option<Rgb>>>,
+}
+
+/// Le sette righe sono tavolozze AppKit in linea, ognuna con la propria
+/// selezione. Il callback non tocca l'editor durante il tracking del menu.
+#[cfg(target_os = "macos")]
+fn native_palette(current: Rgb, palette: Palette) -> Option<NativePalette> {
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSColor, NSMenu, NSMenuItem, NSMenuSelectionMode};
+    use objc2_foundation::{NSArray, NSString};
+    use std::{cell::Cell, ptr::NonNull, rc::Rc};
+
+    if !objc2::available!(macos = 14.0) {
+        return None;
+    }
+    let mtm = MainThreadMarker::new()?;
+    let choice = native_menu::ChoiceMenu::new(mtm, &["Altri colori…".to_owned()], usize::MAX);
+    let menu = choice.menu();
+    let selected = Rc::new(Cell::new(None));
+    let insert = |item: &NSMenuItem| menu.insertItem_atIndex(item, menu.numberOfItems() - 1);
+    let [r, g, b] = current;
+    let title = format!("{} · #{r:02X}{g:02X}{b:02X}", palette.title);
+    insert(&NSMenuItem::sectionHeaderWithTitle(
+        &NSString::from_str(&title),
+        mtm,
+    ));
+    for (index, row) in palette_rows(palette).enumerate() {
+        if index == 1 {
+            insert(&NSMenuItem::separatorItem(mtm));
+            insert(&NSMenuItem::sectionHeaderWithTitle(
+                &NSString::from_str("Sfumature"),
+                mtm,
+            ));
+        }
+        let colors = row.map(|(_, rgb)| {
+            let [r, g, b] = rgb.map(|c| f64::from(c) / 255.);
+            NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.)
+        });
+        let names = row.map(|(name, [r, g, b])| {
+            NSString::from_str(&format!("{name} · #{r:02X}{g:02X}{b:02X}"))
+        });
+        let selection = selected.clone();
+        let callback = RcBlock::new(move |source: NonNull<NSMenu>| {
+            // SAFETY: AppKit passes the live palette menu to its selection handler.
+            let source = unsafe { source.as_ref() };
+            if let Some(item) = source.selectedItems().firstObject() {
+                if let Some((_, rgb)) = row.get(source.indexOfItem(&item) as usize) {
+                    selection.set(Some(*rgb));
+                }
+            }
+        });
+        let palette = NSMenu::paletteMenuWithColors_titles_selectionHandler(
+            &NSArray::from_retained_slice(&colors),
+            &NSArray::from_retained_slice(&names),
+            Some(&callback),
+            mtm,
+        );
+        palette.setSelectionMode(NSMenuSelectionMode::SelectOne);
+        for (item, (_, rgb)) in palette.itemArray().iter().zip(row) {
+            item.setState(isize::from(current == rgb));
+        }
+        let group = NSMenuItem::new(mtm);
+        group.setSubmenu(Some(&palette));
+        insert(&group);
+    }
+    insert(&NSMenuItem::separatorItem(mtm));
+    selected.set(None);
+    Some(NativePalette { choice, selected })
+}
+
+#[cfg(target_os = "macos")]
+impl NativePalette {
+    fn track(self, ui: &Ui, rect: Rect) -> Option<PaletteChoice> {
+        let anchor = rect.translate(vec2(0., rect.height() + 2.));
+        if self.choice.track_at(ui, anchor, usize::MAX).is_some() {
+            Some(PaletteChoice::Custom)
+        } else {
+            self.selected.get().map(PaletteChoice::Color)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn palette_probe() -> Result<&'static str> {
+    if !objc2::available!(macos = 14.0) {
+        return Ok("Tavolozze compatibili con macOS 13");
+    }
+    for config in [TEXT_PALETTE, MARKER_PALETTE] {
+        let current = config.standard[0].1;
+        let palette = native_palette(current, config).ok_or("Tavolozza AppKit assente")?;
+        let menu = palette.choice.menu();
+        let rows: Vec<_> = menu
+            .itemArray()
+            .iter()
+            .filter_map(|item| item.submenu())
+            .collect();
+        if rows.len() != 7
+            || rows.iter().any(|row| row.numberOfItems() != 8)
+            || rows[0].itemAtIndex(0).is_none_or(|item| item.state() != 1)
+            || palette.selected.get().is_some()
+        {
+            return Err("Griglia o selezione iniziale della tavolozza errata".into());
+        }
+        for (row, entries) in rows.iter().zip(palette_rows(config)) {
+            row.performActionForItemAtIndex(2);
+            if palette.selected.take() != Some(entries[2].1) {
+                return Err("La tavolozza AppKit non ha restituito il colore scelto".into());
+            }
+        }
+    }
+    Ok("Tavolozze AppKit 8 × 7 verificate per testo ed evidenziatore")
+}
+
 fn contrast(fill: Color32) -> Color32 {
     let c = Rgba::from(fill);
     if 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() > 0.179 {
@@ -73,11 +284,7 @@ fn swatch(ui: &mut Ui, name: &str, rgb: Rgb, active: bool) -> bool {
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, name));
     let fill = color(rgb);
-    let round = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
-        11
-    } else {
-        6
-    };
+    let round = 7;
     ui.painter().rect(
         rect,
         round,
@@ -109,7 +316,7 @@ fn swatch(ui: &mut Ui, name: &str, rgb: Rgb, active: bool) -> bool {
 
 /// La bozza RGB resta nel pannello fino ad Applica. Chiudendo il pannello
 /// senza confermare non si modifica il documento né la cronologia.
-fn picker(ui: &mut Ui, current: Rgb, marker: bool) -> Option<Rgb> {
+fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Option<Rgb> {
     let width = 8. * 30. + 7. * 4.;
     ui.set_width(width);
     ui.spacing_mut().item_spacing = vec2(4., 5.);
@@ -118,21 +325,19 @@ fn picker(ui: &mut Ui, current: Rgb, marker: bool) -> Option<Rgb> {
     let mut draft = ui
         .data_mut(|d| d.remove_temp::<(u64, Color32)>(id))
         .filter(|(previous, _)| *previous + 1 == pass)
-        .map(|(_, c)| c);
+        .map(|(_, c)| c)
+        .or_else(|| custom_only.then(|| color(current)));
     ui.horizontal(|ui| {
-        ui.strong(if marker {
-            "Colore evidenziatore"
-        } else {
-            "Colore carattere"
-        });
+        ui.strong(palette.title);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let [r, g, b] = current;
+            let preview = draft.unwrap_or_else(|| color(current));
+            let [r, g, b, _] = preview.to_array();
             ui.monospace(format!("#{r:02X}{g:02X}{b:02X}"));
             let (dot, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
             ui.painter().circle(
                 dot.center(),
                 7.,
-                color(current),
+                preview,
                 (1., ui.visuals().weak_text_color()),
             );
         });
@@ -143,36 +348,36 @@ fn picker(ui: &mut Ui, current: Rgb, marker: bool) -> Option<Rgb> {
         ui.spacing_mut().slider_width = width;
         color_picker::color_picker_color32(ui, &mut custom, color_picker::Alpha::Opaque);
         draft = Some(custom);
-        ui.horizontal(|ui| {
-            if ui.button("Indietro").clicked() {
-                draft = None;
+        ui.separator();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let confirm = Button::new(RichText::new("Applica").color(WHITE))
+                .fill(appearance::primary(ui.ctx()))
+                .min_size(vec2(76., 24.));
+            if ui.add(confirm).clicked() {
+                picked = Some([custom.r(), custom.g(), custom.b()]);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Applica").clicked() {
-                    picked = Some([custom.r(), custom.g(), custom.b()]);
+            if ui
+                .add_sized(
+                    [76., 24.],
+                    Button::new(if custom_only { "Annulla" } else { "Indietro" }),
+                )
+                .clicked()
+            {
+                draft = None;
+                if custom_only {
+                    ui.close();
                 }
-            });
+            }
         });
     } else {
-        ui.horizontal(|ui| {
-            for (name, rgb) in if marker { MARKERS } else { TEXT } {
-                if swatch(ui, name, rgb, rgb == current) {
-                    picked = Some(rgb);
-                }
+        for (index, row) in palette_rows(palette).enumerate() {
+            if index == 1 {
+                ui.separator();
+                ui.small("Sfumature");
             }
-        });
-        ui.small("Sfumature");
-        for row in SHADES {
             ui.horizontal(|ui| {
-                for (name, hex) in HUES.into_iter().zip(row) {
-                    let [_, r, g, b] = hex.to_be_bytes();
-                    let rgb = [r, g, b];
-                    if swatch(
-                        ui,
-                        if hex == 0xFFFFFF { "Bianco" } else { name },
-                        rgb,
-                        rgb == current,
-                    ) {
+                for (name, rgb) in row {
+                    if swatch(ui, name, rgb, rgb == current) {
                         picked = Some(rgb);
                     }
                 }
@@ -191,8 +396,69 @@ fn picker(ui: &mut Ui, current: Rgb, marker: bool) -> Option<Rgb> {
     picked
 }
 
-pub(super) fn highlight_picker(ui: &mut Ui, current: Rgb) -> Option<Rgb> {
-    picker(ui, current, true)
+fn color_menu(ui: &Ui, button: &Response, current: Rgb, palette: Palette) -> Option<Rgb> {
+    button.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::ColorButton, button.enabled(), palette.title)
+    });
+    #[cfg(target_os = "macos")]
+    let native = !cfg!(test)
+        && env::var_os("STUDIO_TEST_SCREENSHOTS").is_none()
+        && objc2::available!(macos = 14.0);
+    #[cfg(not(target_os = "macos"))]
+    let native = false;
+    #[cfg(target_os = "macos")]
+    if native && button.clicked() {
+        Popup::close_all(ui.ctx());
+        let result = native_palette(current, palette)?.track(ui, button.rect);
+        ui.ctx().request_repaint();
+        match result? {
+            PaletteChoice::Color(rgb) => return Some(rgb),
+            PaletteChoice::Custom => {}
+        }
+    }
+    // macOS 13 e le prove automatiche condividono la stessa griglia e gli stessi RGB.
+    // Da macOS 14 solo l'editor RGB personalizzato resta nella finestra del documento.
+    let mut picked = None;
+    lens::menu(
+        ui,
+        Popup::menu(button).close_behavior(PopupCloseBehavior::CloseOnClickOutside),
+        |ui| picked = picker(ui, current, palette, native),
+    );
+    picked
+}
+
+pub(super) fn highlight_menu(ui: &Ui, button: &Response, current: Rgb) -> Option<Rgb> {
+    color_menu(ui, button, current, MARKER_PALETTE)
+}
+
+/// Mantiene l'ingombro del campo e modifica solo il colore in bozza nel pannello.
+pub(super) fn color_field(ui: &mut Ui, rgb: &mut Rgb, title: &'static str) {
+    let (rect, button) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::click());
+    let fill = color(*rgb);
+    ui.painter().rect(
+        rect.shrink(1.),
+        5,
+        fill,
+        (1., contrast(fill).gamma_multiply(0.3)),
+        StrokeKind::Inside,
+    );
+    if button.has_focus() || button.hovered() {
+        ui.painter().rect_stroke(
+            rect,
+            6,
+            (2., appearance::accent(ui.ctx())),
+            StrokeKind::Outside,
+        );
+    }
+    let palette = Palette {
+        title,
+        ..TEXT_PALETTE
+    };
+    if let Some(selected) = color_menu(ui, &button, *rgb, palette) {
+        *rgb = selected;
+    }
+    let [r, g, b] = *rgb;
+    button.on_hover_text(format!("{title} · #{r:02X}{g:02X}{b:02X}"));
 }
 
 impl Studio {
@@ -238,31 +504,15 @@ impl Studio {
         ui.spacing_mut().button_padding = vec2(5., 4.);
         let controls = ui.add_enabled_ui(!protected, |ui| {
             font_picker::show_family(ui, &mut style, actual);
-            ui.add(
-                DragValue::new(&mut style.size)
-                    .range(4.0..=180.)
-                    .max_decimals(1)
-                    .speed(0.5),
-            )
-            .on_hover_text("Dimensione carattere (pt)");
-            let (size_rect, size_menu) = ui.allocate_exact_size(vec2(18., 26.), Sense::click());
-            icon(ui.painter(), "down", size_rect.center(), 12., SLATE);
-            lens::menu(
-                ui,
-                Popup::menu(&size_menu).id(ui.id().with("dimensioni-carattere")),
-                |ui| {
-                    for size in SIZES {
-                        if ui
-                            .selectable_label(style.size == size, format!("{size:.0}"))
-                            .clicked()
-                        {
-                            style.size = size;
-                            ui.close();
-                        }
-                    }
-                },
-            );
-            size_menu.on_hover_text("Dimensioni del carattere");
+            let size_field = ui
+                .add(
+                    DragValue::new(&mut style.size)
+                        .range(4.0..=180.)
+                        .max_decimals(1)
+                        .speed(0.5),
+                )
+                .on_hover_text("Dimensione carattere (pt)");
+            size_menu(ui, &mut style.size, size_field.rect);
             for (increase, label, tip) in [
                 (true, "A⁺", "Aumenta dimensione carattere"),
                 (false, "A⁻", "Riduci dimensione carattere"),
@@ -343,18 +593,10 @@ impl Studio {
         icon(ui.painter(), "down", arrow.center(), 12., SLATE);
         #[cfg(test)]
         interaction::record(ui, "marker-color", arrow);
-        lens::menu(
-            ui,
-            Popup::menu(&menu)
-                .id(ui.id().with("colore-evidenziatore"))
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside),
-            |ui| {
-                if let Some(rgb) = highlight_picker(ui, highlight_rgb) {
-                    highlight_rgb = rgb;
-                    marks[0] = true;
-                }
-            },
-        );
+        if let Some(rgb) = highlight_menu(ui, &menu, highlight_rgb) {
+            highlight_rgb = rgb;
+            marks[0] = true;
+        }
         menu.on_hover_text("Colore evidenziatore");
         let (rect, color_response) = ui.allocate_exact_size(vec2(29., 27.), Sense::click());
         #[cfg(test)]
@@ -374,17 +616,9 @@ impl Studio {
             (1., contrast(selected_color).gamma_multiply(0.25)),
             StrokeKind::Inside,
         );
-        lens::menu(
-            ui,
-            Popup::menu(&color_response)
-                .id(ui.id().with("colore-carattere"))
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside),
-            |ui| {
-                if let Some(rgb) = picker(ui, style.rgb, false) {
-                    style.rgb = rgb;
-                }
-            },
-        );
+        if let Some(rgb) = color_menu(ui, &color_response, style.rgb, TEXT_PALETTE) {
+            style.rgb = rgb;
+        }
         color_response.on_hover_text("Colore carattere");
         let after = InlineStyle {
             style,

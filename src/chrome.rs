@@ -943,11 +943,6 @@ impl Studio {
                 self.ui.menu = false;
             }
         }
-        #[cfg(target_os = "macos")]
-        if self.ui.zoom_menu && !cfg!(test) {
-            self.native_zoom_menu();
-            self.ui.zoom_menu = false;
-        }
         if self.ui.zoom_menu {
             let res = Area::new("zoom-menu".into())
                 .order(Order::Foreground)
@@ -1181,18 +1176,12 @@ impl Studio {
                         .on_hover_text("Colore evidenziatore");
                     #[cfg(test)]
                     interaction::record(ui, "comment-color", pick.rect);
-                    lens::menu(
-                        ui,
-                        Popup::menu(&pick).close_behavior(PopupCloseBehavior::CloseOnClickOutside),
-                        |ui| {
-                            if let Some(rgb) = formatting::highlight_picker(ui, rgb) {
-                                self.ui.highlight_rgb = rgb;
-                                if self.ui.draw != "highlight" {
-                                    *act = Some(Action::Cmd("highlight"));
-                                }
-                            }
-                        },
-                    );
+                    if let Some(rgb) = formatting::highlight_menu(ui, &pick, rgb) {
+                        self.ui.highlight_rgb = rgb;
+                        if self.ui.draw != "highlight" {
+                            *act = Some(Action::Cmd("highlight"));
+                        }
+                    }
                 }
             }
             if hit.clicked() && ok {
@@ -1274,6 +1263,11 @@ impl Studio {
         icon(&p, "down", r.center() + vec2(21., 0.), 17., INK);
         if zoom_hit.clicked() {
             self.ui.zoom_menu = !self.ui.zoom_menu;
+        }
+        #[cfg(target_os = "macos")]
+        if self.ui.zoom_menu && !cfg!(test) {
+            self.native_zoom_menu(ui, zoom_hit.rect);
+            self.ui.zoom_menu = false;
         }
         if control(
             ui,
@@ -2373,19 +2367,19 @@ impl Studio {
         let reveal = appearance::transition(ctx, "dialog", dialog_key);
         if let Some(d) = &mut self.ui.dialog {
             let mut cancel = false;
-            let mut sheet = lens::Sheet::new(ctx, Frame::popup(&ctx.style()));
+            let mut sheet =
+                lens::Sheet::new(ctx, preferences::frame(ctx, Frame::popup(&ctx.style())));
             let modal = Modal::new(Id::new("dialogo")).frame(sheet.frame).show(ctx, |ui| {
                 sheet.begin(ui);
                 let _slide=appearance::slide(ui,reveal,vec2(0.,5.));
                 ui.multiply_opacity(0.65+0.35*reveal);
-                let width=if matches!(d.cmd,"review_compare"|"review_comments"){(ctx.content_rect().width()-70.).clamp(480.,760.)}else{480.};
+                let width=if matches!(d.cmd,"review_compare"|"review_comments"){(ctx.content_rect().width()-90.).clamp(534.,790.)}else{554.};
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 10.;
-                ui.add_space(4.);
-                ui.heading(&d.title);
-                ui.separator();
-                ScrollArea::vertical().id_salt("contenuto-dialogo").max_height((ctx.content_rect().height()-190.).max(260.)).show(ui, |ui| {
-                    ui.set_min_width(width-16.);
+                preferences::heading(ui,&d.title,false);
+                preferences::inset(ui).show(ui,|ui|{
+                ui.set_width(width-34.);
+                ScrollArea::vertical().id_salt(("contenuto-dialogo",d.cmd)).auto_shrink([false,true]).max_height((ctx.content_rect().height()-190.).max(210.)).show(ui, |ui| {
+                    ui.set_min_width(width-50.);
                     match d.cmd {
                         "review_compare"=>if let Some(panel)=d.extra.comparison.as_mut(){panel.show(ui,&self.engine,act);},
                         "review_comments"=>if let Some(panel)=d.extra.comments.as_mut(){panel.show(ui,act);},
@@ -2401,21 +2395,21 @@ impl Studio {
                         "batch"=>commands::batch::draw(ui,d),
                         "pptxformat"=>{
                             workflows::section_title(ui,"Come vuoi usare la presentazione?");
-                            ui.radio_value(&mut d.extra.choice,0,"Modificare il testo");
+                            crate::preferences::radio(ui,&mut d.extra.choice,0,"Modificare il testo");
                             ui.small("Le scritte orizzontali compatibili diventano caselle di testo. I caratteri e gli spazi possono variare. Scansioni e contenuti complessi restano immagini.");
-                            ui.radio_value(&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
+                            crate::preferences::radio(ui,&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
                             ui.small("Crea una diapositiva per pagina come immagine, con le proporzioni originali.");
                         }
                         "wordformat" => {
                             workflows::section_title(ui,"Come vuoi usare il documento Word?");
-                            ui.radio_value(&mut d.extra.choice,0,"Modificare testo e immagini");
+                            crate::preferences::radio(ui,&mut d.extra.choice,0,"Modificare testo e immagini");
                             ui.small("Mantiene paragrafi, caratteri e immagini compatibili. Word può modificare la disposizione.");
                             ui.add_enabled_ui(d.extra.choice == 0, |ui| {
                                 ui.indent("word-tabelle", |ui| {
-                                    ui.checkbox(&mut d.extra.flags[0], "Riconosci le tabelle modificabili");
+                                    crate::preferences::check(ui,&mut d.extra.flags[0], "Riconosci le tabelle modificabili");
                                 });
                             });
-                            ui.radio_value(&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
+                            crate::preferences::radio(ui,&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
                             ui.small("Crea un’immagine per pagina con le proporzioni originali. Il testo in questa modalità non è modificabile.");
                         }
                         "help" => {
@@ -2462,7 +2456,7 @@ impl Studio {
                             workflows::section_title(ui, "Contrassegni da rimuovere");
                             ui.label("La rimozione riguarda tutte le pagine e solo i contrassegni di Studio PDF ancora riconoscibili.");
                             for (value, title) in [("all", "Tutti"), ("0", "Numeri di pagina, Bates e piè di pagina"), ("1", "Intestazioni"), ("2", "Filigrane")] {
-                                ui.radio_value(&mut d.text, value.to_owned(), title);
+                                crate::preferences::radio(ui,&mut d.text, value.to_owned(), title);
                             }
                         }
                         "bookmark-add" => {
@@ -2472,8 +2466,8 @@ impl Studio {
                         "extract" => {
                             workflows::section_title(ui, "Pagine da estrarre");
                             ui.horizontal(|ui|{
-                                ui.radio_value(&mut d.extra.choice, 0, "Intervallo");
-                                ui.radio_value(&mut d.extra.choice, 1, "Elenco di pagine");
+                                crate::preferences::radio(ui,&mut d.extra.choice, 0, "Intervallo");
+                                crate::preferences::radio(ui,&mut d.extra.choice, 1, "Elenco di pagine");
                             });
                             ui.add_space(8.);
                             if d.extra.choice==0 {
@@ -2484,23 +2478,11 @@ impl Studio {
                                 ui.small("Esempio  1, 3-5, 8. Le pagine manterranno l’ordine indicato.");
                             }
                         }
-                        "split" => {
-                            workflows::section_title(ui, "Metodo di divisione");
-                            ui.radio_value(&mut d.extra.choice, 0,"Dopo le pagine indicate");
-                            ui.radio_value(&mut d.extra.choice, 1,"Parti di lunghezza fissa");
-                            ui.radio_value(&mut d.extra.choice, 2,"All’inizio di ogni segnalibro principale");
-                            ui.add_space(8.);
-                            if d.extra.choice!=2 {
-                                let label = if d.extra.choice==0 {"Dopo pagina"} else {"Pagine per parte"};
-                                workflows::focused_field(ui,label,&mut d.text,&mut d.focus);
-                                if d.extra.choice==0 {ui.small("Esempio  2, 5, 9. L’ultima pagina conclude sempre il documento.");}
-                            }
-                            ui.small("Si apriranno fino a 32 schede. L’originale resta invariato.");
-                        }
+                        "split" => workflows::split_dialog(ui,d,self.view.as_ref().map_or(0,|v| v.pages)),
                         "deletepage" => { ui.label("Potrai annullare la modifica prima del salvataggio."); }
                         "background" => {
                             workflows::section_title(ui, "Colore della pagina");
-                            ui.color_edit_button_srgb(&mut d.color);
+                            formatting::color_field(ui, &mut d.color, "Colore della pagina");
                         }
                         _ => {
                             workflows::section_title(ui, "Impostazioni");
@@ -2515,7 +2497,7 @@ impl Studio {
                                 workflows::field(ui, label, &mut d.text2, false);
                             }
                             if d.cmd=="field"{
-                                ui.checkbox(&mut d.extra.flags[0],"Consenti testo su più righe");
+                                crate::preferences::check(ui,&mut d.extra.flags[0],"Consenti testo su più righe");
                             }
                             if matches!(d.cmd, "combo" | "list" | "radio" | "button") {
                                 workflows::field(ui, if d.cmd == "button" { "Indirizzo HTTPS" } else { "Voci separate da |" }, &mut d.text2, false);
@@ -2527,9 +2509,8 @@ impl Studio {
                         }
                     }
                 });
+                });
                 if self.error { ui.colored_label(appearance::ui_color(ui.ctx(),RED), &self.status); }
-                ui.add_space(4.);
-                ui.separator();
                 cancel |= workflows::dialog_footer(ui, d, act);
             });
             sheet.finish(modal.response.rect);

@@ -18,6 +18,7 @@ mod appearance;
 #[cfg(target_os = "macos")]
 mod apple;
 mod catalog;
+mod choices;
 mod chrome;
 mod commands;
 #[cfg(target_os = "macos")]
@@ -230,7 +231,7 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
     {
         studio.instance = owner;
     }
-    if direct_paths {
+    if direct_paths && !studio.ui.capture_preferences {
         open_events::enqueue_paths(open_events::argument_paths(env::args_os().skip(1)));
     }
     if marked {
@@ -599,6 +600,7 @@ struct UiState {
     goto: String,
     tab_start: usize,
     capture: Option<PathBuf>,
+    capture_preferences: bool,
     capture_step: usize,
     capture_wait: u32,
     capture_since: Option<f64>,
@@ -720,6 +722,8 @@ impl Studio {
                 home: !demo,
                 tab: 3,
                 goto: "1".into(),
+                capture_preferences: capture.is_some()
+                    && env::var("STUDIO_TEST_PREFERENCES").as_deref() == Ok("1"),
                 capture,
                 appearance: appearance::Preferences::load(default_glass, isolated),
                 ..Default::default()
@@ -1430,17 +1434,15 @@ impl Studio {
 
     fn shortcuts(&self, ctx: &Context) -> Option<Action> {
         use Action::*;
-        if self.ui.photo_editor.is_some() {
+        if self.ui.photo_editor.is_some() || self.ui.settings_open || Popup::is_any_open(ctx) {
             return None;
         }
         let keyboard = ctx.wants_keyboard_input();
         if self.edit.is_none()
-            && !self.ui.settings_open
             && !self.ui.home
             && !self.ui.empty
             && self.ui.dialog.is_none()
             && !keyboard
-            && !Popup::is_any_open(ctx)
             && self
                 .view
                 .as_ref()
@@ -1452,10 +1454,10 @@ impl Studio {
         }
         let other_editor = self.edit.is_some()
             && ctx.memory(|m| m.focused().is_some_and(|id| id != live::editor_id()));
-        if self.edit.is_some() && (other_editor || Popup::is_any_open(ctx)) {
+        if other_editor {
             return None;
         }
-        let overlay = Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+        let overlay = ctx.memory(|m| m.top_modal_layer().is_some());
         let mut exit_full = false;
         let result = ctx.input(|i| {
             if self.ui.dialog.is_some() {
@@ -1567,15 +1569,65 @@ impl Studio {
     }
 }
 impl Studio {
+    /// Tour breve sui soli PDF di esempio. Le preferenze di cattura restano in memoria.
+    fn preference_shot(&mut self, ctx: &Context) -> Option<String> {
+        use appearance::ThemeMode::{Classic, Glass};
+        let step = self.ui.capture_step;
+        let (mode, dark, accent, theme) = match step {
+            0 | 1 | 9..=11 => (Classic, false, 0, "classico-chiaro-ambra"),
+            2 | 3 => (Classic, true, 2, "classico-scuro-giada"),
+            4..=6 => (Glass, false, 1, "glass-chiaro-blu"),
+            7 | 8 => (Glass, true, 0, "glass-scuro-ambra"),
+            _ => return None,
+        };
+        let split = matches!(step, 1 | 3 | 6 | 8);
+        let expanded = step == 5;
+        let (tab, panel) = match step {
+            9 => (1usize, "recupero-automatico"),
+            10 => (2, "versioni-precedenti"),
+            11 => (3, "aggiornamenti"),
+            _ if split => (0, "dividi"),
+            _ if expanded => (0, "regolazioni"),
+            _ => (0, "impostazioni"),
+        };
+        if self.ui.capture_wait == 0 {
+            Popup::close_all(ctx);
+            self.ui.dialog = None;
+            self.ui.settings_open = !split;
+            self.ui.appearance.set_appearance(mode, dark).unwrap();
+            optics::capture_accent(ctx, accent);
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::new("settings-tab"), tab);
+                d.insert_temp(Id::new("settings-glass-expanded"), expanded);
+            });
+            self.action(ctx, Action::Tab(1)).unwrap();
+            if split {
+                self.command(ctx, "split").unwrap();
+            }
+        }
+        Some(format!("{panel}-{theme}"))
+    }
+
     fn capture(&mut self, ctx: &Context) {
         let Some(dir) = self.ui.capture.clone() else {
             return;
         };
+        let preferences = if self.ui.capture_preferences {
+            let Some(name) = self.preference_shot(ctx) else {
+                self.ui.dialog = None;
+                self.ui.settings_open = false;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            };
+            Some(name)
+        } else {
+            None
+        };
         // Optional isolated optical regression pass on synthetic files only.
-        if cfg!(debug_assertions)
-            && env::var_os("STUDIO_TEST_LENSES").is_some()
-            && self.ui.capture_step < 44
-        {
+        let proof = preferences.is_none()
+            && cfg!(debug_assertions)
+            && env::var_os("STUDIO_TEST_LENSES").is_some();
+        if proof && self.ui.capture_step < 44 {
             self.ui
                 .appearance
                 .set_mode(appearance::ThemeMode::Glass)
@@ -1594,8 +1646,9 @@ impl Studio {
             })
         });
         if let Some(frame) = frame {
-            let proof = cfg!(debug_assertions) && env::var_os("STUDIO_TEST_LENSES").is_some();
-            let name = if proof {
+            let name = if let Some(name) = preferences {
+                name
+            } else if proof {
                 format!("lente-{}", self.ui.capture_step - 44)
             } else {
                 match self.ui.capture_step {
@@ -1645,6 +1698,10 @@ impl Studio {
             self.ui.capture_wait = 0;
             self.ui.capture_since = None;
             self.ui.capture_requested = false;
+            if self.ui.capture_preferences {
+                ctx.request_repaint();
+                return;
+            }
             if proof {
                 if !optics::proof(ctx, self.ui.capture_step - 44) {
                     self.ui.settings_open = false;
@@ -1854,7 +1911,7 @@ impl Studio {
                 }
             }
         }
-        if self.ui.capture_step == 0 {
+        if self.ui.capture_step == 0 && !self.ui.capture_preferences {
             self.ui.home = true;
         }
         if self.ui.capture_step == 50
@@ -1870,7 +1927,12 @@ impl Studio {
         self.ui.capture_wait += 1;
         let now = ctx.input(|i| i.time);
         let since = *self.ui.capture_since.get_or_insert(now);
-        if self.ui.capture_wait >= 6 && !self.ui.capture_requested && now - since >= 0.2 {
+        let (frames, delay) = if self.ui.capture_preferences {
+            (10, 0.3)
+        } else {
+            (6, 0.2)
+        };
+        if self.ui.capture_wait >= frames && !self.ui.capture_requested && now - since >= delay {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             self.ui.capture_requested = true;
         }
@@ -1882,6 +1944,17 @@ impl Studio {
     }
 }
 impl eframe::App for Studio {
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        if self.ui.capture_preferences {
+            // Nessun clic, hover o trascinamento reale durante le anteprime.
+            input
+                .events
+                .retain(|e| matches!(e, Event::Screenshot { .. }));
+            input.hovered_files.clear();
+            input.dropped_files.clear();
+        }
+    }
+
     fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
         [0.; 4]
     }
@@ -2084,7 +2157,11 @@ impl Studio {
         }
         self.capture(ctx);
         #[cfg(target_os = "macos")]
-        let native_action = self.native_frame(ctx);
+        let native_action = if self.ui.capture_preferences {
+            None
+        } else {
+            self.native_frame(ctx)
+        };
         #[cfg(not(target_os = "macos"))]
         let native_action = None;
         let mut action = native_action.or_else(|| {
@@ -2095,7 +2172,9 @@ impl Studio {
             }
         });
         #[cfg(target_os = "macos")]
-        self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
+        if !self.ui.capture_preferences {
+            self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
+        }
         open_events::enqueue_paths(ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -2105,7 +2184,10 @@ impl Studio {
         }));
         self.receive_open_requests(
             ctx,
-            action.is_none() && !self.ui.settings_open && self.ui.photo_editor.is_none(),
+            !self.ui.capture_preferences
+                && action.is_none()
+                && !self.ui.settings_open
+                && self.ui.photo_editor.is_none(),
         );
         self.header(ctx, &mut action);
         if self.ui.photo_editor.is_none() {

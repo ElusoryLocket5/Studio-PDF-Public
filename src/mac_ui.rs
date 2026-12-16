@@ -326,7 +326,7 @@ impl Studio {
         ]);
     }
 
-    pub(super) fn native_zoom_menu(&self) {
+    pub(super) fn native_zoom_menu(&self, ui: &Ui, field: Rect) {
         if cfg!(test) {
             return;
         }
@@ -355,6 +355,6 @@ impl Studio {
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::item("Adatta pagina", "fit", true));
         entries.push(MenuEntry::item("Adatta larghezza", "width", true));
-        native_menu::popup_at_cursor(&entries);
+        native_menu::popup_at_field(ui, field, &entries);
     }
 }

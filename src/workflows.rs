@@ -77,28 +77,120 @@ pub(super) fn field(ui: &mut Ui, label: &str, value: &mut String, password: bool
     });
 }
 
+fn focus_editor(
+    ui: &Ui,
+    mut editor: egui::text_edit::TextEditOutput,
+    len: usize,
+    focus: &mut bool,
+) {
+    if *focus {
+        editor.response.request_focus();
+        let range = text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(len));
+        editor.state.cursor.set_char_range(Some(range));
+        editor.state.store(ui.ctx(), editor.response.id);
+        *focus = false;
+    }
+}
+
 pub(super) fn focused_field(ui: &mut Ui, label: &str, value: &mut String, focus: &mut bool) {
     ui.push_id(label, |ui| {
-        Grid::new("riga-principale")
-            .spacing(vec2(12., 8.))
-            .show(ui, |ui| {
-                ui.add_sized([144., 28.], Label::new(label).halign(Align::RIGHT).wrap());
-                let mut editor = TextEdit::singleline(value)
-                    .desired_width(300.)
+        ui.horizontal(|ui| {
+            ui.add_sized([144., 28.], Label::new(label).halign(Align::RIGHT).wrap());
+            let width = (ui.available_width() - 16.).clamp(110., 300.);
+            let editor = TextEdit::singleline(value)
+                .desired_width(width)
+                .margin(vec2(7., 5.))
+                .show(ui);
+            focus_editor(ui, editor, value.chars().count(), focus);
+        });
+    });
+}
+
+fn split_count(choice: usize, text: &str, pages: i32) -> Option<usize> {
+    if pages < 2 {
+        return None;
+    }
+    match choice {
+        0 => Some(
+            1 + studio_pdf::pages::page_numbers(text.trim(), pages - 1)
+                .ok()?
+                .len(),
+        ),
+        1 => {
+            let step = text.trim().parse::<i32>().ok()?;
+            (step > 0 && step < pages).then(|| (1 + (pages - 1) / step) as usize)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
+    let left = ui.available_width() * 0.54;
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(left, 122.), Layout::top_down(Align::Min), |ui| {
+            section_title(ui, "Metodo di divisione");
+            for (method, label) in [
+                "Dopo le pagine indicate",
+                "Parti di lunghezza fissa",
+                "All’inizio di ogni segnalibro principale",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let r = crate::preferences::radio(ui,&mut d.extra.choice, method, *label);
+                if r.changed() {
+                    d.focus = method != 2;
+                }
+                #[cfg(test)]
+                interaction::record(ui, label, r.rect);
+            }
+        });
+        // The parent scroll area is unbounded vertically. Measure the columns
+        // instead of expanding a vertical separator to its entire height.
+        let (divider,_) = ui.allocate_exact_size(vec2(12.,118.),Sense::hover());
+        ui.painter().vline(divider.center().x,divider.y_range(),ui.visuals().widgets.noninteractive.bg_stroke);
+        ui.vertical(|ui| {
+            let label = match d.extra.choice {
+                0 => "Dopo pagina",
+                1 => "Pagine per parte",
+                _ => "Segnalibri",
+            };
+            section_title(ui, label);
+            if d.extra.choice != 2 {
+                let editor = TextEdit::singleline(&mut d.text)
+                    .desired_width(f32::INFINITY)
                     .margin(vec2(7., 5.))
                     .show(ui);
-                if *focus {
-                    editor.response.request_focus();
-                    let range = text::CCursorRange::two(
-                        text::CCursor::new(0),
-                        text::CCursor::new(value.chars().count()),
-                    );
-                    editor.state.cursor.set_char_range(Some(range));
-                    editor.state.store(ui.ctx(), editor.response.id);
-                    *focus = false;
-                }
-                ui.end_row();
+                #[cfg(test)]
+                interaction::record(ui, label, editor.response.rect);
+                focus_editor(ui, editor, d.text.chars().count(), &mut d.focus);
+            }
+            preferences::hint(ui,match d.extra.choice{
+                0=>"Separa i numeri con una virgola, ad esempio 2, 5, 9. L’ultima pagina chiude il documento.",
+                1=>"L’ultima parte può contenere meno pagine.",
+                _=>"Ogni segnalibro di primo livello apre una nuova parte.",
             });
+        });
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        let count = split_count(d.extra.choice, &d.text, pages);
+        let result = match count {
+            Some(n) if (2..=32).contains(&n) => format!("{pages} pagine   →   {n} parti"),
+            Some(n) if n > 32 => "Massimo 32 parti per volta".to_owned(),
+            _ => format!("{pages} pagine   ·   Fino a 32 parti"),
+        };
+        ui.label(
+            RichText::new(result)
+                .strong()
+                .color(appearance::accent(ui.ctx())),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            preferences::hint(
+                ui,
+                "Le parti si aprono in nuove schede. L’originale resta invariato.",
+            );
+        });
     });
 }
 
@@ -115,12 +207,13 @@ fn password_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
 }
 
 pub(super) fn section_title(ui: &mut Ui, title: &str) {
-    let mut label = RichText::new(title).strong().size(13.);
-    if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
-        label = label.color(appearance::accent(ui.ctx()));
-    }
-    ui.label(label);
-    ui.add_space(3.);
+    ui.label(
+        RichText::new(title)
+            .strong()
+            .size(13.5)
+            .color(appearance::palette(ui.ctx()).text),
+    );
+    ui.add_space(1.);
 }
 
 fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
@@ -202,8 +295,8 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
                         (5, "Inserimento e riordino pagine"),
                     ],
                 ] {
-                    ui.checkbox(&mut d.extra.flags[i], left);
-                    ui.checkbox(&mut d.extra.flags[j], right);
+                    crate::preferences::check(ui, &mut d.extra.flags[i], left);
+                    crate::preferences::check(ui, &mut d.extra.flags[j], right);
                     ui.end_row();
                 }
             });
@@ -219,7 +312,8 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
     ui.add_space(8.);
     section_title(ui, "Privacy");
     ui.indent("privacy-password", |ui| {
-        ui.checkbox(
+        crate::preferences::check(
+            ui,
             &mut d.extra.flags[6],
             "Rimuovi i metadati del documento nella copia",
         );
@@ -241,85 +335,90 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
 /// Footer della finestra Password: Annulla a sinistra di OK, come nei pannelli Mac.
 /// La convalida rimane nel percorso di salvataggio comune della protezione PDF.
 pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bool {
-    ui.add_space(10.);
+    ui.add_space(5.);
     let mut cancel = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if matches!(d.cmd, "review_compare" | "review_comments") {
-            let dirty = d.extra.comments.as_ref().is_some_and(|c| c.dirty());
-            cancel = ui
-                .add_enabled(!dirty, Button::new("Chiudi").min_size(vec2(70., 26.)))
-                .clicked();
-            if dirty {
-                ui.small("Applica o scarta le modifiche prima di chiudere.");
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if matches!(d.cmd, "review_compare" | "review_comments") {
+                let dirty = d.extra.comments.as_ref().is_some_and(|c| c.dirty());
+                cancel = ui
+                    .add_enabled(!dirty, Button::new("Chiudi").min_size(vec2(70., 26.)))
+                    .clicked();
+                if dirty {
+                    ui.small("Applica o scarta le modifiche prima di chiudere.");
+                }
+                return;
             }
-            return;
-        }
-        if d.cmd == "verification"
-            || (matches!(d.cmd, "permissions" | "digital") && d.extra.flags[7])
-        {
-            cancel = ui.add_sized([75., 26.], Button::new("Chiudi")).clicked()
-                || ui.input(|i| i.key_pressed(Key::Enter));
-            return;
-        }
-        if d.cmd == "pdfa" {
-            cancel = archive::footer(ui, d, action);
-            return;
-        }
-        if d.cmd == "versions" {
-            let can_open = !d.extra.versions.is_empty();
-            if ui
-                .add_enabled(
-                    can_open,
-                    Button::new(RichText::new("Apri in nuova scheda").color(WHITE))
-                        .fill(appearance::primary(ui.ctx()))
-                        .min_size(vec2(158., 26.)),
-                )
-                .clicked()
-                || (can_open && ui.input(|i| i.key_pressed(Key::Enter)))
+            if d.cmd == "verification"
+                || (matches!(d.cmd, "permissions" | "digital") && d.extra.flags[7])
             {
+                cancel = ui.add_sized([75., 26.], Button::new("Chiudi")).clicked()
+                    || ui.input(|i| i.key_pressed(Key::Enter));
+                return;
+            }
+            if d.cmd == "pdfa" {
+                cancel = archive::footer(ui, d, action);
+                return;
+            }
+            if d.cmd == "versions" {
+                let can_open = !d.extra.versions.is_empty();
+                if ui
+                    .add_enabled(
+                        can_open,
+                        Button::new(RichText::new("Apri in nuova scheda").color(WHITE))
+                            .fill(appearance::primary(ui.ctx()))
+                            .min_size(vec2(158., 26.)),
+                    )
+                    .clicked()
+                    || (can_open && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
+                    *action = Some(Action::Submit);
+                }
+                cancel = ui.add_sized([70., 26.], Button::new("Chiudi")).clicked();
+                return;
+            }
+            if let Some(job) = &d.extra.batch {
+                cancel = ui
+                    .add_sized(
+                        [92., 26.],
+                        Button::new(if job.done { "Chiudi" } else { "Interrompi" }),
+                    )
+                    .clicked();
+                return;
+            }
+            let show_ok = d.cmd != "insert";
+            #[cfg(target_os = "macos")]
+            let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
+            let title = match d.cmd {
+                "quick-signature" | "quick-text" => "Posiziona",
+                #[cfg(target_os = "macos")]
+                "ocr" if d.extra.recognition.area => "Disegna",
+                "ocr" | "ocrimage" | "ocrselected" => "Avvia",
+                "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
+                "batch" => "Avvia",
+                "digital" => "Firma",
+                "permissions" => "Salva…",
+                _ => "OK",
+            };
+            let accepted = show_ok
+                && ui
+                    .add_sized(
+                        [70., 26.],
+                        Button::new(RichText::new(title).color(WHITE))
+                            .fill(appearance::primary(ui.ctx()))
+                            .stroke(Stroke::NONE)
+                            .corner_radius(6),
+                    )
+                    .clicked();
+            let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text")
+                && !d.field.as_ref().is_some_and(|f| f.multiline);
+            if show_ok && (accepted || (allow_enter && ui.input(|i| i.key_pressed(Key::Enter)))) {
                 *action = Some(Action::Submit);
             }
-            cancel = ui.add_sized([70., 26.], Button::new("Chiudi")).clicked();
-            return;
-        }
-        if let Some(job) = &d.extra.batch {
             cancel = ui
-                .add_sized(
-                    [92., 26.],
-                    Button::new(if job.done { "Chiudi" } else { "Interrompi" }),
-                )
+                .add_sized([70., 26.], Button::new("Annulla").stroke(Stroke::NONE))
                 .clicked();
-            return;
-        }
-        let show_ok = d.cmd != "insert";
-        #[cfg(target_os = "macos")]
-        let show_ok = show_ok && d.extra.ocr.as_ref().is_none_or(|job| job.output.is_some());
-        let title = match d.cmd {
-            "quick-signature" | "quick-text" => "Posiziona",
-            #[cfg(target_os = "macos")]
-            "ocr" if d.extra.recognition.area => "Disegna",
-            "ocr" | "ocrimage" | "ocrselected" => "Avvia",
-            "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
-            "batch" => "Avvia",
-            "digital" => "Firma",
-            "permissions" => "Salva…",
-            _ => "OK",
-        };
-        let accepted = show_ok
-            && ui
-                .add_sized(
-                    [70., 26.],
-                    Button::new(RichText::new(title).color(WHITE))
-                        .fill(appearance::primary(ui.ctx()))
-                        .corner_radius(6),
-                )
-                .clicked();
-        let allow_enter = !matches!(d.cmd, "quick-signature" | "quick-text")
-            && !d.field.as_ref().is_some_and(|f| f.multiline);
-        if show_ok && (accepted || (allow_enter && ui.input(|i| i.key_pressed(Key::Enter)))) {
-            *action = Some(Action::Submit);
-        }
-        cancel = ui.add_sized([70., 26.], Button::new("Annulla")).clicked();
+        })
     });
     cancel
 }
@@ -339,7 +438,8 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
         "redapply" => {
             section_title(ui, "Applicazione definitiva");
             ui.label("Applicare definitivamente le redazioni marcate? Gli oggetti interessati saranno rimossi interamente.");
-            ui.checkbox(
+            crate::preferences::check(
+                ui,
                 &mut d.extra.flags[7],
                 "Appiattisci le pagine interessate (per immagini e contenuti complessi)",
             );
@@ -363,7 +463,8 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             ui.label(
                 "Rimuovi dati nascosti, allegati, azioni, JavaScript e metadati dal documento.",
             );
-            ui.checkbox(
+            crate::preferences::check(
+                ui,
                 &mut d.extra.flags[7],
                 "Appiattisci tutte le pagine del documento",
             );
@@ -394,7 +495,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                 ui.selectable_value(&mut p.mode, 1, "Disegna");
                 ui.selectable_value(&mut p.mode, 2, "Immagine");
             });
-            ui.color_edit_button_srgb(&mut p.color);
+            formatting::color_field(ui, &mut p.color, "Colore della firma");
             match p.mode {
                 1 => {
                     let (r, response) = ui.allocate_exact_size(vec2(344., 110.), Sense::drag());
@@ -456,7 +557,8 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                 }
             }
             if d.cmd == "quick-signature" {
-                ui.checkbox(
+                crate::preferences::check(
+                    ui,
                     &mut d.extra.flags[0],
                     "Aggiorna anche il profilo E-Sign su questo Mac",
                 );
@@ -512,7 +614,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     .desired_width(456.)
                     .desired_rows(3),
             );
-            ui.checkbox(&mut d.extra.flags[0], "Imposta ordine di firma");
+            crate::preferences::check(ui, &mut d.extra.flags[0], "Imposta ordine di firma");
             ui.label("Esporta un pacchetto locale da consegnare ai firmatari. Invio email e tracciamento del servizio PDF Architect non sono collegati.");
         }
         "inbox" => {
@@ -536,7 +638,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                 .into_iter()
                 .enumerate()
             {
-                ui.radio_value(&mut d.extra.choice, i, name);
+                crate::preferences::radio(ui, &mut d.extra.choice, i, name);
             }
             if d.extra.store.profile.name.is_empty() {
                 ui.label("Prima configura La mia firma.");
@@ -584,7 +686,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     ui.add(DragValue::new(&mut d.extra.choice).range(0..=6));
                     ui.end_row();
                 });
-            ui.checkbox(&mut d.extra.flags[0], "Applica a tutte le pagine");
+            crate::preferences::check(ui, &mut d.extra.flags[0], "Applica a tutte le pagine");
             field(
                 ui,
                 "Rapporto di scala (es. 100 per 1:100)",
@@ -1236,4 +1338,21 @@ pub(super) fn signature_texture(ctx: &Context, bytes: &[u8]) -> Result<TextureHa
         ColorImage::from_rgba_unmultiplied([w as usize, h as usize], image.as_raw()),
         TextureOptions::LINEAR,
     ))
+}
+
+#[cfg(test)]
+mod split_preview_tests {
+    use super::*;
+    #[test]
+    fn count_respects_internal_page_boundaries_and_whole_parts() {
+        assert_eq!(split_count(0, "1", 2), Some(2));
+        assert_eq!(split_count(0, "1, 3-5, 9", 10), Some(6));
+        assert_eq!(split_count(0, "10", 10), None);
+        assert_eq!(split_count(0, "1,1", 2), None);
+        assert_eq!(split_count(1, "3", 9), Some(3));
+        assert_eq!(split_count(1, "3", 10), Some(4));
+        assert_eq!(split_count(1, "0", 10), None);
+        assert_eq!(split_count(1, "1", 1), None);
+        assert_eq!(split_count(2, "1", 10), None);
+    }
 }

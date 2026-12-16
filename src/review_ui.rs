@@ -298,14 +298,14 @@ impl ComparePanel {
         let old = self.selected;
         ui.horizontal_wrapped(|ui| {
             ui.label("Dopo");
-            ComboBox::from_id_salt("confronto-scheda")
-                .selected_text(&self.others[self.selected].label)
-                .width(254.)
-                .show_ui(ui, |ui| {
-                    for (n, item) in self.others.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected, n, &item.label);
-                    }
-                });
+            crate::choices::popup_by(
+                ui,
+                "confronto-scheda",
+                254.,
+                &mut self.selected,
+                self.others.len(),
+                |i| self.others[i].label.clone(),
+            );
             if ui.button("Scambia").clicked() {
                 std::mem::swap(&mut self.first, &mut self.others[self.selected]);
                 if let Err(e) = self.restart(ui.ctx()) {
@@ -351,14 +351,14 @@ impl ComparePanel {
                     {
                         self.index -= 1;
                     }
-                    ComboBox::from_id_salt("differenza-pagina")
-                        .selected_text(report.changes[self.index].label())
-                        .width(240.)
-                        .show_ui(ui, |ui| {
-                            for (i, c) in report.changes.iter().enumerate() {
-                                ui.selectable_value(&mut self.index, i, c.label());
-                            }
-                        });
+                    crate::choices::popup_by(
+                        ui,
+                        "differenza-pagina",
+                        240.,
+                        &mut self.index,
+                        report.changes.len(),
+                        |i| report.changes[i].label(),
+                    );
                     if ui
                         .add_enabled(
                             self.index + 1 < report.changes.len(),
@@ -533,14 +533,29 @@ impl CommentPanel {
                         .desired_width(270.)
                         .char_limit(90),
                 );
-                ComboBox::from_id_salt("filtro-commenti")
-                    .selected_text(self.filter.map_or("Tutti gli stati", ReviewState::label))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.filter, None, "Tutti gli stati");
-                        for s in ReviewState::ALL {
-                            ui.selectable_value(&mut self.filter, Some(s), s.label());
+                let mut filter = ReviewState::ALL
+                    .iter()
+                    .position(|&s| Some(s) == self.filter)
+                    .map_or(0, |i| i + 1);
+                if crate::choices::popup_by(
+                    ui,
+                    "filtro-commenti",
+                    ui.spacing().combo_width,
+                    &mut filter,
+                    ReviewState::ALL.len() + 1,
+                    |i| {
+                        if i == 0 {
+                            "Tutti gli stati"
+                        } else {
+                            ReviewState::ALL[i - 1].label()
                         }
-                    });
+                        .to_owned()
+                    },
+                )
+                .changed()
+                {
+                    self.filter = filter.checked_sub(1).map(|i| ReviewState::ALL[i]);
+                }
             });
         });
         let search = self.search.trim().to_lowercase();
@@ -639,13 +654,21 @@ impl CommentPanel {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label("Stato");
-            ComboBox::from_id_salt("stato-commento")
-                .selected_text(self.state.label())
-                .show_ui(ui, |ui| {
-                    for s in ReviewState::ALL {
-                        ui.selectable_value(&mut self.state, s, s.label());
-                    }
-                });
+            let mut state = ReviewState::ALL
+                .iter()
+                .position(|&s| s == self.state)
+                .unwrap_or(0);
+            if crate::choices::popup(
+                ui,
+                "stato-commento",
+                ui.spacing().combo_width,
+                &mut state,
+                &ReviewState::ALL.map(ReviewState::label),
+            )
+            .changed()
+            {
+                self.state = ReviewState::ALL[state];
+            }
             ui.label("Nome");
             ui.add(
                 TextEdit::singleline(&mut self.author)
