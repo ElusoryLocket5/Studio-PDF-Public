@@ -176,7 +176,8 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     field(ui, "Motivo", &mut d.text2, false);
     field(ui, "Luogo", &mut d.extra.location, false);
     if let Some(placement) = &d.extra.placement {
-        ui.checkbox(
+        crate::preferences::check(
+            ui,
             &mut d.extra.flags[0],
             "Mostra il riquadro di firma sulla pagina",
         );
@@ -188,7 +189,8 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     } else {
         ui.small(&d.extra.unavailable);
     }
-    ui.checkbox(
+    crate::preferences::check(
+        ui,
         &mut d.extra.flags[1],
         "Salva una copia firmata e lascia aperto l’originale",
     );

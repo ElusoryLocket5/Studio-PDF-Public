@@ -157,7 +157,8 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog) {
     }
     let available = archive::validator().is_some();
     section_title(ui, "Archiviazione PDF/A-2b");
-    ui.radio_value(
+    crate::preferences::radio(
+        ui,
         &mut d.extra.flags[1],
         false,
         "Prepara una copia per l’archivio",
@@ -166,13 +167,14 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog) {
         ui.label("Ogni pagina diventa un’immagine a colori. Testo, collegamenti e moduli non saranno interattivi o ricercabili. Il PDF aperto resta intatto.");
         ui.horizontal(|ui|{
             ui.label("Risoluzione");
-            for (i,dpi) in DPI.into_iter().enumerate(){ui.radio_value(&mut d.extra.choice,i,format!("{dpi} dpi"));}
+            for (i,dpi) in DPI.into_iter().enumerate(){crate::preferences::radio(ui,&mut d.extra.choice,i,format!("{dpi} dpi"));}
         });
-        if available{ui.checkbox(&mut d.extra.flags[0],"Verifica la copia con veraPDF sul Mac");}
+        if available{crate::preferences::check(ui,&mut d.extra.flags[0],"Verifica la copia con veraPDF sul Mac");}
     });
     ui.separator();
     ui.add_enabled_ui(available, |ui| {
-        ui.radio_value(
+        crate::preferences::radio(
+            ui,
             &mut d.extra.flags[1],
             true,
             "Verifica solo il PDF aperto con veraPDF",
