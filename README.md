@@ -9,6 +9,10 @@ Editor PDF per macOS, sviluppato in Rust con integrazioni native AppKit e Vision
 - Aspetto Classico o Liquid Glass, conservando la disposizione dei comandi.
 - Aggiornamenti firmati tramite un canale pubblico, senza token GitHub.
 
+### 0.8.7
+
+⌘S salva il documento aperto, ⇧⌘S cambia nome e ⌥⌘S salva una copia separata. Il recupero automatico conserva le bozze in locale. La cronologia limita la memoria usata dai PDF grandi.
+
 Scarica l’app dalla pagina [Release](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases).
 Per compilare i sorgenti leggi [BUILD.md](BUILD.md).
 
@@ -20,8 +24,9 @@ la conformità PDF/A non sono certificate da questo progetto.
 L’elaborazione fotografica avviene sul dispositivo. Una modifica raster produce
 RGBA a 8 bit; non garantisce di conservare il profilo ICC o la profondità colore
 originaria. L’editor fotografico va applicato o annullato prima di installare un
-aggiornamento. Il recupero dei documenti durante un aggiornamento non sostituisce
-il salvataggio dei propri file e non copre interruzioni forzate del processo.
+aggiornamento. Il recupero dopo una chiusura imprevista usa la bozza privata più recente.
+Le modifiche successive all’ultima copia e i ritocchi fotografici ancora da applicare
+possono andare persi. In Impostazioni scegli tra 5, 10, 30 e 60 secondi.
 
 Questo repository contiene sorgenti, test e campioni sintetici. Non contiene
 cronologie di lavoro precedenti, documenti personali, credenziali, chiavi di
