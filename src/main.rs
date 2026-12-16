@@ -1,0 +1,1992 @@
+//! Finestra di prova condivisa fra Windows e macOS.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use ::image::DynamicImage;
+use eframe::egui::{self, *};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use studio_pdf::{
+    Engine, Field, Found, History, Item, Kind, Mark, Result, Selection, Snapshot,
+    Style as TextStylePdf, Typeface,
+};
+#[cfg(target_os = "macos")]
+mod acquisition;
+mod appearance;
+#[cfg(target_os = "macos")]
+mod apple;
+mod catalog;
+mod chrome;
+mod commands;
+#[cfg(target_os = "macos")]
+mod continuity;
+mod font_picker;
+mod formatting;
+mod gestures;
+mod glass;
+mod icons;
+mod image_edit;
+#[cfg(unix)]
+mod instance;
+#[cfg(test)]
+mod interaction;
+mod live;
+#[cfg(target_os = "macos")]
+mod mac_ui;
+#[cfg(target_os = "macos")]
+mod native_menu;
+mod open_events;
+mod photo_background;
+mod photo_editor;
+mod preferences;
+#[cfg(target_os = "macos")]
+mod scanner;
+mod session;
+mod sheet;
+#[cfg(target_os = "macos")]
+mod updates;
+mod workflows;
+use live::Edit;
+#[cfg(target_os = "macos")]
+mod vision;
+use icons::icon;
+const APP_NAME: &str = concat!("Studio PDF ", env!("CARGO_PKG_VERSION"));
+const INK: Color32 = Color32::from_rgb(27, 35, 43);
+const NAVY: Color32 = Color32::from_rgb(10, 14, 19);
+const TOPBAR: Color32 = if cfg!(target_os = "macos") {
+    Color32::from_rgb(245, 245, 247)
+} else {
+    Color32::from_rgb(10, 14, 19)
+};
+const PAPER: Color32 = Color32::from_rgb(239, 241, 244);
+const RED: Color32 = Color32::from_rgb(211, 22, 44);
+const BLUE: Color32 = Color32::from_rgb(0, 105, 220);
+const SLATE: Color32 = Color32::from_rgb(76, 86, 101);
+const EDGE: Color32 = Color32::from_rgb(214, 218, 224);
+const TINT: Color32 = Color32::from_rgb(231, 239, 250);
+const WHITE: Color32 = Color32::WHITE;
+const FADE: Color32 = Color32::from_rgb(183, 192, 201);
+const MODULES: [&str; 10] = [
+    "Leggi",
+    "Creazione e Conversione",
+    "Compila e Firma",
+    "Modifica",
+    "Pagina",
+    "Commento",
+    "Protezione",
+    "Modulistica",
+    "E-Sign",
+    "OCR",
+];
+fn context_click(response: &Response) -> bool {
+    response.secondary_clicked()
+        || (cfg!(target_os = "macos")
+            && response.clicked_by(PointerButton::Primary)
+            && response.ctx.input(|i| i.modifiers.ctrl))
+}
+fn library() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let dir = exe.parent().ok_or("Percorso non disponibile.")?;
+    #[cfg(target_os = "macos")]
+    let packaged = dir.join("../Frameworks/libpdfium.dylib");
+    #[cfg(not(target_os = "macos"))]
+    let packaged = dir.join(format!(
+        "{}pdfium{}",
+        env::consts::DLL_PREFIX,
+        env::consts::DLL_SUFFIX
+    ));
+    if packaged.is_file() {
+        return Ok(packaged);
+    }
+    let location = env::var_os("PDFIUM_LIB").map(PathBuf::from);
+    #[cfg(target_os = "windows")]
+    let location = location.or_else(|| option_env!("PDFIUM_LIB").map(PathBuf::from));
+    location
+        .filter(|p| p.is_absolute() && p.is_file())
+        .ok_or_else(|| {
+            "PDFium assente. Imposta PDFIUM_LIB con il percorso assoluto della libreria.".into()
+        })
+}
+
+fn app_icon() -> IconData {
+    let bitmap = ::image::load_from_memory(include_bytes!("../strumenti/StudioPDF.png"))
+        .expect("Icona inclusa non valida")
+        .into_rgba8();
+    IconData {
+        width: bitmap.width(),
+        height: bitmap.height(),
+        rgba: bitmap.into_raw(),
+    }
+}
+
+fn setup_fonts(ctx: &Context) {
+    let file = if cfg!(target_os = "macos") {
+        PathBuf::from("/System/Library/Fonts/SFNS.ttf")
+    } else {
+        env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("Fonts/arial.ttf")
+    };
+    if file.is_absolute() {
+        if let Ok(data) = fs::read(file) {
+            let mut fonts = FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("ui".to_string(), Arc::new(FontData::from_owned(data)));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "ui".to_string());
+            ctx.set_fonts(fonts);
+        }
+    }
+}
+
+fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    open_events::install()?;
+    #[cfg(target_os = "macos")]
+    if env::args_os().any(|a| a == "--prova-menu") {
+        let context = Context::default();
+        println!("{}", native_menu::probe(&context)?);
+        println!("{}", font_picker::native_probe()?);
+        println!("{}", continuity::probe(&context)?);
+        println!("{}", open_events::probe(&context)?);
+        println!("{}", glass::probe()?);
+        println!("{}", glass::diagnostic_report());
+        println!("{}", updates::probe()?);
+        photo_background::probe()?;
+        println!("Foto: controlli maschere RGBA nativi riusciti.");
+        return Ok(());
+    }
+    // CoreText e il parser non richiedono AppKit: il primo menu non attende la scansione.
+    std::thread::spawn(|| {
+        let _ = studio_pdf::fonts::installed();
+    });
+    let engine = Engine::load(&library()?)?;
+    let capture = env::var_os("STUDIO_TEST_SCREENSHOTS").map(PathBuf::from);
+    let marked = capture.is_none() && env::args_os().any(|a| a == "--prova-segni");
+    let demo = marked || capture.is_some() || env::args_os().any(|a| a == "--esempi");
+    let start_full = capture
+        .as_ref()
+        .is_some_and(|_| env::var_os("STUDIO_TEST_FULL").is_some());
+    let mut viewport = ViewportBuilder::default()
+        .with_icon(app_icon())
+        .with_inner_size(if start_full {
+            [2560., 1392.]
+        } else {
+            [1440., 930.]
+        })
+        .with_min_inner_size([850., 600.]);
+    if cfg!(target_os = "windows") {
+        viewport = viewport.with_decorations(false);
+    }
+    if cfg!(target_os = "macos") {
+        viewport = viewport
+            .with_transparent(true)
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_titlebar_buttons_shown(true)
+            .with_fullsize_content_view(true);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    let mut studio = Studio::new(engine, demo, capture);
+    #[cfg(unix)]
+    let direct_paths = owner.is_none();
+    #[cfg(not(unix))]
+    let direct_paths = true;
+    #[cfg(unix)]
+    {
+        studio.instance = owner;
+    }
+    if direct_paths {
+        open_events::enqueue_paths(open_events::argument_paths(env::args_os().skip(1)));
+    }
+    if marked {
+        studio.example_marks()?;
+    }
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| {
+            #[cfg(unix)]
+            if let Some(owner) = &studio.instance {
+                owner.bind_context(&cc.egui_ctx);
+            }
+            cc.egui_ctx.set_visuals(Visuals::light());
+            setup_fonts(&cc.egui_ctx);
+            cc.egui_ctx.options_mut(|o| {
+                o.zoom_with_keyboard = false;
+                o.input_options.zoom_modifier = Modifiers::COMMAND | Modifiers::CTRL;
+            });
+            cc.egui_ctx.style_mut(|s| {
+                s.visuals.override_text_color = None;
+                s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, INK);
+                s.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, INK);
+                s.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, INK);
+                s.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, INK);
+                s.text_styles
+                    .insert(TextStyle::Small, FontId::proportional(12.));
+                s.spacing.button_padding = vec2(10., 6.);
+                s.spacing.item_spacing = vec2(5., 5.);
+                s.visuals.selection.bg_fill = BLUE;
+                s.visuals.selection.stroke = Stroke::new(1.0_f32, WHITE);
+                s.spacing.button_padding = vec2(8., 5.);
+                s.visuals.panel_fill = WHITE;
+                s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 233, 244);
+                s.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+                s.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+                s.visuals.widgets.active.corner_radius = CornerRadius::same(6);
+                s.visuals.window_corner_radius = CornerRadius::same(12);
+                s.visuals.menu_corner_radius = CornerRadius::same(8);
+                s.visuals.window_stroke = Stroke::new(1.0_f32, EDGE);
+                s.visuals.window_shadow = epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(30),
+                };
+                s.spacing.scroll = egui::style::ScrollStyle::floating();
+                s.animation_time = 0.1;
+            });
+            Ok(Box::new(studio))
+        }),
+    )?;
+    Ok(())
+}
+
+fn main() {
+    // Claim before NSApplication/Apple Events, PDFium, session restoration or updater startup.
+    #[cfg(unix)]
+    let owner = {
+        let isolated = env::var_os("STUDIO_TEST_SCREENSHOTS").is_some()
+            || env::args_os().any(|a| a == "--prova-menu");
+        if isolated {
+            None
+        } else {
+            match instance::claim(open_events::argument_paths(env::args_os().skip(1))) {
+                Ok(instance::Claim::Primary(owner)) => Some(owner),
+                Ok(instance::Claim::Forwarded) => return,
+                Ok(instance::Claim::Relaunch(path)) => {
+                    use std::os::unix::process::CommandExt;
+                    let error = std::process::Command::new(path)
+                        .arg("--instance-resume")
+                        .exec();
+                    eprintln!("Impossibile avviare la versione aggiornata: {error}");
+                    std::process::exit(1);
+                }
+                Err(error) => {
+                    eprintln!("Avvio sospeso: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    };
+    #[cfg(unix)]
+    let result = start(owner);
+    #[cfg(not(unix))]
+    let result = start();
+    if let Err(e) = result {
+        if env::args_os().any(|a| a == "--prova-menu") {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        rfd::MessageDialog::new()
+            .set_title("Studio PDF")
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(e.to_string())
+            .show();
+    }
+}
+
+struct Document {
+    id: u64,
+    revision: u64,
+    needs_save: bool,
+    name: String,
+    path: Option<PathBuf>,
+    locked: bool,
+    locked_pages: Option<i32>,
+    pending_edit: Option<session::SavedEdit>,
+    history: History,
+    saved: Snapshot,
+    page: i32,
+}
+impl Document {
+    fn new(name: &str, data: Snapshot) -> Self {
+        static NEXT_DOCUMENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT_DOCUMENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            revision: 0,
+            needs_save: false,
+            name: name.into(),
+            path: None,
+            locked: false,
+            locked_pages: None,
+            pending_edit: None,
+            history: History::new(data.clone()),
+            saved: data,
+            page: 0,
+        }
+    }
+    fn dirty(&self) -> bool {
+        self.needs_save
+            || self.pending_edit.is_some()
+            || !Arc::ptr_eq(self.history.current(), &self.saved)
+    }
+}
+
+struct View {
+    texture: TextureHandle,
+    points: Vec2,
+    pages: i32,
+    items: Vec<Item>,
+    read_only: bool,
+    fields: Vec<Field>,
+}
+impl View {
+    fn load(ctx: &Context, engine: &Engine, doc: &Document) -> Result<Self> {
+        let p = engine.preview(doc.history.current(), doc.page)?;
+        let fields = if !p.read_only {
+            engine
+                .fields(doc.history.current(), doc.page)
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
+        let texture = ctx.load_texture("Pagina", image, TextureOptions::LINEAR);
+        Ok(Self {
+            texture,
+            fields,
+            points: p.points.into(),
+            pages: p.pages,
+            items: p.items,
+            read_only: p.read_only,
+        })
+    }
+}
+
+/// Converte le coordinate del PDF (y verso l'alto) e della finestra (y verso il basso).
+struct Canvas {
+    rect: Rect,
+    scale: f32,
+}
+impl Canvas {
+    fn screen(&self, [l, b, r, t]: [f32; 4]) -> Rect {
+        let origin = self.rect.left_bottom();
+        Rect::from_min_max(
+            origin + vec2(l, -t) * self.scale,
+            origin + vec2(r, -b) * self.scale,
+        )
+    }
+    fn pdf(&self, r: Rect) -> [f32; 4] {
+        let a = (r.left_bottom() - self.rect.left_bottom()) / self.scale;
+        let b = (r.right_top() - self.rect.left_bottom()) / self.scale;
+        [a.x, -a.y, b.x, -b.y]
+    }
+}
+
+enum Action {
+    Open,
+    Save,
+    Close,
+    Switch(usize),
+    Page(i32),
+    Tab(usize),
+    Home,
+    Cmd(&'static str),
+    Choose(usize),
+    Submit,
+    Form(usize),
+    Search,
+    ScrollHit(i32),
+    Paint(&'static str, [f32; 4]),
+    AddText([f32; 2]),
+    Format(TextStylePdf, [bool; 3]),
+    Load(PathBuf),
+    Arrange(studio_pdf::Arrangement),
+    Transform([f32; 4], [f32; 4]),
+    ImageResize([f32; 2]),
+    PhotoOpen,
+    Zoom(f32),
+    Pick(usize, bool),
+    #[cfg(target_os = "macos")]
+    Spelling(usize, String),
+    Box([f32; 4]),
+
+    Clear,
+    Replace,
+    Copy,
+    Paste,
+    Undo,
+    Redo,
+}
+
+#[derive(Default)]
+struct UiState {
+    appearance: appearance::Preferences,
+    classic_visuals: Option<Visuals>,
+    settings_open: bool,
+    update_error: Option<String>,
+    updates_ready: Option<bool>,
+    update_close_approved: bool,
+    #[cfg(test)]
+    test_update_pending: bool,
+    session_unlock_prompted: Option<u64>,
+    brand: Option<TextureHandle>,
+    esign_directory: Option<PathBuf>,
+    signature: Option<studio_pdf::esign::Profile>,
+    measure_unit: String,
+    measure_ratio: f32,
+    measure_precision: u8,
+    #[cfg(target_os = "macos")]
+    speech: Option<vision::Speech>,
+    #[cfg(target_os = "macos")]
+    english: bool,
+    home: bool,
+    empty: bool,
+    tab: usize,
+    sidebar: bool,
+    properties: bool,
+    grid: bool,
+    rulers: bool,
+    draw: &'static str,
+    img: Option<DynamicImage>,
+    img_info: Option<studio_pdf::image_layout::ImageInfo>,
+    image_edit: Option<image_edit::ImageEdit>,
+    photo_editor: Option<photo_editor::PhotoEditor>,
+    image_editors: std::collections::BTreeMap<(u64, i32, usize), image_edit::ImageEdit>,
+    style: TextStylePdf,
+    next_marks: [bool; 3],
+    #[cfg(target_os = "macos")]
+    acquisitions: std::collections::VecDeque<continuity::Delivery>,
+    dialog: Option<Dialog>,
+    angle: u8,
+    width_fit: bool,
+    facing: bool,
+    compare: bool,
+    search_open: bool,
+    focus_search: bool,
+    query: String,
+    hits: Vec<Found>,
+    hit_index: Option<usize>,
+    fields: bool,
+    menu: bool,
+    zoom_menu: bool,
+    tip: Option<f64>,
+    points: Vec<[f32; 2]>,
+    thumbs: std::collections::BTreeMap<i32, TextureHandle>,
+    partner: Option<(TextureHandle, Vec2)>,
+    ribbon_scroll: [f32; 10],
+    recent: Vec<PathBuf>,
+    sheet_rect: Option<Rect>,
+    canvas_viewport: Option<Rect>,
+    zoom_anchor: Option<(Vec2, Pos2)>,
+    #[cfg(target_os = "macos")]
+    native_ready: bool,
+    #[cfg(target_os = "macos")]
+    native_reported: bool,
+    #[cfg(target_os = "macos")]
+    native_thumbnail: Option<i32>,
+    #[cfg(target_os = "macos")]
+    native_pending: std::collections::VecDeque<Action>,
+    goto: String,
+    tab_start: usize,
+    capture: Option<PathBuf>,
+    capture_step: usize,
+    capture_wait: u32,
+    capture_since: Option<f64>,
+    capture_requested: bool,
+}
+impl UiState {
+    fn native_ready_for_shortcuts(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.native_ready
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+}
+struct Dialog {
+    extra: workflows::Extra,
+    #[cfg(target_os = "macos")]
+    spelling: Vec<apple::Spelling>,
+    cmd: &'static str,
+    title: String,
+    text: String,
+    text2: String,
+    rect: [f32; 4],
+    field: Option<Field>,
+    color: [u8; 3],
+    focus: bool,
+}
+impl Dialog {
+    fn new(cmd: &'static str, title: &str, text: &str) -> Self {
+        Self {
+            extra: workflows::Extra::default(),
+            #[cfg(target_os = "macos")]
+            spelling: Vec::new(),
+            cmd,
+            title: title.into(),
+            text: text.into(),
+            text2: String::new(),
+            rect: [0.; 4],
+            field: None,
+            color: [230, 240, 255],
+            focus: true,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum EditAt {
+    Existing(usize),
+    New([f32; 2]),
+}
+
+struct Studio {
+    session: Option<session::Store>,
+    session_initialized: bool,
+    ui: UiState,
+    engine: Engine,
+    docs: Vec<Document>,
+    active: usize,
+    view: Option<View>,
+    modify: bool,
+    zoom: f32,
+    selected: Option<Selection>,
+    clip: Option<Selection>,
+    edit: Option<Edit>,
+    status: String,
+    error: bool,
+    drag_start: Option<Pos2>,
+    // Last field: release ownership only after the session lock and documents.
+    #[cfg(unix)]
+    instance: Option<instance::Service>,
+}
+
+impl Studio {
+    fn update_installation_pending(&self) -> Result<bool> {
+        #[cfg(test)]
+        {
+            Ok(self.ui.test_update_pending)
+        }
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            updates::install_pending()
+        }
+        #[cfg(all(not(target_os = "macos"), not(test)))]
+        {
+            Ok(false)
+        }
+    }
+
+    fn new(engine: Engine, demo: bool, capture: Option<PathBuf>) -> Self {
+        let isolated = capture.is_some() || cfg!(test);
+        let default_glass = capture.is_none()
+            && matches!(glass::availability().kind, glass::MaterialKind::LiquidGlass);
+        let a = Document::new(
+            "A-origine",
+            Arc::from(&include_bytes!("../output/pdf/A-origine.pdf")[..]),
+        );
+        let b = Document::new(
+            "B-destinazione",
+            Arc::from(&include_bytes!("../output/pdf/B-destinazione.pdf")[..]),
+        );
+        Self {
+            #[cfg(unix)]
+            instance: None,
+            session: None,
+            session_initialized: false,
+            engine,
+            docs: if demo { vec![a, b] } else { vec![b] },
+            ui: UiState {
+                esign_directory: capture.as_ref().map(|p| p.join("firme-prova")),
+                measure_precision: 2,
+                empty: !demo,
+                home: !demo,
+                tab: 3,
+                goto: "1".into(),
+                capture,
+                appearance: appearance::Preferences::load(default_glass, isolated),
+                ..Default::default()
+            },
+            active: usize::from(demo),
+            view: None,
+            modify: true,
+            zoom: 1.,
+            selected: None,
+            clip: None,
+            edit: None,
+            status: String::new(),
+            error: false,
+            drag_start: None,
+        }
+    }
+    /// Variante dei soli documenti sintetici, pronta per provare il trascinamento.
+    fn example_marks(&mut self) -> Result<()> {
+        let sample: Snapshot = Arc::from(&include_bytes!("../output/pdf/B-destinazione.pdf")[..]);
+        let row = 6;
+        let marked = self
+            .engine
+            .set_line_marks(sample, 0, row, [false, true, true])?;
+        self.docs[1] = Document::new("B-prova-segni", marked.clone());
+        self.active = 1;
+        self.view = None;
+        self.reset_page();
+        self.selected = Some(self.engine.select_item(&marked, 0, row)?);
+        self.status =
+            "Trascina Roma dal centro della parola per spostare anche i due segni.".into();
+        Ok(())
+    }
+
+    fn current(&self) -> &Document {
+        &self.docs[self.active]
+    }
+
+    fn prepare_image_editor(&mut self) -> Result<()> {
+        let Some(sel) = self.selected.as_ref().filter(|s| s.count() == 1) else {
+            return Ok(());
+        };
+        let index = sel.indices()[0];
+        let Some(item) = self.view.as_ref().and_then(|v| v.items.get(index)) else {
+            return Ok(());
+        };
+        if !matches!(item.kind, Kind::Image) {
+            return Ok(());
+        }
+        if self
+            .ui
+            .image_edit
+            .as_ref()
+            .is_none_or(|e| e.object != index)
+        {
+            if let Some(previous) = &self.ui.image_edit {
+                self.ui.image_editors.insert(
+                    (self.current().id, self.current().page, previous.object),
+                    previous.clone(),
+                );
+            }
+            let cached = self
+                .ui
+                .image_editors
+                .get(&(self.current().id, self.current().page, index))
+                .cloned();
+            let mut editor = if let Some(editor) = cached {
+                editor
+            } else {
+                let pixels = self.engine.selected_image_pixels(sel)?;
+                let dpi = pixels[0] as f32 * 72. / (item.bounds[2] - item.bounds[0]);
+                image_edit::ImageEdit::new(index, item.bounds, pixels, dpi)
+            };
+            editor.sync_bounds(item.bounds);
+            self.ui.image_edit = Some(editor);
+        }
+        Ok(())
+    }
+
+    fn insert_image(
+        &mut self,
+        ctx: &Context,
+        image: &DynamicImage,
+        info: studio_pdf::image_layout::ImageInfo,
+    ) -> Result<()> {
+        let page = self.current().page;
+        let points = self.view.as_ref().ok_or("Documento assente.")?.points;
+        let bounds = studio_pdf::image_layout::placement_center(info, points.into())
+            .ok_or("Dimensioni immagine non valide.")?;
+        let data = self
+            .engine
+            .add_image(self.current().history.current(), page, bounds, image)?;
+        self.change(
+            ctx,
+            data,
+            "Immagine inserita senza deformazioni. Modifica le dimensioni dal pannello a destra.",
+        )?;
+        let index = self
+            .engine
+            .object_count(self.current().history.current(), page)?
+            - 1;
+        self.selected = Some(self.engine.select_item(
+            self.current().history.current(),
+            page,
+            index,
+        )?);
+        self.ui.image_edit = Some(image_edit::ImageEdit::new(
+            index,
+            bounds,
+            info.pixels,
+            info.dpi,
+        ));
+        self.modify = true;
+        self.ui.tab = 3;
+        let natural = info.natural_points();
+        if bounds[2] - bounds[0] < natural[0] - 0.1 {
+            self.status = "Immagine adattata alla pagina mantenendo le proporzioni. Tutti i pixel originali sono conservati.".into();
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, ctx: &Context, index: usize, page: i32) -> Result<()> {
+        if self.docs[index].locked {
+            self.active = index;
+            self.view = None;
+            self.reset_page();
+            self.ui.dialog = None;
+            self.ui.session_unlock_prompted = None;
+            self.error = false;
+            return Ok(());
+        }
+        let page = page
+            .min(self.engine.page_count(self.docs[index].history.current())? - 1)
+            .max(0);
+        let doc = &mut self.docs[index];
+        let old_page = std::mem::replace(&mut doc.page, page);
+        match View::load(ctx, &self.engine, doc) {
+            Ok(view) => {
+                self.view = Some(view);
+                self.active = index;
+                self.reset_page();
+                self.selected = None;
+                self.edit = None;
+                self.status.clear();
+                Ok(())
+            }
+            Err(err) => {
+                doc.page = old_page;
+                Err(err)
+            }
+        }
+    }
+
+    fn change(&mut self, ctx: &Context, data: Snapshot, message: &str) -> Result<()> {
+        self.pause_update_installation();
+        let doc = &mut self.docs[self.active];
+        // Non aggiornare la cronologia finché la nuova pagina non si può visualizzare.
+        let mut next = Document::new("", data.clone());
+        next.page = doc.page.min(self.engine.page_count(&data)? - 1);
+        let view = View::load(ctx, &self.engine, &next)?;
+        doc.history.apply(data);
+        // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
+        // Le trasformazioni, che mantengono gli indici, conservano la cache sotto.
+        self.ui.image_editors.retain(|(id, _, _), _| *id != doc.id);
+        doc.revision = doc.revision.wrapping_add(1);
+        doc.page = next.page;
+        self.reset_page();
+        self.view = Some(view);
+        self.selected = None;
+        self.edit = None;
+        self.status = message.into();
+        Ok(())
+    }
+
+    fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        self.pause_update_installation();
+        if self.ui.photo_editor.is_some() {
+            return Err(
+                "Applica o annulla l’editor foto prima di usare i comandi del documento.".into(),
+            );
+        }
+        use Action::*;
+        if self.edit.is_some()
+            && !matches!(
+                &action,
+                Clear
+                    | Replace
+                    | Zoom(_)
+                    | Format(_, _)
+                    | Cmd("fit"
+                        | "width"
+                        | "actual"
+                        | "full"
+                        | "sidebar"
+                        | "properties"
+                        | "grid"
+                        | "ruler")
+                    | Cmd("character")
+                    | Cmd("settings" | "updates" | "updateaccess")
+            )
+        {
+            self.action(ctx, Replace)?;
+        }
+        let i = self.active;
+        let page = self.current().page;
+        let data = self.current().history.current().clone();
+        if self.ui.empty
+            && !matches!(
+                &action,
+                Open | Home | Cmd(_) | Load(_) | Choose(_) | Submit | Clear | Tab(_)
+            )
+        {
+            return Ok(());
+        }
+        let writable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
+        self.error = false;
+        match action {
+            Clear => {
+                self.edit = None;
+                self.ui.draw = "";
+                self.ui.menu = false;
+                self.ui.search_open = false;
+                self.ui.zoom_menu = false;
+                self.selected = None;
+                self.ui.points.clear();
+                self.status.clear();
+            }
+            Home => {
+                self.ui.home = !self.ui.home || self.ui.empty;
+                self.ui.menu = false;
+                self.selected = None;
+                self.ui.draw = "";
+            }
+            Tab(n) => {
+                self.ui.points.clear();
+                self.ui.tab = n;
+                self.ui.home = false;
+                self.ui.draw = "";
+                self.selected = None;
+                self.modify = n != 0;
+                self.ui.sidebar = n == 4;
+                self.ui.angle = 0;
+                self.ui.facing = false;
+                self.ui.compare = false;
+            }
+            Cmd(name) => self.command(ctx, name)?,
+            Choose(n) => {
+                self.ui.recent.get(n).cloned().map_or_else(
+                    || Err("File non disponibile.".into()),
+                    |path| self.open_path(ctx, path),
+                )?;
+            }
+            Submit => self.submit(ctx)?,
+            Form(n) => self.edit_field(ctx, n)?,
+            Search => self.search(ctx)?,
+            ScrollHit(d) => self.goto_hit(ctx, d)?,
+            Paint(kind, area) => self.paint(ctx, kind, area)?,
+            AddText(pos) => {
+                self.selected = None;
+                self.edit = Some(Edit::start(
+                    EditAt::New(pos),
+                    "",
+                    self.ui.style,
+                    studio_pdf::LineGeometry::blank(pos, self.ui.style.size),
+                ));
+                self.edit.as_mut().unwrap().marks = self.ui.next_marks;
+                self.status =
+                    "Scrivi sul foglio. Clic fuori o Invio per finire, Esc per annullare.".into();
+                self.ui.draw = "";
+            }
+            Format(style, marks) if writable => {
+                if self.edit.is_none() {
+                    let index = *self
+                        .selected
+                        .as_ref()
+                        .and_then(|s| s.indices().first())
+                        .ok_or("Seleziona una riga di testo.")?;
+                    self.action(ctx, Pick(index, true))?;
+                }
+                let edit = self.edit.as_mut().ok_or("Seleziona una riga di testo.")?;
+                self.ui.style = style;
+                self.ui.next_marks = marks;
+                edit.marks = marks;
+            }
+            Load(path) => self.open_path(ctx, path)?,
+            Open => {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .pick_files()
+                {
+                    for path in files {
+                        self.open_path(ctx, path)?;
+                    }
+                }
+            }
+            Save => {
+                let name = format!("{} - copia.pdf", self.current().name);
+                if let Some(mut path) = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .set_file_name(name)
+                    .save_file()
+                {
+                    if !path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                    {
+                        path.set_extension("pdf");
+                    }
+                    if path.exists() {
+                        return Err("Nome già in uso. Scegli un nome nuovo per la copia.".into());
+                    }
+                    self.current().history.save_copy(&path)?;
+                    self.docs[i].saved = data;
+                    self.docs[i].needs_save = false;
+                    self.docs[i].path = Some(path.clone());
+                    self.docs[i].name = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into();
+                    self.status = String::from("Copia salvata.");
+                    self.remember(path);
+                }
+            }
+            Switch(index) => self.refresh(ctx, index, self.docs[index].page)?,
+            Close if self.docs.len() > 1 => {
+                if self.current().dirty() && !confirm_close() {
+                    return Ok(());
+                }
+                let next = if i == 0 { 1 } else { i - 1 };
+                self.refresh(ctx, next, self.docs[next].page)?;
+                self.docs.remove(i);
+                if next > i {
+                    self.active -= 1;
+                }
+            }
+            Close => {
+                if self.current().dirty() && !confirm_close() {
+                    return Ok(());
+                }
+                self.ui.home = true;
+                self.ui.empty = true;
+                self.docs[0] = Document::new("", self.engine.blank()?);
+                self.view = None;
+                self.reset_page();
+            }
+            Page(p) => self.refresh(ctx, i, p)?,
+            Zoom(z) => {
+                self.set_document_zoom(z, None);
+            }
+            Undo | Redo => {
+                let history = &mut self.docs[i].history;
+                let undo = matches!(action, Undo);
+                if if undo { history.undo() } else { history.redo() } {
+                    if let Err(e) = self.refresh(ctx, i, page) {
+                        let h = &mut self.docs[i].history;
+                        if undo {
+                            h.redo();
+                        } else {
+                            h.undo();
+                        }
+                        return Err(e);
+                    }
+                    self.status = if undo {
+                        "Modifica annullata."
+                    } else {
+                        "Modifica ripetuta."
+                    }
+                    .into();
+                    self.docs[i].revision = self.docs[i].revision.wrapping_add(1);
+                    let id = self.docs[i].id;
+                    self.ui.image_editors.retain(|(doc, _, _), _| *doc != id);
+                }
+            }
+            Copy => {
+                let sel = self
+                    .selected
+                    .as_ref()
+                    .ok_or("Seleziona prima gli oggetti da copiare.")?;
+                self.status = format!("Oggetti copiati negli appunti interni: {}. Apri la scheda di destinazione e premi Incolla.",sel.count());
+                self.clip = self.selected.clone();
+            }
+            #[cfg(target_os = "macos")]
+            Spelling(index, replacement) => {
+                self.ui.dialog = None;
+                self.modify = true;
+                self.action(ctx, Pick(index, true))?;
+                let edit = self.edit.as_mut().ok_or("Testo non modificabile.")?;
+                edit.new = replacement;
+                self.status = "Controlla la correzione e premi Invio. Esc la scarta.".into();
+            }
+            Pick(index, double) if writable => {
+                let sel = self.engine.select_item(&data, page, index)?;
+                self.selected = Some(sel);
+                match &self.view.as_ref().unwrap().items[index].kind {
+                    Kind::Text(t) if double => {
+                        self.ui.style = self.engine.style_at(&data, page, index)?;
+                        self.edit = Some(Edit::start(
+                            EditAt::Existing(index),
+                            t,
+                            self.ui.style,
+                            self.engine.line_geometry(&data, page, index)?,
+                        ));
+                        self.status =
+                            "Clic fuori o Invio per finire. Esc annulla le modifiche alla riga."
+                                .into();
+                    }
+                    Kind::Text(_) => {
+                        self.ui.style = self.engine.style_at(&data, page, index)?;
+                        self.ui.next_marks = self.engine.line_geometry(&data, page, index)?.marks;
+                        self.status =
+                            "Modifica il carattere dalla barra o fai doppio clic per scrivere."
+                                .into();
+                    }
+                    Kind::Image => {
+                        self.prepare_image_editor()?;
+                        if let Some(editor) = &mut self.ui.image_edit {
+                            editor.open = true;
+                        }
+                        self.status = "Trascina l’immagine per spostarla. Le maniglie mantengono le proporzioni; le misure sono nel pannello a destra.".into()
+                    }
+                    _ => {
+                        self.status =
+                            "Oggetto selezionato. Doppio clic per modificare una riga di testo."
+                                .into()
+                    }
+                }
+            }
+            Box(area) if writable => {
+                self.selected = None;
+                let sel = self.engine.select(&data, page, area)?;
+                self.status = format!(
+                    "Oggetti selezionati: {}. Copia trasferisce gli oggetti interi.",
+                    sel.count()
+                );
+                self.selected = Some(sel);
+            }
+            Arrange(how) if writable => {
+                let sel = self.selected.as_ref().ok_or("Selezione assente.")?;
+                let outcome = self.engine.arrange(&data, sel, how)?;
+                self.change(ctx, outcome, "Oggetti disposti sulla pagina.")?;
+            }
+            Transform(from, to) if writable => {
+                if from.iter().zip(to).all(|(a, b)| (*a - b).abs() < 0.0001) {
+                    return Ok(());
+                }
+                let sel = self.selected.as_ref().ok_or("Selezione assente.")?;
+                let image = sel.count() == 1
+                    && matches!(
+                        self.view.as_ref().unwrap().items[sel.indices()[0]].kind,
+                        Kind::Image
+                    );
+                let resized = ((to[2] - to[0]) - (from[2] - from[0])).abs() > 0.01
+                    || ((to[3] - to[1]) - (from[3] - from[1])).abs() > 0.01;
+                let locked = sel.indices().iter().any(|&index| {
+                    matches!(self.view.as_ref().unwrap().items[index].kind, Kind::Image)
+                        && (self
+                            .ui
+                            .image_edit
+                            .as_ref()
+                            .is_some_and(|e| e.object == index && e.locked)
+                            || self
+                                .ui
+                                .image_editors
+                                .get(&(self.current().id, page, index))
+                                .is_some_and(|e| e.locked))
+                });
+                if resized && locked {
+                    self.status =
+                        "Dimensioni bloccate. Sbloccale dal pannello Modifica immagine.".into();
+                    return Ok(());
+                }
+                let index = sel.indices()[0];
+                let next = self.engine.transform(&data, sel, from, to)?;
+                let locks = self.ui.image_editors.clone();
+                let mut editor = if image {
+                    self.ui.image_edit.take()
+                } else {
+                    None
+                };
+                self.change(ctx, next, "Selezione trasformata.")?;
+                self.ui.image_editors = locks;
+                if image {
+                    self.selected = Some(self.engine.select_item(
+                        self.current().history.current(),
+                        page,
+                        index,
+                    )?);
+                    if let Some(e) = &mut editor {
+                        e.sync_bounds(self.view.as_ref().unwrap().items[index].bounds);
+                    }
+                    self.ui.image_edit = editor;
+                }
+            }
+            PhotoOpen if writable => self.open_photo_editor(ctx)?,
+            ImageResize([width, height]) if writable => {
+                self.prepare_image_editor()?;
+                let sel = self
+                    .selected
+                    .as_ref()
+                    .filter(|s| s.count() == 1)
+                    .ok_or("Seleziona un’immagine.")?;
+                if !matches!(
+                    self.view.as_ref().unwrap().items[sel.indices()[0]].kind,
+                    Kind::Image
+                ) {
+                    return Err("Seleziona un’immagine.".into());
+                }
+                let from = self.view.as_ref().unwrap().items[sel.indices()[0]].bounds;
+                if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+                    return Err("Inserisci misure positive e valide.".into());
+                }
+                let to = [from[0], from[3] - height, from[0] + width, from[3]];
+                let page = self.view.as_ref().unwrap().points;
+                if width > page.x + 0.001 || height > page.y + 0.001 {
+                    return Err("Queste dimensioni superano la pagina. Riduci le misure o aumenta il formato della pagina.".into());
+                }
+                let left = to[0].clamp(0., (page.x - width).max(0.));
+                let bottom = to[1].clamp(0., (page.y - height).max(0.));
+                let to = [left, bottom, left + width, bottom + height];
+                self.action(ctx, Transform(from, to))?;
+            }
+            Replace if writable => {
+                let edit = self.edit.as_ref().ok_or("Seleziona un testo.")?;
+                if let Some(next) = edit.finish(&self.engine, self.current(), self.ui.style)? {
+                    self.change(ctx, next, "Modifica confermata.")?;
+                } else {
+                    self.edit = None;
+                    self.selected = None;
+                    self.status.clear();
+                }
+            }
+            Paste if writable => {
+                let sel = self.clip.as_ref().ok_or("Appunti interni vuoti.")?;
+                let next =
+                    self.engine
+                        .paste(&data, page, sel, studio_pdf::Offset { x: 12., y: -12. })?;
+                self.change(
+                    ctx,
+                    next,
+                    &format!(
+                        "Oggetti incollati: {}. Seleziona l'immagine per spostarla.",
+                        sel.count()
+                    ),
+                )?;
+            }
+            _ => return Err("Comando non disponibile in questa modalità.".into()),
+        }
+        Ok(())
+    }
+
+    fn shortcuts(&self, ctx: &Context) -> Option<Action> {
+        use Action::*;
+        if self.ui.photo_editor.is_some() {
+            return None;
+        }
+        let keyboard = ctx.wants_keyboard_input();
+        let other_editor = self.edit.is_some()
+            && ctx.memory(|m| m.focused().is_some_and(|id| id != live::editor_id()));
+        if self.edit.is_some() && (other_editor || Popup::is_any_open(ctx)) {
+            return None;
+        }
+        let mut exit_full = false;
+        let result = ctx.input(|i| {
+            if self.ui.dialog.is_some() {
+                return None;
+            }
+            if i.key_pressed(Key::Escape) {
+                if i.viewport().fullscreen.unwrap_or(false) {
+                    exit_full = true;
+                }
+                return Some(Clear);
+            }
+            if self.edit.is_some() {
+                if let Some(command) = i.events.iter().find_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command || modifiers.ctrl => match key {
+                        Key::S => Some(Save),
+                        Key::Plus | Key::Equals => Some(Zoom(self.document_zoom() + 0.125)),
+                        Key::Minus => Some(Zoom((self.document_zoom() - 0.125).max(0.125))),
+                        Key::Num0 => Some(Zoom(1.)),
+                        Key::D => Some(Cmd("character")),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    return Some(command);
+                }
+                return i.key_pressed(Key::Enter).then_some(Replace);
+            }
+            if keyboard {
+                return None;
+            }
+            if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+                return Some(Cmd("delete"));
+            }
+            if i.key_pressed(Key::F11) {
+                return Some(Cmd("full"));
+            }
+            if i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowRight) {
+                return Some(Page(self.current().page + 1));
+            }
+            if i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowLeft) {
+                return Some(Page(self.current().page - 1));
+            }
+            // I modificatori possono essere già stati rilasciati a fine fotogramma.
+            // egui-winit invia Paste soltanto con testo negli appunti di sistema.
+            // Per il gruppo interno usiamo il rilascio di V, una sola volta.
+            i.events.iter().find_map(|e| match e {
+                Event::Copy => Some(Copy),
+                Event::Cut => Some(Cmd("cut")),
+                Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    repeat: false,
+                    ..
+                } if modifiers.command || modifiers.ctrl => match (key, pressed) {
+                    (Key::O, true) => Some(Open),
+                    #[cfg(target_os = "macos")]
+                    (Key::P, true) if !self.ui.empty => Some(Cmd("print")),
+                    (Key::F, true) => Some(Cmd("search")),
+                    (Key::D, true) => Some(Cmd("character")),
+                    (Key::N, true) => Some(Cmd("new")),
+                    (Key::X, true) => Some(Cmd("cut")),
+                    (Key::Plus | Key::Equals, true) => Some(Zoom(self.document_zoom() + 0.125)),
+                    (Key::Minus, true) => Some(Zoom((self.document_zoom() - 0.125).max(0.125))),
+                    (Key::Num0, true) => Some(Zoom(1.)),
+                    (Key::S, true) => Some(Save),
+                    (Key::W, true) => Some(Close),
+                    (Key::Z, true) if !modifiers.shift => Some(Undo),
+                    (Key::Y | Key::Z, true) => Some(Redo),
+                    (Key::C, true) => Some(Copy),
+                    (Key::V, false)
+                        if !cfg!(target_os = "macos") || !self.ui.native_ready_for_shortcuts() =>
+                    {
+                        Some(Paste)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+        });
+        if exit_full {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        result
+    }
+}
+#[cfg(target_os = "macos")]
+fn confirm_close() -> bool {
+    native_menu::confirm_close().unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn confirm_close() -> bool {
+    rfd::MessageDialog::new()
+        .set_title("Modifiche da salvare")
+        .set_description("Chiudere e scartare le modifiche non salvate?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+impl Studio {
+    fn capture(&mut self, ctx: &Context) {
+        let Some(dir) = self.ui.capture.clone() else {
+            return;
+        };
+        let frame = ctx.input(|i| {
+            i.events.iter().find_map(|e| {
+                if let Event::Screenshot { image, .. } = e {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(frame) = frame {
+            let name = match self.ui.capture_step {
+                0 => "home".to_owned(),
+                1..=10 => format!("scheda-{:02}", self.ui.capture_step),
+                11 => "testo".to_owned(),
+                12 => "gruppo".to_owned(),
+                13 => "immagine".to_owned(),
+                14 => "testo-live".to_owned(),
+                15 => "testo-confermato".to_owned(),
+                16 => "segni-prima".to_owned(),
+                17 => "segni-dopo".to_owned(),
+                k @ 18..=29 => format!("nuovo-{:02}", k - 17),
+                30 => "caratteri".to_owned(),
+                31 => "zoom-160".to_owned(),
+                32 => "immagine-misure".to_owned(),
+                33 => "immagine-bloccata".to_owned(),
+                k @ 34..=43 => format!("glass-scheda-{:02}", k - 33),
+                44 => "glass-impostazioni".to_owned(),
+                45 => "glass-caratteri".to_owned(),
+                46 => "glass-immagine".to_owned(),
+                47 => "glass-protezione".to_owned(),
+                48 => "glass-commento".to_owned(),
+                49 => "glass-misure".to_owned(),
+                50 => "glass-editor-foto".to_owned(),
+                _ => "fine".to_owned(),
+            };
+            let target = dir.join(format!("{name}.png"));
+            if !target.exists() {
+                let rgba: Vec<u8> = frame
+                    .pixels
+                    .iter()
+                    .flat_map(|x| x.to_srgba_unmultiplied())
+                    .collect();
+                ::image::save_buffer(
+                    target,
+                    &rgba,
+                    frame.width() as u32,
+                    frame.height() as u32,
+                    ::image::ColorType::Rgba8,
+                )
+                .expect("Salvataggio schermata di test");
+            }
+            self.ui.capture_step += 1;
+            self.ui.capture_wait = 0;
+            self.ui.capture_since = None;
+            self.ui.capture_requested = false;
+            match self.ui.capture_step {
+                k @ 1..=10 => self.action(ctx, Action::Tab(k - 1)).unwrap(),
+                11 => {
+                    self.action(ctx, Action::Tab(3)).unwrap();
+                    self.action(ctx, Action::Pick(6, true)).unwrap();
+                }
+                12 => {
+                    self.edit = None;
+                    self.action(ctx, Action::Switch(0)).unwrap();
+                    self.action(ctx, Action::Box([35., 134., 532., 276.]))
+                        .unwrap();
+                }
+                13 => {
+                    let index = self
+                        .view
+                        .as_ref()
+                        .unwrap()
+                        .items
+                        .iter()
+                        .position(|o| matches!(o.kind, Kind::Image))
+                        .unwrap();
+                    self.action(ctx, Action::Pick(index, false)).unwrap();
+                }
+                14 => {
+                    self.action(ctx, Action::Switch(1)).unwrap();
+                    self.action(ctx, Action::Pick(6, true)).unwrap();
+                    let edit = self.edit.as_mut().unwrap();
+                    edit.new = "Milano · Città di Forlì".into();
+                    edit.marks = [true, false, true];
+                    self.ui.style = TextStylePdf {
+                        face: Typeface::BoldItalic,
+                        size: 29.,
+                        rgb: [23, 90, 145],
+                    };
+                }
+                15 => {
+                    self.action(ctx, Action::Replace).unwrap();
+                }
+                16 => {
+                    self.action(ctx, Action::Undo).unwrap();
+                    self.example_marks().unwrap();
+                }
+                17 => {
+                    let before = self.view.as_ref().unwrap().items[6].bounds;
+                    let [l, b, r, t] = before;
+                    self.action(
+                        ctx,
+                        Action::Transform(before, [l + 135., b - 117., r + 135., t - 117.]),
+                    )
+                    .unwrap();
+                }
+                k @ 18..=29 => {
+                    self.edit = None;
+                    self.ui.dialog = None;
+                    if k == 18 {
+                        self.action(ctx, Action::Undo).unwrap();
+                    }
+                    let commands = [
+                        "permissions",
+                        "digital",
+                        "redsearch",
+                        "redapply",
+                        "sanitize",
+                        "my_signature",
+                        "signers",
+                        "esignrequest",
+                        "inbox",
+                        "advanced_convert",
+                        "advanced_comment",
+                        "measure_settings",
+                    ];
+                    self.command(ctx, commands[k - 18]).unwrap();
+                }
+                30 => {
+                    self.ui.dialog = None;
+                    self.action(ctx, Action::Tab(3)).unwrap();
+                    self.action(ctx, Action::Pick(6, true)).unwrap();
+                    if let Some(font) = studio_pdf::fonts::installed().iter().find(|font| {
+                        font.family == "Arial"
+                            && !font.bold
+                            && !font.italic
+                            && font.unavailable.is_none()
+                    }) {
+                        self.ui.style.face = Typeface::System(font.id);
+                    }
+                    self.edit.as_mut().unwrap().new = "Città di Forlì · Caratteri del Mac".into();
+                    self.edit.as_mut().unwrap().marks = [false; 3];
+                    ctx.data_mut(|d| {
+                        d.insert_temp(Id::new("prova-apri-font"), true);
+                        d.insert_temp(Id::new("ricerca-font"), "Arial".to_owned());
+                    });
+                }
+                31 => {
+                    Popup::close_all(ctx);
+                    self.action(ctx, Action::Replace).unwrap();
+                    self.action(ctx, Action::Zoom(1.6)).unwrap();
+                }
+                32 => {
+                    self.action(ctx, Action::Zoom(1.)).unwrap();
+                    let image =
+                        DynamicImage::ImageRgb8(::image::RgbImage::from_fn(640, 360, |x, y| {
+                            ::image::Rgb([
+                                (x * 210 / 640 + 25) as u8,
+                                (y * 160 / 360 + 55) as u8,
+                                170,
+                            ])
+                        }));
+                    let info = studio_pdf::image_layout::ImageInfo {
+                        pixels: [640, 360],
+                        dpi: 144.,
+                        dpi_from_file: true,
+                    };
+                    self.insert_image(ctx, &image, info).unwrap();
+                    let editor = self.ui.image_edit.as_mut().unwrap();
+                    editor.units = studio_pdf::image_layout::Unit::Centimetres;
+                    editor.sync_bounds(editor.original);
+                }
+                33 => {
+                    self.action(ctx, Action::ImageResize([144., 81.])).unwrap();
+                    self.ui.image_edit.as_mut().unwrap().locked = true;
+                }
+                k @ 34..=43 => {
+                    if k == 34 {
+                        self.action(ctx, Action::Clear).unwrap();
+                        self.ui.image_edit = None;
+                        self.ui
+                            .appearance
+                            .set_mode(appearance::ThemeMode::Glass)
+                            .unwrap();
+                    }
+                    self.action(ctx, Action::Tab(k - 34)).unwrap();
+                }
+                44 => self.ui.settings_open = true,
+                45 => {
+                    self.ui.settings_open = false;
+                    self.action(ctx, Action::Tab(3)).unwrap();
+                    self.action(ctx, Action::Pick(6, true)).unwrap();
+                    ctx.data_mut(|d| {
+                        d.insert_temp(Id::new("prova-apri-font"), true);
+                        d.insert_temp(Id::new("ricerca-font"), "Arial".to_owned());
+                    });
+                }
+                46 => {
+                    Popup::close_all(ctx);
+                    self.action(ctx, Action::Clear).unwrap();
+                    let index = self
+                        .view
+                        .as_ref()
+                        .unwrap()
+                        .items
+                        .iter()
+                        .position(|o| matches!(o.kind, Kind::Image))
+                        .unwrap();
+                    self.action(ctx, Action::Pick(index, false)).unwrap();
+                }
+                47..=49 => {
+                    self.action(ctx, Action::Clear).unwrap();
+                    self.ui.image_edit = None;
+                    self.ui.dialog = None;
+                    let command = ["permissions", "advanced_comment", "measure_settings"]
+                        [self.ui.capture_step - 47];
+                    self.command(ctx, command).unwrap();
+                }
+                50 => {
+                    self.ui.dialog = None;
+                    self.action(ctx, Action::Clear).unwrap();
+                    let index = self
+                        .view
+                        .as_ref()
+                        .unwrap()
+                        .items
+                        .iter()
+                        .position(|item| matches!(item.kind, Kind::Image))
+                        .unwrap();
+                    self.action(ctx, Action::Pick(index, false)).unwrap();
+                    self.prepare_image_editor().unwrap();
+                    if let Some(editor) = &mut self.ui.image_edit {
+                        editor.locked = false;
+                    }
+                    self.open_photo_editor(ctx).unwrap();
+                }
+                _ => {
+                    self.ui.photo_editor = None;
+                    self.ui.dialog = None;
+                    self.edit = None;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+        if self.ui.capture_step == 0 {
+            self.ui.home = true;
+        }
+        if self.ui.capture_step == 50
+            && self
+                .ui
+                .photo_editor
+                .as_ref()
+                .is_some_and(photo_editor::PhotoEditor::busy)
+        {
+            ctx.request_repaint();
+            return;
+        }
+        self.ui.capture_wait += 1;
+        let now = ctx.input(|i| i.time);
+        let since = *self.ui.capture_since.get_or_insert(now);
+        if self.ui.capture_wait >= 6 && !self.ui.capture_requested && now - since >= 0.2 {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            self.ui.capture_requested = true;
+        }
+        if now - since > 10. {
+            self.edit = None;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+impl eframe::App for Studio {
+    fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+impl Studio {
+    fn show_startup_error(&mut self, message: String) {
+        self.status = message.clone();
+        self.error = true;
+        self.ui.tip = Some(f64::INFINITY);
+        self.ui.update_error = Some(message);
+    }
+
+    #[cfg(unix)]
+    fn receive_instance_requests(&mut self, ctx: &Context) -> Result<()> {
+        let Some(owner) = &self.instance else {
+            return Ok(());
+        };
+        owner.bind_context(ctx);
+        if owner.take_focus() {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if self.session.is_none()
+            || self.session_restore_pending()
+            || self.edit.is_some()
+            || self.ui.dialog.is_some()
+            || self.ui.settings_open
+            || self.ui.photo_editor.is_some()
+            || self.ui.update_close_approved
+            || !self.ui.draw.is_empty()
+            || self.drag_start.is_some()
+        {
+            return Ok(());
+        }
+        let Some(request) = owner.peek()? else {
+            return Ok(());
+        };
+        let result = if let Some(path) = request.path.clone() {
+            // Replaying a request after handoff activates the already restored
+            // document instead of making a second copy of its unsaved state.
+            if let Some(index) = self
+                .docs
+                .iter()
+                .position(|doc| doc.path.as_ref() == Some(&path))
+            {
+                self.action(ctx, Action::Switch(index))
+            } else {
+                self.action(ctx, Action::Load(path))
+            }
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            Ok(())
+        };
+        // Success or a user-visible open error handles this request. A request
+        // that is still blocked by editing/modals is never removed from disk.
+        self.instance.as_ref().unwrap().acknowledge(&request)?;
+        ctx.request_repaint();
+        result
+    }
+
+    /// AppKit may run a nested event loop during a native dialog. Invalidate the
+    /// last clean frame before touching a document or accepting another action.
+    fn pause_update_installation(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.ui.capture.is_none() && !cfg!(test) && self.ui.updates_ready == Some(true) {
+            if let Err(error) = updates::sync(false) {
+                self.ui.update_error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn ready_for_update(&mut self) -> bool {
+        if self.ui.photo_editor.is_some() {
+            if matches!(self.update_installation_pending(), Ok(true)) {
+                self.ui.update_error = Some(
+                    "Applica o annulla l’editor foto prima di installare l’aggiornamento.".into(),
+                );
+            }
+            return false;
+        }
+        if self.ui.dialog.is_some() || self.ui.settings_open {
+            return false;
+        }
+        if self.ui.capture.is_none() {
+            match self.update_installation_pending() {
+                Ok(true) => {
+                    return match self.checkpoint_session(false) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            self.ui.update_error = Some(format!("Installazione sospesa: {error}"));
+                            false
+                        }
+                    };
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.ui.update_error = Some(error.to_string());
+                    return false;
+                }
+            }
+        }
+        !self.docs.iter().any(Document::dirty) && self.edit.is_none()
+    }
+
+    fn draw(&mut self, ctx: &Context) {
+        self.initialize_session(ctx);
+        self.pause_update_installation();
+        let classic = self
+            .ui
+            .classic_visuals
+            .get_or_insert_with(|| ctx.style().visuals.clone())
+            .clone();
+        let material = glass::availability();
+        appearance::apply(
+            ctx,
+            self.ui.appearance.mode(),
+            &classic,
+            material.kind == glass::MaterialKind::Opaque,
+        );
+        appearance::begin_frame(ctx);
+        #[cfg(target_os = "macos")]
+        if self.ui.capture.is_none() && !cfg!(test) && self.ui.updates_ready.is_none() {
+            self.ui.updates_ready = Some(match updates::initialize() {
+                Ok(()) => true,
+                Err(error) => {
+                    self.ui.update_error = Some(error.to_string());
+                    false
+                }
+            });
+        }
+        let mut close_for_update = false;
+        if self.ui.capture.is_none()
+            && self.ui.photo_editor.is_some()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            self.status =
+                "Applica o annulla l’editor foto prima di chiudere o aggiornare l’app.".into();
+            self.ui.update_error = Some(self.status.clone());
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        if self.ui.capture.is_none()
+            && self.ui.photo_editor.is_none()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            if self.ui.update_close_approved {
+                return;
+            }
+            let updating = match self.update_installation_pending() {
+                Ok(pending) => pending,
+                Err(error) => {
+                    self.ui.update_error = Some(error.to_string());
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    return;
+                }
+            };
+            if updating {
+                // This RawInput can also contain the last typed characters.
+                // Defer the checkpoint until TextEdit and actions consumed it.
+                close_for_update = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            } else {
+                let accepted = !(self.docs.iter().any(Document::dirty) || self.edit.is_some())
+                    || confirm_close();
+                if accepted {
+                    let mut disarmed = true;
+                    if let Some(store) = &mut self.session {
+                        if let Err(error) = store.disarm() {
+                            self.ui.update_error = Some(error.to_string());
+                            disarmed = false;
+                        }
+                    }
+                    if disarmed {
+                        let prepared = (|| -> Result<()> {
+                            #[cfg(unix)]
+                            if let Some(owner) = &self.instance {
+                                owner.mark_closing(false)?;
+                            }
+                            #[cfg(target_os = "macos")]
+                            if !cfg!(test) {
+                                updates::prepare_to_quit()?;
+                            }
+                            Ok(())
+                        })();
+                        match prepared {
+                            Ok(()) => return,
+                            Err(error) => {
+                                #[cfg(unix)]
+                                if let Some(owner) = &self.instance {
+                                    let _ = owner.cancel_closing();
+                                }
+                                self.show_startup_error(format!(
+                                    "Chiusura sospesa; i documenti restano aperti: {error}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+        if self.current().locked
+            && !self.ui.empty
+            && self.ui.dialog.is_none()
+            && self.ui.session_unlock_prompted != Some(self.current().id)
+        {
+            self.request_session_unlock();
+        }
+        if self.view.is_none() && !self.ui.empty && !self.error && !self.current().locked {
+            match View::load(ctx, &self.engine, self.current()) {
+                Ok(view) => self.view = Some(view),
+                Err(e) => {
+                    self.error = true;
+                    self.status = e.to_string();
+                    self.ui.tip = Some(f64::INFINITY);
+                }
+            }
+        }
+        self.capture(ctx);
+        #[cfg(target_os = "macos")]
+        let native_action = self.native_frame(ctx);
+        #[cfg(not(target_os = "macos"))]
+        let native_action = None;
+        let mut action = native_action.or_else(|| {
+            if self.ui.settings_open {
+                None
+            } else {
+                self.shortcuts(ctx)
+            }
+        });
+        #[cfg(target_os = "macos")]
+        self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
+        open_events::enqueue_paths(ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect::<Vec<_>>()
+        }));
+        self.receive_open_requests(
+            ctx,
+            action.is_none() && !self.ui.settings_open && self.ui.photo_editor.is_none(),
+        );
+        self.header(ctx, &mut action);
+        if self.ui.photo_editor.is_none() {
+            self.gesture_zoom(ctx);
+        }
+        if cfg!(target_os = "windows")
+            && !ctx.input(|i| {
+                i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+            })
+        {
+            let r = ctx.content_rect();
+            if let Some(pos) = ctx.pointer_hover_pos() {
+                let x = if pos.x <= 3. {
+                    -1
+                } else if pos.x > r.max.x - 4. {
+                    1
+                } else {
+                    0
+                };
+                let y = if pos.y <= 3. {
+                    -1
+                } else if pos.y > r.max.y - 4. {
+                    1
+                } else {
+                    0
+                };
+                use egui::viewport::ResizeDirection as Dir;
+                let resize = match (x, y) {
+                    (-1, -1) => Some((Dir::NorthWest, CursorIcon::ResizeNwSe)),
+                    (1, -1) => Some((Dir::NorthEast, CursorIcon::ResizeNeSw)),
+                    (1, 1) => Some((Dir::SouthEast, CursorIcon::ResizeNwSe)),
+                    (-1, 1) => Some((Dir::SouthWest, CursorIcon::ResizeNeSw)),
+                    (-1, 0) => Some((Dir::West, CursorIcon::ResizeHorizontal)),
+                    (1, 0) => Some((Dir::East, CursorIcon::ResizeHorizontal)),
+                    (0, -1) => Some((Dir::North, CursorIcon::ResizeVertical)),
+                    (0, 1) => Some((Dir::South, CursorIcon::ResizeVertical)),
+                    _ => None,
+                };
+                if let Some((dir, cursor)) = resize {
+                    ctx.set_cursor_icon(cursor);
+                    if ctx.input(|i| i.pointer.primary_pressed()) {
+                        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+                    }
+                }
+            }
+        }
+        if !self.ui.home && !self.ui.empty {
+            if let Err(e) = self.prepare_image_editor() {
+                self.status = e.to_string();
+            }
+            self.panels(ctx, &mut action);
+            self.image_panel(ctx, &mut action);
+            if let Some(editor) = &self.ui.image_edit {
+                self.ui.image_editors.insert(
+                    (self.current().id, self.current().page, editor.object),
+                    editor.clone(),
+                );
+            }
+            self.partner(ctx);
+        }
+        CentralPanel::default()
+            .frame(Frame::new().fill(appearance::palette(ctx).canvas))
+            .show(ctx, |ui| {
+                if self.ui.home {
+                    ScrollArea::vertical()
+                        .id_salt("home")
+                        .show(ui, |ui| self.home_ui(ui, &mut action));
+                } else if !self.ui.empty && self.current().locked {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(60.);
+                        ui.heading("Documento protetto della sessione");
+                        ui.label("Il PDF cifrato è conservato. Inserisci nuovamente la password per aprirlo.");
+                        if ui.button("Sblocca documento…").clicked() { self.request_session_unlock(); }
+                    });
+                } else if !self.ui.empty {
+                    let mut scroll = ScrollArea::both()
+                        .scroll_source(
+                            egui::scroll_area::ScrollSource::SCROLL_BAR
+                                | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
+                        )
+                        .id_salt((self.active, self.current().page))
+                        .auto_shrink([false, false])
+                        .show_viewport(ui, |ui, viewport| {
+                            self.page_ui(ui, &mut action);
+                            viewport.min.to_vec2()
+                        });
+                    self.ui.canvas_viewport = Some(scroll.inner_rect);
+                    if let Some((point, pointer)) = self.ui.zoom_anchor.take() {
+                        if let Some(rect) = self.ui.sheet_rect {
+                            let translated = rect.min + point * rect.size();
+                            let limit =
+                                (scroll.content_size - scroll.inner_rect.size()).max(Vec2::ZERO);
+                            // end() ha già limitato l'offset alla nuova dimensione:
+                            // l'ancora va corretta rispetto all'offset usato nel disegno.
+                            scroll.state.offset =
+                                (scroll.inner + (translated - pointer)).clamp(Vec2::ZERO, limit);
+                            scroll.state.store(ctx, scroll.id);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            });
+        let style_before = self.ui.style;
+        let marks_before = self.edit.as_ref().map(|e| e.marks);
+        self.overlays(ctx, &mut action);
+        self.settings_ui(ctx, &mut action);
+        self.photo_editor_ui(ctx, &mut action);
+        if !cfg!(test) {
+            let enabled = self.ui.appearance.mode() == appearance::ThemeMode::Glass;
+            if let Err(error) = glass::sync(ctx, enabled, &appearance::regions(ctx)) {
+                self.ui.update_error = Some(error.to_string());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.ui.photo_editor.is_none() {
+            self.native_text_context(ctx);
+        }
+        if self.edit.is_some()
+            && (self.ui.style != style_before
+                || self.edit.as_ref().map(|e| e.marks) != marks_before)
+        {
+            ctx.request_repaint();
+        }
+        if let Some(cmd) = action {
+            self.status.clear();
+            if let Err(e) = self.action(ctx, cmd) {
+                self.status = e.to_string();
+                self.error = true;
+            }
+            self.ui.tip = Some(ctx.input(|i| i.time) + if self.error { 7. } else { 3. });
+            ctx.request_repaint();
+        }
+        if close_for_update {
+            let result = self.checkpoint_session(true).and_then(|()| {
+                #[cfg(unix)]
+                if let Some(owner) = &self.instance {
+                    owner.mark_closing(true)?;
+                }
+                #[cfg(target_os = "macos")]
+                if !cfg!(test) {
+                    updates::prepare_to_quit()?;
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    self.ui.update_close_approved = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+                Err(error) => {
+                    #[cfg(unix)]
+                    if let Some(owner) = &self.instance {
+                        let _ = owner.cancel_closing();
+                    }
+                    if let Some(store) = &mut self.session {
+                        let _ = store.disarm();
+                    }
+                    self.show_startup_error(format!(
+                        "Aggiornamento sospeso; documenti e bozza restano aperti: {error}"
+                    ));
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+            }
+        }
+        if let Err(error) = self.complete_session_restore(ctx) {
+            self.show_startup_error(format!("Ripristino non ancora confermato: {error}"));
+            return;
+        }
+        #[cfg(unix)]
+        if let Err(error) = self.receive_instance_requests(ctx) {
+            self.show_startup_error(format!("Apertura nell’istanza esistente: {error}"));
+        }
+        // Only publish readiness after ALL keyboard, canvas, dialog and command
+        // mutations in this frame. On-Quit installation has a separate explicit
+        // approval above and is never driven by this periodic gate.
+        #[cfg(target_os = "macos")]
+        if self.ui.capture.is_none() && !cfg!(test) && self.ui.updates_ready == Some(true) {
+            let ready = self.ready_for_update();
+            if let Err(error) = updates::sync(ready) {
+                self.ui.update_error = Some(error.to_string());
+            }
+        }
+    }
+}

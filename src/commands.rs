@@ -1,0 +1,828 @@
+use super::*;
+use std::io::{Cursor, Write};
+use studio_pdf::PageOp as Op;
+pub(super) fn store(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
+}
+fn png(path: &Path, img: &DynamicImage) -> Result<()> {
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, ::image::ImageFormat::Png)?;
+    store(path, buf.get_ref())
+}
+fn image_file() -> Result<Option<DynamicImage>> {
+    Ok(image_source()?.map(|(image, _)| image))
+}
+fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_layout::ImageInfo)>> {
+    if let Some(path) = rfd::FileDialog::new()
+        .add_filter("Immagine", &["png", "jpg", "jpeg"])
+        .pick_file()
+    {
+        Ok(Some(studio_pdf::image_layout::decode(&fs::read(path)?)?))
+    } else {
+        Ok(None)
+    }
+}
+impl Studio {
+    pub(super) fn reset_page(&mut self) {
+        self.ui.zoom_anchor = None;
+        self.ui.image_edit = None;
+        self.ui.img_info = None;
+        self.selected = None;
+        self.edit = None;
+        self.drag_start = None;
+        self.ui.thumbs.clear();
+        self.ui.partner = None;
+        self.ui.draw = "";
+        self.ui.points.clear();
+        self.ui.hit_index = None;
+        self.ui.hits.clear();
+        self.ui.goto = (self.current().page + 1).to_string();
+        self.ui.angle = 0;
+    }
+    pub(super) fn remember(&mut self, path: PathBuf) {
+        self.ui.recent.retain(|p| p != &path);
+        self.ui.recent.insert(0, path);
+        self.ui.recent.truncate(10);
+    }
+    pub(super) fn open_path(&mut self, ctx: &Context, path: PathBuf) -> Result<()> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let bytes: Snapshot = fs::read(&path)?.into();
+        if lopdf::Document::load_mem(&bytes).is_ok_and(|d| d.is_encrypted())
+            && self.engine.page_count(&bytes).is_err()
+        {
+            let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
+            dialog.extra.file = Some(path);
+            self.ui.dialog = Some(dialog);
+            return Ok(());
+        }
+        self.open_doc(ctx, &name, bytes)?;
+        self.docs[self.active].path = Some(path.clone());
+        self.remember(path);
+        Ok(())
+    }
+    pub(super) fn open_doc(&mut self, ctx: &Context, name: &str, bytes: Snapshot) -> Result<()> {
+        let doc = Document::new(name, bytes);
+        let view = View::load(ctx, &self.engine, &doc)?;
+        if self.ui.empty {
+            self.docs.clear();
+        }
+        self.active = self.docs.len();
+        self.docs.push(doc);
+        self.ui.empty = false;
+        self.ui.home = false;
+        self.ui.menu = false;
+        self.view = Some(view);
+        self.reset_page();
+        self.ui.facing = false;
+        self.ui.compare = false;
+        self.ui.search_open = false;
+        self.status.clear();
+        Ok(())
+    }
+    pub(super) fn search(&mut self, ctx: &Context) -> Result<()> {
+        self.ui.search_open = true;
+        self.ui.hits = self
+            .engine
+            .find(self.current().history.current(), &self.ui.query)?;
+        self.ui.hit_index = None;
+        if self.ui.hits.is_empty() {
+            self.status = "Nessuna corrispondenza.".into();
+            return Ok(());
+        }
+        self.goto_hit(ctx, 1)
+    }
+    pub(super) fn goto_hit(&mut self, ctx: &Context, step: i32) -> Result<()> {
+        let hits = std::mem::take(&mut self.ui.hits);
+        if hits.is_empty() {
+            return Ok(());
+        }
+        let n = hits.len() as i32;
+        let j = (self.ui.hit_index.map_or(0, |i| i as i32 + step)).rem_euclid(n) as usize;
+        self.refresh(ctx, self.active, hits[j].page)?;
+        self.ui.hits = hits;
+        self.ui.hit_index = Some(j);
+        self.ui.home = false;
+        Ok(())
+    }
+    fn op(&mut self, ctx: &Context, op: Op) -> Result<()> {
+        let d = self.current();
+        let next = self.engine.page_op(d.history.current(), d.page, op)?;
+        let n = self.view.as_ref().map_or(1, |v| v.pages);
+        let target = match op {
+            Op::Blank => d.page + 1,
+            Op::Move(k) => k,
+            Op::Reverse => n - 1 - d.page,
+            _ => d.page,
+        };
+        self.change(ctx, next, "Pagina aggiornata.")?;
+        if self.current().page != target {
+            self.refresh(ctx, self.active, target)?;
+        }
+        Ok(())
+    }
+    fn ask(&mut self, code: &'static str, title: &str, default: &str) {
+        self.ui.dialog = Some(Dialog::new(code, title, default));
+    }
+    pub(super) fn begin(&mut self, cmd: &'static str) {
+        self.selected = None;
+        self.ui.points.clear();
+        self.ui.draw = cmd;
+        self.ui.angle = 0;
+        self.modify = true;
+        self.status = catalog::help(cmd).into();
+    }
+    pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
+        if c == "settings" {
+            self.ui.settings_open = true;
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(c, "updates" | "updateaccess") {
+            updates::sync(false)?;
+            return if c == "updates" {
+                updates::check()
+            } else {
+                updates::settings()
+            };
+        }
+        if c == "imageproperties" {
+            if self.selected.as_ref().is_none_or(|s| {
+                s.count() != 1
+                    || self
+                        .view
+                        .as_ref()
+                        .is_none_or(|v| !matches!(v.items[s.indices()[0]].kind, Kind::Image))
+            }) {
+                return Err("Seleziona un’immagine.".into());
+            }
+            self.prepare_image_editor()?;
+            let editor = self
+                .ui
+                .image_edit
+                .as_mut()
+                .ok_or("Seleziona un’immagine.")?;
+            editor.open = true;
+            return Ok(());
+        }
+        if self.special_command(ctx, c)? {
+            return Ok(());
+        }
+        let d = self.current();
+        let page = d.page;
+        let bytes = d.history.current().clone();
+        let n = self.view.as_ref().map_or(1, |v| v.pages);
+        let view_only = self.view.as_ref().is_none_or(|v| v.read_only);
+        self.ui.menu = false;
+        if self.ui.empty
+            && !matches!(
+                c,
+                "new"
+                    | "examples"
+                    | "convert"
+                    | "mergehome"
+                    | "docx"
+                    | "xlsx"
+                    | "ocrimage"
+                    | "ocrsettings"
+                    | "help"
+                    | "clipboard"
+                    | "menu"
+            )
+        {
+            return self.action(ctx, Action::Open);
+        }
+        match c {
+            "character" => {
+                if view_only {
+                    return Err("Il documento è in sola lettura.".into());
+                }
+                if self.edit.is_none() {
+                    if let Some(selection) = &self.selected {
+                        if selection.count() != 1
+                            || !self.view.as_ref().is_some_and(|v| {
+                                matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
+                            })
+                        {
+                            return Err(
+                                "Seleziona una riga di testo per modificarne il carattere.".into(),
+                            );
+                        }
+                        self.action(ctx, Action::Pick(selection.indices()[0], true))?;
+                    }
+                }
+                self.ui.tab = 3;
+                self.ui.home = false;
+                self.ui.draw = "";
+                self.modify = true;
+                font_picker::open_search(ctx);
+            }
+            #[cfg(target_os = "macos")]
+            "print" => {
+                self.status = if apple::print(&bytes)? {
+                    "Operazione di stampa completata."
+                } else {
+                    "Stampa annullata o non riuscita."
+                }
+                .into();
+            }
+            #[cfg(target_os = "macos")]
+            "spell" => {
+                let mut dialog = Dialog::new(c, "Controllo ortografico della pagina", "");
+                dialog.spelling =
+                    apple::spelling(&self.view.as_ref().ok_or("Pagina assente.")?.items)?;
+                self.ui.dialog = Some(dialog);
+            }
+            #[cfg(target_os = "macos")]
+            "read" => {
+                if let Some(mut speaker) = self.ui.speech.take() {
+                    if !speaker.finished() {
+                        self.status = "Lettura interrotta.".into();
+                        return Ok(());
+                    }
+                }
+                let text = self.engine.readable_text(&bytes, page)?;
+                if text.trim().is_empty() {
+                    return Err("Nessun testo leggibile sulla pagina.".into());
+                }
+                self.ui.speech = Some(vision::Speech::start(text)?);
+                self.status = "Lettura in corso. Premi di nuovo per interrompere.".into();
+            }
+            #[cfg(target_os = "macos")]
+            "ocrsettings" => self.ask(c, "Opzioni OCR", ""),
+            #[cfg(target_os = "macos")]
+            "ocr" | "ocrimage" | "ocrselected" => {
+                let mut out = String::new();
+                if c == "ocrselected" {
+                    let sel = self.selected.as_ref().ok_or("Seleziona un’immagine.")?;
+                    let img = self.engine.selected_image(sel)?;
+                    out = vision::recognize(&img, self.ui.english)?;
+                } else if c == "ocrimage" {
+                    let Some(img) = image_file()? else {
+                        return Ok(());
+                    };
+                    out = vision::recognize(&img, self.ui.english)?;
+                } else {
+                    self.engine.readable_text(&bytes, page)?;
+                    for i in 0..n {
+                        let img =
+                            DynamicImage::ImageRgba8(self.engine.render_page(&bytes, i, 2050)?);
+                        if i > 0 {
+                            out.push('\x0c');
+                        }
+                        out.push_str(&vision::recognize(&img, self.ui.english)?);
+                    }
+                }
+                if out.trim().is_empty() {
+                    return Err("Nessun testo riconosciuto.".into());
+                }
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Testo OCR.txt")
+                    .add_filter("Testo", &["txt"])
+                    .save_file()
+                {
+                    store(&path, out.as_bytes())?;
+                    self.status = "Testo OCR salvato.".into();
+                }
+            }
+            "docx" | "xlsx" | "pptx" => {
+                use studio_pdf::Office;
+                if self.ui.home {
+                    let Some(file) = rfd::FileDialog::new()
+                        .add_filter("PDF", &["pdf"])
+                        .pick_file()
+                    else {
+                        return Ok(());
+                    };
+                    self.open_path(ctx, file)?;
+                }
+                let format = match c {
+                    "docx" => Office::Word,
+                    "xlsx" => Office::Excel,
+                    _ => Office::Slides,
+                };
+                let filename = format!("{}.{}", self.current().name, c);
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(catalog::help(c))
+                    .set_file_name(filename)
+                    .add_filter("Office", &[c])
+                    .save_file()
+                {
+                    let content = self
+                        .engine
+                        .office(self.current().history.current(), format)?;
+                    store(&path, &content)?;
+                    self.status = format!("Esportazione {c} completata.");
+                }
+            }
+            "examples" => {
+                self.open_doc(
+                    ctx,
+                    "A-origine",
+                    Arc::from(&include_bytes!("../output/pdf/A-origine.pdf")[..]),
+                )?;
+                self.open_doc(
+                    ctx,
+                    "B-destinazione",
+                    Arc::from(&include_bytes!("../output/pdf/B-destinazione.pdf")[..]),
+                )?;
+                self.ui.tab = 3;
+                self.modify = true;
+            }
+            "new" => {
+                let data = self.engine.blank()?;
+                self.open_doc(ctx, "Senza titolo", data)?;
+                self.ui.tab = 3;
+                self.modify = true;
+            }
+            "help" => self.ask("help", "Studio PDF · Guida rapida", ""),
+            "convert" => {
+                if let Some((img, info)) = image_source()? {
+                    self.open_doc(ctx, "Immagine", self.engine.blank()?)?;
+                    self.insert_image(ctx, &img, info)?;
+                    self.docs[self.active].needs_save = true;
+                }
+            }
+            "mergehome" => {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .pick_files()
+                {
+                    let Some(first) = files.first() else {
+                        return Ok(());
+                    };
+                    let mut data: Snapshot = fs::read(first)?.into();
+                    for f in &files[1..] {
+                        data = self.engine.import_pages(
+                            &data,
+                            &fs::read(f)?,
+                            self.engine.page_count(&data)?,
+                            false,
+                        )?;
+                    }
+                    self.open_doc(ctx, "Unione", data)?;
+                }
+            }
+            "clipboard" => {
+                let sel = self
+                    .clip
+                    .as_ref()
+                    .ok_or("Copia prima oggetti da un documento.")?;
+                let result = self.engine.paste(
+                    &self.engine.blank()?,
+                    0,
+                    sel,
+                    studio_pdf::Offset { x: 0., y: 0. },
+                )?;
+                self.open_doc(ctx, "Appunti", result)?;
+            }
+            "search" => {
+                self.ui.focus_search = true;
+                self.ui.search_open = true;
+                self.ui.home = false;
+            }
+            "sidebar" => self.ui.sidebar = !self.ui.sidebar,
+            "properties" => self.ui.properties = !self.ui.properties,
+            "full" => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
+                !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            )),
+            "fit" | "width" | "actual" => {
+                self.ui.width_fit = c == "width";
+                self.zoom = if c == "actual" { 1. } else { 0. };
+            }
+            "single" | "compare" | "spread" => {
+                if c == "compare" && self.docs.len() < 2 {
+                    return Err("Apri un secondo documento da confrontare.".into());
+                }
+                if c == "spread" && n < 2 {
+                    return Err("Serve un documento di almeno due pagine.".into());
+                }
+                self.ui.facing = c == "spread";
+                self.ui.compare = c == "compare";
+                self.ui.partner = None;
+                self.zoom = 0.;
+                self.ui.width_fit = false;
+            }
+            "rotate" => {
+                self.ui.angle = (self.ui.angle + 1) % 4;
+                self.selected = None;
+                self.ui.draw = "";
+            }
+            "rotpage" => self.op(ctx, Op::Rotate)?,
+            "cropimage" => {
+                self.ui.draw = c;
+                self.status = "Traccia sulla foto il riquadro da conservare. Esc annulla.".into();
+            }
+            "snapshot" | "select" => {
+                self.ui.angle = 0;
+                self.ui.draw = c;
+                self.selected = None;
+                self.status = catalog::help(c).into();
+            }
+            "grid" => self.ui.grid = !self.ui.grid,
+            "ruler" => self.ui.rulers = !self.ui.rulers,
+            "fields" => self.ui.fields = !self.ui.fields,
+            "format" => {
+                let sel = self.selected.as_ref().ok_or("Seleziona un testo.")?;
+                self.ui.style = self.engine.style_at(&bytes, page, sel.indices()[0])?;
+                self.begin("text");
+            }
+            "delete" | "cut" => {
+                let sel = self
+                    .selected
+                    .as_ref()
+                    .ok_or("Seleziona gli oggetti da rimuovere.")?;
+                let result = self.engine.remove(&bytes, sel)?;
+                if c == "cut" {
+                    self.clip = Some(sel.clone());
+                }
+                self.change(ctx, result, "Oggetti rimossi.")?;
+            }
+            "deletepage" => self.ask(c, "Rimuovere la pagina corrente?", ""),
+            "reverse" => self.op(ctx, Op::Reverse)?,
+            "restore" => self.op(ctx, Op::Restore)?,
+            "addblank" => self.op(ctx, Op::Blank)?,
+            "insert" => self.ask(c, "Inserimento dopo la pagina corrente", ""),
+            "move" => self.ask(c, "Muovi alla posizione", &(page + 1).to_string()),
+            "size" => {
+                let mut ask = Dialog::new(c, "Dimensione del foglio in punti", "595");
+                ask.text2 = "842".into();
+                self.ui.dialog = Some(ask);
+            }
+            "margin" => self.ask(c, "Margine visibile su ogni lato in punti", "24"),
+            "background" => self.ask(c, "Sfondo della pagina", ""),
+            "extract" => {
+                let mut dialog =
+                    Dialog::new(c, "Estrai intervallo di pagine", &(page + 1).to_string());
+                dialog.text2 = (page + 1).to_string();
+                self.ui.dialog = Some(dialog);
+            }
+            "split" => self.ask(
+                c,
+                "Dividi dopo la pagina",
+                &(page + 1).min((n - 1).max(1)).to_string(),
+            ),
+            "merge" | "fromfile" | "replace" => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .pick_file()
+                {
+                    let pos = if c == "merge" {
+                        n
+                    } else if c == "replace" {
+                        page
+                    } else {
+                        page + 1
+                    };
+                    let data =
+                        self.engine
+                            .import_pages(&bytes, &fs::read(&path)?, pos, c == "replace")?;
+                    self.change(ctx, data, "Pagine importate.")?;
+                    self.refresh(ctx, self.active, pos)?;
+                }
+            }
+            "compress" => {
+                let result = self.engine.page_op(&bytes, page, Op::Compress)?;
+                if result.len() < bytes.len() {
+                    let size = result.len();
+                    self.change(ctx, result, &format!("Da {} a {size} byte.", bytes.len()))?;
+                } else {
+                    self.status =
+                        "La compressione non riduce questo file. Documento invariato.".into();
+                }
+            }
+            "metadata" => self.ask(c, "Rimuovere i metadati Info e XMP?", ""),
+            "unmark" => self.ask(c, "Rimuovi contrassegni pagina", "all"),
+            "png" => {
+                self.engine.check_extraction(&bytes)?;
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("Pagina-{}.png", page + 1))
+                    .add_filter("PNG", &["png"])
+                    .save_file()
+                {
+                    png(
+                        &path,
+                        &DynamicImage::ImageRgba8(self.engine.render_page(&bytes, page, 2200)?),
+                    )?;
+                    self.status = "Pagina esportata come immagine PNG.".into();
+                }
+            }
+            "images" => {
+                let imgs = self.engine.images(&bytes, page)?;
+                if imgs.is_empty() {
+                    return Err("Nessuna immagine nella pagina corrente.".into());
+                }
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let dir = folder.join(format!("Immagini pagina {}", page + 1));
+                    fs::create_dir(&dir)?;
+                    for (i, img) in imgs.iter().enumerate() {
+                        png(&dir.join(format!("Immagine-{}.png", i + 1)), img)?;
+                    }
+                    self.status =
+                        format!("Immagini esportate in PNG nella cartella {}", dir.display());
+                }
+            }
+            "data" | "comments" => {
+                let text = self.engine.export_entries(&bytes, c == "data")?;
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(if c == "data" {
+                        "Campi.tsv"
+                    } else {
+                        "Commenti.tsv"
+                    })
+                    .save_file()
+                {
+                    store(&path, text.as_bytes())?;
+                    self.status = "Esportazione completata.".into();
+                }
+            }
+            "reset" => {
+                let reset = self.engine.reset_fields(&bytes, page)?;
+                self.change(ctx, reset, "Campi della pagina ripristinati.")?;
+            }
+            "attachment" => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let next = self.engine.attach(&bytes, page, &name, fs::read(&path)?)?;
+                    self.change(ctx, next, "File allegato alla pagina.")?;
+                }
+            }
+            "number" => self.ask(c, "Numero pagina · in basso", "{pagina} / {totale}"),
+            "footer" => self.ask(c, "Intestazione e piè di pagina", ""),
+            "watermark" => self.ask(c, "Filigrana", "BOZZA"),
+            "bates" => self.ask(c, "Numeri Bates", "DOC-{bates}"),
+            _ if view_only => return Err("Pagina in sola lettura per questo strumento.".into()),
+            "image" => {
+                if let Some((img, info)) = image_source()? {
+                    self.insert_image(ctx, &img, info)?;
+                }
+            }
+            "text" | "initial" | "name" | "date" => self.begin("text"),
+            "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
+            | "radio" | "button" | "stamp" | "signature" | "ink" | "line" | "oval" | "crop"
+            | "highlight" | "strike" | "underline" | "white" => self.begin(c),
+            _ => return Err("Comando non ancora disponibile.".into()),
+        }
+        Ok(())
+    }
+    pub(super) fn edit_field(&mut self, ctx: &Context, index: usize) -> Result<()> {
+        let d = self.current();
+        let f = &self.view.as_ref().ok_or("Documento assente.")?.fields[index];
+        if !f.editable {
+            return Err("Campo complesso o di sola lettura.".into());
+        }
+        if f.check || f.radio.is_some() {
+            let v = if f.value.is_empty() || f.radio.is_some() {
+                "Yes"
+            } else {
+                ""
+            };
+            let next = self.engine.fill(d.history.current(), d.page, f.id, v)?;
+            self.change(ctx, next, "Casella aggiornata.")?;
+        } else {
+            let mut dialog = Dialog::new("fill", &f.name, &f.value);
+            dialog.field = Some(f.clone());
+            self.ui.dialog = Some(dialog);
+        }
+        Ok(())
+    }
+    pub(super) fn paint(&mut self, ctx: &Context, c: &'static str, r: [f32; 4]) -> Result<()> {
+        if self.special_paint(ctx, c, r)? {
+            return Ok(());
+        }
+        let page = self.current().page;
+        let bytes = self.current().history.current().clone();
+        let [l, b, x, t] = r;
+        let data = match c {
+            "snapshot" => {
+                self.engine.check_extraction(&bytes)?;
+                let view = self.view.as_ref().ok_or("Pagina assente.")?;
+                let img = self.engine.render_page(&bytes, page, 2000)?;
+                let (sx, sy) = (
+                    img.width() as f32 / view.points.x,
+                    img.height() as f32 / view.points.y,
+                );
+                let left = (l * sx).max(0.) as u32;
+                let right = ((x * sx) as u32).min(img.width());
+                let top = ((view.points.y - t) * sy).max(0.) as u32;
+                let bottom = (((view.points.y - b) * sy) as u32).min(img.height());
+                if left >= right || top >= bottom {
+                    return Err("Ritaglio vuoto.".into());
+                }
+                let region =
+                    ::image::imageops::crop_imm(&img, left, top, right - left, bottom - top)
+                        .to_image();
+                ctx.copy_image(ColorImage::from_rgba_unmultiplied(
+                    [region.width() as usize, region.height() as usize],
+                    region.as_raw(),
+                ));
+                self.status = "Istantanea copiata negli appunti di sistema.".into();
+                self.ui.draw = "";
+                return Ok(());
+            }
+            "select" => {
+                let s = self.engine.text_at(&bytes, page, r)?;
+                if s.trim().is_empty() {
+                    return Err("Nessun carattere selezionato.".into());
+                }
+                self.status = format!("Testo copiato negli appunti: {s}");
+                ctx.copy_text(s);
+                self.ui.draw = "";
+                return Ok(());
+            }
+            "cropimage" => self.engine.crop_image(
+                &bytes,
+                self.selected.as_ref().ok_or("Seleziona un’immagine.")?,
+                r,
+            )?,
+            "crop" => self.engine.page_op(&bytes, page, Op::Crop(r))?,
+            "image" => {
+                let img = self.ui.img.take().ok_or("Immagine assente.")?;
+                let info = self
+                    .ui
+                    .img_info
+                    .take()
+                    .unwrap_or_else(|| studio_pdf::image_layout::ImageInfo::from_image(&img));
+                // Anche il vecchio strumento di posizionamento mantiene la misura
+                // nativa: il rettangolo trascinato determina soltanto la posizione.
+                let points = self.view.as_ref().ok_or("Pagina assente.")?.points;
+                let bounds =
+                    studio_pdf::image_layout::placement_at(info, points.into(), [r[0], r[3]])
+                        .ok_or("Dimensioni immagine non valide.")?;
+                let next = self.engine.add_image(&bytes, page, bounds, &img)?;
+                self.change(ctx, next, "Immagine inserita senza deformazioni.")?;
+                let index = self
+                    .engine
+                    .object_count(self.current().history.current(), page)?
+                    - 1;
+                self.selected = Some(self.engine.select_item(
+                    self.current().history.current(),
+                    page,
+                    index,
+                )?);
+                self.ui.image_edit = Some(image_edit::ImageEdit::new(
+                    index,
+                    bounds,
+                    info.pixels,
+                    info.dpi,
+                ));
+                return Ok(());
+            }
+            "white" => self.engine.cover(&bytes, page, r)?,
+            "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
+            | "radio" | "button" | "stamp" => {
+                let (title, initial) = match c {
+                    "url" => ("Collegamento web", "https://"),
+                    "combo" => ("Nome della casella combinata", "Scelta"),
+                    "list" => ("Nome della lista", "Elenco"),
+                    "radio" => ("Nome del gruppo di pulsanti", "Gruppo"),
+                    "button" => ("Nome e titolo del pulsante", "Sito web"),
+                    "sigfield" => ("Nome del campo firma vuoto", "Firma"),
+                    "check" => ("Nome della casella", "Conferma"),
+                    "field" => ("Nome del campo", "Campo"),
+                    "stamp" => ("Timbro", "BOZZA"),
+                    "free" => ("Commento di testo", ""),
+                    _ => ("Nota adesiva", ""),
+                };
+                let mut dialog = Dialog::new(c, title, initial);
+                dialog.rect = r;
+                if matches!(c, "combo" | "list" | "radio") {
+                    dialog.text2 = "Opzione 1 | Opzione 2".into();
+                }
+                if c == "button" {
+                    dialog.text2 = "https://".into();
+                }
+                self.ui.dialog = Some(dialog);
+                return Ok(());
+            }
+            _ => {
+                let kind = match c {
+                    "line" => Mark::Line,
+                    "oval" => Mark::Circle,
+                    "ink" | "signature" => Mark::Ink,
+                    "strike" => Mark::Strike,
+                    "underline" => Mark::Underline,
+                    "highlight" => Mark::Highlight,
+                    _ => return Err("Strumento non disponibile.".into()),
+                };
+                self.engine
+                    .annotate(&bytes, page, kind, r, "", &self.ui.points)?
+            }
+        };
+        self.ui.img = None;
+        self.change(ctx, data, "Modifica applicata.")
+    }
+    pub(super) fn submit(&mut self, ctx: &Context) -> Result<()> {
+        if self.special_submit(ctx)? {
+            return Ok(());
+        }
+        let ask = self.ui.dialog.as_ref().ok_or("Finestra assente.")?;
+        let (a, b) = (ask.text.trim(), ask.text2.trim());
+        let page = self.current().page;
+        let bytes = self.current().history.current().clone();
+        let n = self.engine.page_count(&bytes)?;
+        let index = |s: &str| -> Result<i32> {
+            let v = s.parse::<i32>()?;
+            if (1..=n).contains(&v) {
+                Ok(v - 1)
+            } else {
+                Err("Pagina fuori intervallo.".into())
+            }
+        };
+        let result = match ask.cmd {
+            "metadata" => self.engine.page_op(&bytes, page, Op::Metadata)?,
+            "unmark" => self
+                .engine
+                .remove_marks(&bytes, if a == "all" { None } else { Some(a.parse()?) })?,
+            "deletepage" => self.engine.page_op(&bytes, page, Op::Delete)?,
+            "size" => self
+                .engine
+                .page_op(&bytes, page, Op::Size(a.parse()?, b.parse()?))?,
+            "background" => self
+                .engine
+                .page_op(&bytes, page, Op::Background(ask.color))?,
+            "margin" => {
+                let m = a.parse::<f32>()?;
+                let p = self.view.as_ref().ok_or("Pagina assente.")?.points;
+                self.engine
+                    .page_op(&bytes, page, Op::Crop([m, m, p.x - m, p.y - m]))?
+            }
+            "move" => {
+                self.op(ctx, Op::Move(index(a)?))?;
+                self.ui.dialog = None;
+                return Ok(());
+            }
+            "extract" => {
+                let part = self.engine.extract_range(&bytes, index(a)?, index(b)?)?;
+                self.open_doc(ctx, "Pagine estratte", part)?;
+                self.ui.dialog = None;
+                return Ok(());
+            }
+            "split" => {
+                let cut = index(a)?;
+                let first = self.engine.extract_range(&bytes, 0, cut)?;
+                let second = self.engine.extract_range(&bytes, cut + 1, n - 1)?;
+                self.open_doc(ctx, "Parte 1", first)?;
+                self.open_doc(ctx, "Parte 2", second)?;
+                self.ui.dialog = None;
+                return Ok(());
+            }
+            "fill" => self.engine.fill(
+                &bytes,
+                page,
+                ask.field.as_ref().ok_or("Campo assente.")?.id,
+                a,
+            )?,
+            "number" | "bates" => self.engine.decorate(&bytes, a, 0)?,
+            "footer" => {
+                let mut d = bytes.clone();
+                if !a.is_empty() {
+                    d = self.engine.decorate(&d, a, 1)?;
+                }
+                if !b.is_empty() {
+                    d = self.engine.decorate(&d, b, 0)?;
+                }
+                if a.is_empty() && b.is_empty() {
+                    return Err("Inserisci un testo.".into());
+                }
+                d
+            }
+            "watermark" => self.engine.decorate(&bytes, a, 2)?,
+            "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
+            | "radio" | "button" | "stamp" => {
+                let mark = match ask.cmd {
+                    "note" => Mark::Note,
+                    "url" => Mark::Link,
+                    "combo" => Mark::Combo,
+                    "list" => Mark::List,
+                    "sigfield" => Mark::SignatureField,
+                    "radio" => Mark::Radio,
+                    "button" => Mark::Button,
+                    "check" => Mark::Check,
+                    "field" => Mark::TextField,
+                    "free" => Mark::FreeText,
+                    _ => Mark::Stamp,
+                };
+                let content = if b.is_empty() {
+                    a.to_owned()
+                } else {
+                    format!("{a}\n{b}")
+                };
+                self.engine
+                    .annotate(&bytes, page, mark, ask.rect, &content, &[])?
+            }
+            _ => {
+                self.ui.dialog = None;
+                return Ok(());
+            }
+        };
+        self.change(ctx, result, "Modifica applicata.")?;
+        self.ui.dialog = None;
+        Ok(())
+    }
+}

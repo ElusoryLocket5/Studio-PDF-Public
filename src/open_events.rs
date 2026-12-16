@@ -1,0 +1,626 @@
+//! Finder/Apri con e trascinamento convergono nella stessa coda di documenti.
+//! L'handler Apple Events non sostituisce il delegate NSApplication di winit.
+use super::*;
+use std::{cell::RefCell, collections::VecDeque, ffi::OsString};
+
+enum Request {
+    File(PathBuf),
+    Error(String),
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: VecDeque<Request>,
+    quit_requested: bool,
+    context: Option<Context>,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Queue> = RefCell::new(Queue::default());
+}
+
+pub(super) fn bind_context(context: &Context) {
+    QUEUE.with(|queue| queue.borrow_mut().context = Some(context.clone()));
+}
+
+fn enqueue(requests: impl IntoIterator<Item = Request>) {
+    QUEUE.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        queue.pending.extend(requests);
+        if !queue.pending.is_empty() {
+            if let Some(context) = &queue.context {
+                context.request_repaint();
+            }
+        }
+    });
+}
+
+pub(super) fn enqueue_paths(paths: impl IntoIterator<Item = PathBuf>) {
+    enqueue(paths.into_iter().map(Request::File));
+}
+
+fn request_quit() {
+    QUEUE.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        queue.quit_requested = true;
+        if let Some(context) = &queue.context {
+            context.request_repaint();
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn request_update_frame() {
+    // A changed updater state requests fresh validation, never permission to
+    // quit. In particular it must not bypass the native credential-dialog gate.
+    let context = QUEUE.with(|queue| queue.borrow().context.clone());
+    if let Some(context) = context {
+        context.request_repaint();
+    }
+}
+
+pub(super) fn argument_paths(args: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
+    let mut files_only = false;
+    args.into_iter()
+        .filter_map(|arg| {
+            if arg == "--" && !files_only {
+                files_only = true;
+                None
+            } else if files_only || !arg.to_string_lossy().starts_with('-') {
+                Some(PathBuf::from(arg))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+impl Studio {
+    pub(super) fn receive_open_requests(&mut self, ctx: &Context, allow_apply: bool) {
+        bind_context(ctx);
+        // Quitting is not an edit or a document replacement. Send the exact
+        // viewport-close request used by the app menu; the next frame's real
+        // unsaved-document guard decides whether it may proceed. Keep all
+        // current drafts, dialogs and pending files intact while it decides.
+        if QUEUE.with(|queue| std::mem::take(&mut queue.borrow_mut().quit_requested)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
+            return;
+        }
+        if !allow_apply || self.edit.is_some() || self.ui.dialog.is_some() {
+            return;
+        }
+        let request = QUEUE.with(|queue| queue.borrow_mut().pending.pop_front());
+        let Some(request) = request else { return };
+        let result = match request {
+            Request::File(path) => self.action(ctx, Action::Load(path)),
+            Request::Error(message) => Err(message.into()),
+        };
+        if let Err(error) = result {
+            self.status = format!("Impossibile aprire il documento: {error}");
+            self.error = true;
+        } else {
+            self.error = false;
+        }
+        self.ui.tip = Some(ctx.input(|i| i.time) + 8.);
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use super::*;
+    use objc2::encode::{Encoding, RefEncode};
+    use objc2::rc::Retained;
+    use objc2::{
+        define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+    };
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDidFinishLaunchingNotification,
+        NSApplicationWillFinishLaunchingNotification,
+    };
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
+        NSObject, NSObjectProtocol, NSString, NSURL,
+    };
+    use std::{cell::Cell, ffi::CStr, os::unix::ffi::OsStringExt, os::unix::fs::MetadataExt, ptr};
+
+    const CORE: u32 = u32::from_be_bytes(*b"aevt");
+    const OPEN: u32 = u32::from_be_bytes(*b"odoc");
+    const QUIT: u32 = u32::from_be_bytes(*b"quit");
+    const DIRECT: u32 = u32::from_be_bytes(*b"----");
+    const FILE_URL: u32 = u32::from_be_bytes(*b"furl");
+    const UPDATE_QUIT: &str = "StudioPDFUpdateQuitRequested";
+    const UPDATE_STATE: &str = "StudioPDFUpdateStateChanged";
+
+    // Opaque pointer to the SDK's AEDesc, used only by the native probe.
+    // We never access its fields; preserving its Objective-C type encoding also
+    // lets objc2 verify the public aeDesc/dispatchRawAppleEvent signatures.
+    #[repr(C)]
+    struct AppleEvent {
+        _opaque: [u8; 0],
+    }
+    unsafe impl RefEncode for AppleEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct(
+            "AEDesc",
+            &[
+                Encoding::UInt,
+                Encoding::Pointer(&Encoding::Pointer(&Encoding::Struct(
+                    "OpaqueAEDataStorageType",
+                    &[],
+                ))),
+            ],
+        ));
+    }
+
+    #[derive(Default)]
+    struct ReceiverIvars {
+        will_launch: Cell<bool>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "StudioPDFOpenDocumentsReceiver"]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = ReceiverIvars]
+        struct Receiver;
+
+        // SAFETY: NSObjectProtocol introduces no extra invariants.
+        unsafe impl NSObjectProtocol for Receiver {}
+
+        impl Receiver {
+            #[unsafe(method(installOpenDocuments:))]
+            fn will_launch(&self, _notification: &NSNotification) {
+                self.ivars().will_launch.set(true);
+                self.register();
+            }
+
+            #[unsafe(method(reinstallOpenDocuments:))]
+            fn did_launch(&self, _notification: &NSNotification) {
+                self.register();
+            }
+
+            #[unsafe(method(handleOpenDocuments:withReplyEvent:))]
+            fn open_documents(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                enqueue(parse_event(event));
+            }
+
+            #[unsafe(method(handleQuitApplication:withReplyEvent:))]
+            fn quit_application(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                request_quit();
+            }
+
+            #[unsafe(method(handleUpdateQuitRequested:))]
+            fn update_quit(&self, _notification: &NSNotification) {
+                request_quit();
+            }
+
+            #[unsafe(method(handleUpdateStateChanged:))]
+            fn update_state(&self, _notification: &NSNotification) {
+                request_update_frame();
+            }
+        }
+    );
+
+    impl Receiver {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(ReceiverIvars::default());
+            // SAFETY: NSObject initializer follows initialization of Rust ivars.
+            unsafe { msg_send![super(this), init] }
+        }
+
+        fn register(&self) {
+            // SAFETY: public NSAppleEventManager selector; AEEventClass/ID are
+            // UInt32. This handler has Apple's required two-descriptor signature.
+            // We only own Open Documents and Quit Application events; all winit
+            // delegate callbacks stay intact, and no terminate: call is made.
+            unsafe {
+                let _: () = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
+                    setEventHandler: self,
+                    andSelector: sel!(handleOpenDocuments:withReplyEvent:),
+                    forEventClass: CORE,
+                    andEventID: OPEN];
+                let _: () = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
+                    setEventHandler: self,
+                    andSelector: sel!(handleQuitApplication:withReplyEvent:),
+                    forEventClass: CORE,
+                    andEventID: QUIT];
+            }
+        }
+    }
+
+    thread_local! {
+        static RECEIVER: RefCell<Option<Retained<Receiver>>> = const { RefCell::new(None) };
+    }
+
+    /// Called before eframe creates/runs its event loop. AppKit installs its
+    /// defaults during startup, so repeat our registration at WillFinishLaunching,
+    /// which precedes the first Finder Open Documents event.
+    pub(crate) fn install() -> Result<()> {
+        let mtm =
+            MainThreadMarker::new().ok_or("Apertura Finder richiesta sul thread principale.")?;
+        RECEIVER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                let receiver = Receiver::new(mtm);
+                receiver.register();
+                // SAFETY: receiver is retained for process lifetime; selector
+                // takes the NSNotification sent by this notification center.
+                unsafe {
+                    NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                        &receiver,
+                        sel!(installOpenDocuments:),
+                        Some(NSApplicationWillFinishLaunchingNotification),
+                        None,
+                    );
+                    NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                        &receiver,
+                        sel!(reinstallOpenDocuments:),
+                        Some(NSApplicationDidFinishLaunchingNotification),
+                        None,
+                    );
+                    NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                        &receiver,
+                        sel!(handleUpdateQuitRequested:),
+                        Some(&NSString::from_str(UPDATE_QUIT)),
+                        None,
+                    );
+                    NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                        &receiver,
+                        sel!(handleUpdateStateChanged:),
+                        Some(&NSString::from_str(UPDATE_STATE)),
+                        None,
+                    );
+                }
+                *slot = Some(receiver);
+            }
+        });
+        Ok(())
+    }
+
+    fn file_path(descriptor: &NSAppleEventDescriptor) -> std::result::Result<PathBuf, String> {
+        let url = descriptor
+            .fileURLValue()
+            .or_else(|| {
+                // SAFETY: Apple's public coercion resolves legacy file aliases and
+                // file references into the same NSURL path as a modern file URL.
+                let converted: Option<Retained<NSAppleEventDescriptor>> =
+                    unsafe { msg_send![descriptor, coerceToDescriptorType: FILE_URL] };
+                converted.and_then(|converted| converted.fileURLValue())
+            })
+            .ok_or("Il Finder non ha fornito un riferimento a un file locale valido.")?;
+        if !url.isFileURL() {
+            return Err("Sono supportati solo documenti PDF locali, non indirizzi web.".into());
+        }
+        let path = url.fileSystemRepresentation();
+        // SAFETY: NSURL owns this NUL-terminated representation until the next
+        // mutation; we copy it immediately. No percent/Unicode decoding by hand.
+        let bytes = unsafe { CStr::from_ptr(path.as_ptr()) }.to_bytes().to_vec();
+        if bytes.is_empty() {
+            return Err("Il percorso del documento è vuoto.".into());
+        }
+        Ok(PathBuf::from(OsString::from_vec(bytes)))
+    }
+
+    fn parse_event(event: &NSAppleEventDescriptor) -> Vec<Request> {
+        // SAFETY: AEKeyword is UInt32; returned descriptor is retained locally.
+        let direct: Option<Retained<NSAppleEventDescriptor>> =
+            unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT] };
+        let Some(direct) = direct else {
+            return vec![Request::Error("Richiesta Finder senza documenti.".into())];
+        };
+        let count = direct.numberOfItems();
+        let descriptors = if count > 0 {
+            (1..=count)
+                .filter_map(|i| direct.descriptorAtIndex(i))
+                .collect::<Vec<_>>()
+        } else {
+            vec![direct]
+        };
+        descriptors
+            .iter()
+            .map(|descriptor| match file_path(descriptor) {
+                Ok(path) => Request::File(path),
+                Err(error) => Request::Error(error),
+            })
+            .collect()
+    }
+
+    pub(crate) fn diagnostic_report() -> Result<String> {
+        let mtm = MainThreadMarker::new().ok_or("Thread non principale.")?;
+        let seen = RECEIVER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|r| r.ivars().will_launch.get())
+        });
+        if !seen {
+            return Err("Ricevitore Finder non confermato prima della fine dell’avvio.".into());
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let delegate = app.delegate().ok_or("Delegate di winit assente.")?;
+        let object: &objc2::runtime::AnyObject = (*delegate).as_ref();
+        if object.class().name().to_bytes() != b"WinitApplicationDelegate" {
+            return Err("Il delegate originale di winit non è conservato.".into());
+        }
+        Ok("Finder/Dock: Open Documents e Quit registrati prima degli eventi iniziali; uscita instradata alla conferma documenti, delegate winit conservato".into())
+    }
+
+    /// Dispatch an actual Apple Event through Foundation's registered handler.
+    /// It never sends events to another process or opens a personal document.
+    pub(crate) fn probe(context: &Context) -> Result<String> {
+        let mtm = MainThreadMarker::new().ok_or("Probe Finder sul thread principale.")?;
+        install()?;
+        let app = NSApplication::sharedApplication(mtm);
+        // The command-line probe installs before NSApplication is initialized.
+        // Completing real AppKit startup verifies our notification registration
+        // survives the framework's default Apple Event handlers.
+        if !RECEIVER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|r| r.ivars().will_launch.get())
+        }) {
+            app.finishLaunching();
+        }
+        let previous_delegate = app.delegate();
+        let target = NSAppleEventDescriptor::currentProcessDescriptor();
+        // SAFETY: public constructor; the native AE types are UInt32, SInt16,
+        // SInt32 respectively, as declared by the macOS SDK.
+        let event: Retained<NSAppleEventDescriptor> = unsafe {
+            msg_send![NSAppleEventDescriptor::class(), appleEventWithEventClass: CORE, eventID: OPEN,
+                targetDescriptor: &*target, returnID: -1i16, transactionID: 0i32]
+        };
+        let list = NSAppleEventDescriptor::listDescriptor();
+        let directory = env::temp_dir().join(format!(
+            "studio-pdf-finder-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&directory)?;
+        let expected = [
+            directory.join("Prima copia à è.pdf"),
+            directory.join("Seconda %20 copia.pdf"),
+        ];
+        for (i, path) in expected.iter().enumerate() {
+            fs::write(path, include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            list.insertDescriptor_atIndex(
+                &NSAppleEventDescriptor::descriptorWithFileURL(&url),
+                i as isize + 1,
+            );
+        }
+        // SAFETY: public Apple Event parameter and raw dispatch API. `aeDesc`
+        // pointers stay valid while their retained descriptors are alive.
+        unsafe {
+            let _: () = msg_send![&*event, setParamDescriptor: &*list, forKeyword: DIRECT];
+            let reply = NSAppleEventDescriptor::nullDescriptor();
+            let raw_event: *const AppleEvent = msg_send![&*event, aeDesc];
+            let raw_reply: *mut AppleEvent = msg_send![&*reply, aeDesc];
+            let status: i16 = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
+                dispatchRawAppleEvent: raw_event, withRawReply: raw_reply, handlerRefCon: ptr::null_mut::<std::ffi::c_void>()];
+            if status != 0 {
+                return Err(format!("Dispatch Finder rifiutato: {status}").into());
+            }
+        }
+        bind_context(context);
+        let received = QUEUE.with(|queue| queue.borrow_mut().pending.drain(..).collect::<Vec<_>>());
+        let paths = received
+            .into_iter()
+            .map(|r| match r {
+                Request::File(p) => Ok(p),
+                Request::Error(e) => Err(e),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        // macOS may return canonically decomposed Unicode (NFD). File identity
+        // verifies the real destination without rejecting an equivalent spelling.
+        let same_files = paths.len() == expected.len()
+            && paths.iter().zip(&expected).all(|(received, expected)| {
+                fs::metadata(received)
+                    .ok()
+                    .zip(fs::metadata(expected).ok())
+                    .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+            });
+        fs::remove_dir_all(&directory)?;
+        if !same_files {
+            return Err("Il ricevitore Finder ha alterato o perso i percorsi.".into());
+        }
+        // This is a real registered Quit Apple Event, but the handler must only
+        // queue the request. The probe deliberately never drains it into a live
+        // window and must continue running with the same application delegate.
+        let quit: Retained<NSAppleEventDescriptor> = unsafe {
+            msg_send![NSAppleEventDescriptor::class(), appleEventWithEventClass: CORE, eventID: QUIT,
+                targetDescriptor: &*target, returnID: -1i16, transactionID: 0i32]
+        };
+        unsafe {
+            let reply = NSAppleEventDescriptor::nullDescriptor();
+            let raw_event: *const AppleEvent = msg_send![&*quit, aeDesc];
+            let raw_reply: *mut AppleEvent = msg_send![&*reply, aeDesc];
+            let status: i16 = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
+                dispatchRawAppleEvent: raw_event, withRawReply: raw_reply, handlerRefCon: ptr::null_mut::<std::ffi::c_void>()];
+            if status != 0 {
+                return Err(format!("Dispatch Quit rifiutato: {status}").into());
+            }
+        }
+        if !QUEUE.with(|queue| std::mem::take(&mut queue.borrow_mut().quit_requested)) {
+            return Err("L’Apple Event Quit non è arrivato alla coda protetta.".into());
+        }
+        // The updater uses a process-local notification, never terminate:.
+        // Verify the real observer dispatch, then consume the request here so
+        // this synthetic probe cannot close a window or invoke an installer.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .postNotificationName_object(&NSString::from_str(UPDATE_QUIT), None);
+        }
+        if !QUEUE.with(|queue| std::mem::take(&mut queue.borrow_mut().quit_requested)) {
+            return Err(
+                "La richiesta di uscita dell’updater non è arrivata alla coda protetta.".into(),
+            );
+        }
+        // Verify a real state-change notification wakes an idle egui context
+        // without requesting Quit or altering the file queue. Use a separate
+        // context so this probe never replaces the live integration callback.
+        let wake_result = (|| -> Result<()> {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let idle = Context::default();
+            for _ in 0..4 {
+                let _ = idle.run(RawInput::default(), |_| {});
+            }
+            let repaints = Arc::new(AtomicUsize::new(0));
+            let counter = repaints.clone();
+            idle.set_request_repaint_callback(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+            bind_context(&idle);
+            let queued_files = QUEUE.with(|queue| queue.borrow().pending.len());
+            unsafe {
+                NSNotificationCenter::defaultCenter()
+                    .postNotificationName_object(&NSString::from_str(UPDATE_STATE), None);
+            }
+            if repaints.load(Ordering::SeqCst) == 0 || !idle.has_requested_repaint() {
+                return Err("Il cambio stato updater non ha risvegliato egui inattivo.".into());
+            }
+            if QUEUE.with(|queue| {
+                let queue = queue.borrow();
+                queue.quit_requested || queue.pending.len() != queued_files
+            }) {
+                return Err(
+                    "Il cambio stato updater ha richiesto uscita o alterato i documenti accodati."
+                        .into(),
+                );
+            }
+            Ok(())
+        })();
+        bind_context(context);
+        wake_result?;
+        let unchanged = match (previous_delegate, app.delegate()) {
+            (Some(before), Some(after)) => ptr::eq(&*before, &*after),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            return Err("Il ricevitore Finder ha sostituito il delegate.".into());
+        }
+        Ok("Finder/Dock/updater: Open Documents, Quit e notifiche reali; cambio stato risveglia egui senza Quit, uscita separata accodata senza terminare e delegate originale verificati".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) use native::{diagnostic_report, install, probe};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argomenti_documenti_preservano_percorsi_e_ignorano_opzioni() {
+        let paths = argument_paths(
+            [
+                "--esempi",
+                "-psn_0_123",
+                "Una copia à.pdf",
+                "--",
+                "-Nome.pdf",
+            ]
+            .map(OsString::from),
+        );
+        assert_eq!(
+            paths,
+            [PathBuf::from("Una copia à.pdf"), PathBuf::from("-Nome.pdf")]
+        );
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn quit_accodato_richiede_la_chiusura_senza_perdere_bozza_o_documenti() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, true, None);
+        studio.refresh(&ctx, 1, 0)?;
+        let original = studio.current().history.current().clone();
+        studio.action(&ctx, Action::AddText([50., 150.]))?;
+        studio.edit.as_mut().unwrap().new = "Bozza non confermata".into();
+        studio.ui.settings_open = true;
+        enqueue_paths([PathBuf::from("/private/tmp/in-attesa.pdf")]);
+        request_quit();
+        request_quit();
+        let output = ctx.run(RawInput::default(), |ctx| {
+            studio.receive_open_requests(ctx, false)
+        });
+        let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| **command == ViewportCommand::Close)
+                .count(),
+            1
+        );
+        assert!(Arc::ptr_eq(&original, studio.current().history.current()));
+        assert_eq!(studio.edit.as_ref().unwrap().new, "Bozza non confermata");
+        assert!(studio.ui.settings_open);
+        assert_eq!(QUEUE.with(|queue| queue.borrow().pending.len()), 1);
+        let output = ctx.run(RawInput::default(), |ctx| {
+            studio.receive_open_requests(ctx, false)
+        });
+        assert!(!output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::Close));
+        QUEUE.with(|queue| queue.borrow_mut().pending.clear());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn apertura_multipla_accodata_preserva_il_documento_modificato_e_attende_la_bozza() -> Result<()>
+    {
+        let ctx = Context::default();
+        let engine = Engine::load(&library()?)?;
+        let mut studio = Studio::new(engine, true, None);
+        studio.refresh(&ctx, 1, 0)?;
+        let modified = studio.engine.insert_text(
+            studio.current().history.current(),
+            0,
+            [40., 100.],
+            "Bozza sintetica",
+            TextStylePdf::default(),
+        )?;
+        studio.change(&ctx, modified, "Documento modificato")?;
+        let previous_id = studio.current().id;
+        let previous = studio.current().history.current().clone();
+        let count = studio.docs.len();
+        let directory = env::temp_dir().join(format!(
+            "studio-pdf-open-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&directory)?;
+        let paths = [
+            directory.join("Prima copia à.pdf"),
+            directory.join("Seconda copia %20.pdf"),
+        ];
+        for path in &paths {
+            fs::write(path, include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+        }
+        studio.action(&ctx, Action::AddText([50., 150.]))?;
+        enqueue_paths(paths.clone());
+        studio.receive_open_requests(&ctx, true);
+        assert_eq!(studio.docs.len(), count);
+        assert!(studio.edit.is_some());
+        studio.action(&ctx, Action::Clear)?;
+        studio.receive_open_requests(&ctx, true);
+        studio.receive_open_requests(&ctx, true);
+        assert_eq!(studio.docs.len(), count + 2);
+        assert_eq!(studio.docs[count].name, "Prima copia à");
+        assert_eq!(studio.docs[count + 1].name, "Seconda copia %20");
+        let retained = studio
+            .docs
+            .iter()
+            .find(|doc| doc.id == previous_id)
+            .ok_or("Scheda precedente persa")?;
+        assert!(Arc::ptr_eq(&previous, retained.history.current()));
+        assert!(retained.dirty());
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+}

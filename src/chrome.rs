@@ -1,0 +1,1972 @@
+use super::*;
+use catalog::{BARS, SEPARATORS};
+pub(super) fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+pub(super) fn label(p: &Painter, pos: Pos2, s: &str, size: f32, color: Color32) {
+    let colors = appearance::palette(p.ctx());
+    let color = if color == INK {
+        appearance::color(p.ctx(), color, colors.text)
+    } else if color == SLATE {
+        appearance::color(p.ctx(), color, colors.secondary_text)
+    } else {
+        color
+    };
+    let count = s.lines().count() as f32;
+    for (i, line) in s.lines().enumerate() {
+        let rect = p.text(
+            pos + vec2(0., (i as f32 - (count - 1.) * 0.5) * (size + 5.)),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::proportional(size),
+            color,
+        );
+        #[cfg(test)]
+        appearance::record_layout(p.ctx(), line, rect);
+        #[cfg(not(test))]
+        let _ = rect;
+    }
+}
+pub(super) fn outline(p: &Painter, r: Rect, k: u8, fill: Color32) {
+    let colors = appearance::palette(p.ctx());
+    let fill = if fill == WHITE {
+        appearance::color(p.ctx(), fill, colors.input)
+    } else {
+        fill
+    };
+    if appearance::glass_surface(p, r, f32::from(k).max(12.), fill) {
+        if r.top() >= 0. && r.bottom() <= 138. {
+            appearance::record_region(p.ctx(), r, f32::from(k).max(12.), glass::Role::Toolbar);
+        }
+        return;
+    }
+    p.rect(
+        r,
+        k,
+        fill,
+        Stroke::new(1_f32, appearance::color(p.ctx(), EDGE, colors.edge)),
+        StrokeKind::Inside,
+    );
+}
+
+/// Paint-only islands inside the original hit rectangles. In particular the
+/// last quick commands have a 32 pt step and 40 pt hits: their lenses need a
+/// 5 pt horizontal inset to remain visually separate without moving either hit.
+fn quick_lens(r: Rect) -> Rect {
+    r.shrink2(vec2(if r.top() < 48. { 5. } else { 2. }, 3.))
+}
+
+/// Keep every icon and caption at its catalogue coordinates. A boundary halfway
+/// between icon centres can cut through a long caption, so partition the empty
+/// space between the actual contents instead. Both themes share the hit areas.
+fn ribbon_content(p: &Painter, entry: &catalog::Entry, dx: f32) -> Rect {
+    let x = entry.center + dx;
+    let text_x = x - if entry.arrow { 5. } else { 0. };
+    let size = p
+        .layout_no_wrap(entry.label.to_owned(), FontId::proportional(12.4), INK)
+        .size();
+    let mut content = Rect::from_center_size(pos2(text_x, 123.), size)
+        .union(Rect::from_center_size(pos2(x, 103.), vec2(20., 20.)));
+    if entry.arrow {
+        content = content.union(Rect::from_center_size(
+            pos2(text_x + size.x / 2. + 8., 123.),
+            vec2(12., 12.),
+        ));
+    }
+    content
+}
+
+fn ribbon_rects(p: &Painter, entries: &[catalog::Entry], dx: f32, end: f32) -> Vec<(Rect, Rect)> {
+    let contents: Vec<_> = entries.iter().map(|e| ribbon_content(p, e, dx)).collect();
+    contents
+        .iter()
+        .enumerate()
+        .map(|(i, content)| {
+            let left = if i == 0 {
+                dx.min(content.left() - 7.)
+            } else {
+                (contents[i - 1].right() + content.left()) * 0.5
+            };
+            let right = if i + 1 == contents.len() {
+                (end + dx).max(content.right() + 7.)
+            } else {
+                (content.right() + contents[i + 1].left()) * 0.5
+            };
+            let hit = box_at(left + 1., 90., right - left - 2., 44.);
+            let lens = Rect::from_min_max(
+                pos2((content.left() - 6.).max(left + 3.), 91.),
+                pos2((content.right() + 6.).min(right - 3.), 134.),
+            );
+            (hit, lens)
+        })
+        .collect()
+}
+
+fn glass_command(
+    p: &Painter,
+    r: Rect,
+    radius: f32,
+    enabled: bool,
+    selected: bool,
+    hover: f32,
+    pressed: bool,
+) {
+    let radius = radius.min(r.width() * 0.5).min(r.height() * 0.5).max(0.);
+    let colors = appearance::palette(p.ctx());
+    let base = if enabled {
+        colors.input
+    } else {
+        Color32::from_rgb(237, 242, 247)
+    };
+    appearance::glass_surface(p, r, radius, base);
+    if enabled && (selected || pressed || hover > 0.) {
+        let overlay = if selected || pressed {
+            colors.selected
+        } else {
+            colors.hover.gamma_multiply(hover)
+        };
+        p.rect_filled(r, CornerRadius::same(radius.round() as u8), overlay);
+        appearance::glass_edge(p, r, radius);
+    }
+    if !enabled {
+        p.rect_stroke(
+            r,
+            CornerRadius::same(radius.round() as u8),
+            Stroke::new(0.8_f32, Color32::from_rgb(204, 214, 224)),
+            StrokeKind::Inside,
+        );
+    } else if selected || pressed {
+        p.rect_stroke(
+            r.shrink(0.8),
+            CornerRadius::same(radius.round() as u8),
+            Stroke::new(1.0_f32, BLUE.gamma_multiply(0.55)),
+            StrokeKind::Inside,
+        );
+    }
+    appearance::record_region(
+        p.ctx(),
+        r.intersect(p.clip_rect()),
+        radius,
+        glass::Role::Toolbar,
+    );
+}
+
+fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) -> bool {
+    #[cfg(test)]
+    appearance::record_layout(ui.ctx(), tip, r);
+    let res = ui.interact(
+        r,
+        ui.id()
+            .with(("controllo", r.min.x as i32, r.min.y as i32, tip)),
+        if ok { Sense::click() } else { Sense::hover() },
+    );
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(res.id.with("hover"), ok && res.hovered(), 0.10);
+    let side_button = r.top() >= 139.
+        && r.width() == 39.
+        && r.height() == 39.
+        && matches!(
+            tip,
+            "Pagine" | "Segnalibri" | "Cerca" | "Apri file" | "Proprietà"
+        );
+    let individual = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass
+        && ((r.top() >= 0. && r.bottom() <= 138.) || side_button);
+    let lens = quick_lens(r);
+    if individual {
+        glass_command(
+            ui.painter(),
+            lens,
+            13.,
+            ok,
+            false,
+            hover,
+            res.is_pointer_button_down_on(),
+        );
+    } else if hover > 0. {
+        if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
+            let fill = if dark && name == "close" {
+                RED.gamma_multiply(hover)
+            } else {
+                appearance::palette(ui.ctx()).hover.gamma_multiply(hover)
+            };
+            appearance::glass_surface(ui.painter(), r, 13., fill);
+        } else {
+            ui.painter().rect_filled(
+                r,
+                3,
+                if dark {
+                    if name == "close" {
+                        RED
+                    } else {
+                        Color32::from_gray(57)
+                    }
+                } else {
+                    TINT
+                }
+                .gamma_multiply(hover),
+            );
+        }
+    }
+    if ok && res.has_focus() {
+        ui.painter().rect_stroke(
+            if individual {
+                lens.shrink(1.)
+            } else {
+                r.shrink(1.)
+            },
+            if individual { 12 } else { 5 },
+            Stroke::new(2.0_f32, BLUE),
+            StrokeKind::Inside,
+        );
+    }
+    let classic_col = match (dark, ok) {
+        (true, true) => WHITE,
+        (true, false) => Color32::from_gray(107),
+        (false, true) => SLATE,
+        _ => FADE,
+    };
+    let col = appearance::color(
+        ui.ctx(),
+        classic_col,
+        if ok {
+            appearance::palette(ui.ctx()).secondary_text
+        } else {
+            FADE
+        },
+    );
+    icon(
+        ui.painter(),
+        name,
+        r.center(),
+        if name == "down" { 15. } else { 20. },
+        col,
+    );
+    let clicked = res.clicked() && ok;
+    if ok {
+        res.on_hover_text(tip);
+    } else {
+        res.on_hover_text(format!("{tip} · non disponibile"));
+    }
+    clicked
+}
+fn action_button(ui: &mut Ui, name: &str, cmd: Action, act: &mut Option<Action>) {
+    if ui.button(name).clicked() {
+        *act = Some(cmd);
+        ui.close();
+    }
+}
+impl Studio {
+    pub(super) fn header(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        use Action::*;
+        let colors = appearance::palette(ctx);
+        let is_glass = appearance::current(ctx) == appearance::ThemeMode::Glass;
+        let home = self.ui.home;
+        let locked = self.edit.is_some() || self.ui.dialog.is_some();
+        let has_doc = !self.ui.empty && !home;
+        let height = if home { 88. } else { 178. };
+        let mac = cfg!(target_os = "macos");
+        TopBottomPanel::top("barra")
+            .exact_height(height)
+            .frame(Frame::new().fill(appearance::color(ctx, WHITE, colors.ribbon)))
+            .show(ctx, |ui| {
+                if !is_glass {
+                    appearance::record_region(ctx, ui.max_rect(), 0., glass::Role::Toolbar);
+                }
+                if locked {
+                    ui.visuals_mut().disabled_alpha = 1.;
+                    ui.disable();
+                }
+                let p = ui.painter().clone();
+                let w = ui.max_rect().width();
+                let mut x = if mac { 82. } else { 7. };
+                if is_glass {
+                    p.rect_filled(box_at(0., 48., w, height - 48.), 0, colors.ribbon);
+                }
+                p.rect_filled(
+                    box_at(0., 0., w, 48.),
+                    0,
+                    appearance::color(ctx, TOPBAR, colors.toolbar),
+                );
+                let logo = box_at(x, 7., 34., 34.);
+                let brand = self.ui.brand.get_or_insert_with(|| {
+                    let icon = app_icon();
+                    ctx.load_texture(
+                        "Studio PDF",
+                        ColorImage::from_rgba_unmultiplied(
+                            [icon.width as usize, icon.height as usize],
+                            &icon.rgba,
+                        ),
+                        TextureOptions::LINEAR,
+                    )
+                });
+                p.image(
+                    brand.id(),
+                    logo,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    WHITE,
+                );
+                x += 52.;
+                for (ico, txt, ok, cmd) in [
+                    (
+                        "undo",
+                        "Annulla",
+                        has_doc && self.current().history.can_undo(),
+                        Undo,
+                    ),
+                    (
+                        "redo",
+                        "Ripeti",
+                        has_doc && self.current().history.can_redo(),
+                        Redo,
+                    ),
+                    ("open", "Apri", true, Open),
+                    ("save", "Salva copia", has_doc, Save),
+                    ("print", "Stampa", mac && has_doc, Cmd("print")),
+                    ("mail", "Invia per email", false, Clear),
+                    ("add", "Nuovo", true, Cmd("new")),
+                    ("down", "Menu File", true, Cmd("menu")),
+                ] {
+                    if control(ui, box_at(x, 4., 40., 40.), ico, txt, ok, !mac) {
+                        if ico == "down" {
+                            self.ui.menu = !self.ui.menu;
+                        } else {
+                            *act = Some(cmd);
+                        }
+                    }
+                    x += if ico == "add" { 32. } else { 48. };
+                }
+                let custom = cfg!(target_os = "windows");
+                let right = w - if custom { 192. } else { 48. };
+                let drag = box_at(x, 0., (right - x).max(0.), 48.);
+                let resp = ui.interact(drag, ui.id().with("sposta"), Sense::click_and_drag());
+                let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                if resp.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if resp.double_clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
+                }
+                let title = if has_doc {
+                    format!("{}.pdf   -   {APP_NAME}", self.current().name)
+                } else {
+                    APP_NAME.to_owned()
+                };
+                label(
+                    &p.with_clip_rect(drag),
+                    drag.center(),
+                    &title,
+                    13.,
+                    appearance::color(ctx, if mac { INK } else { WHITE }, colors.text),
+                );
+                control(
+                    ui,
+                    box_at(right, 4., 42., 40.),
+                    "user",
+                    "Account",
+                    false,
+                    !mac,
+                );
+                if custom {
+                    if control(
+                        ui,
+                        box_at(w - 144., 0., 48., 48.),
+                        "minus",
+                        "Riduci",
+                        true,
+                        true,
+                    ) {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    if control(
+                        ui,
+                        box_at(w - 96., 0., 48., 48.),
+                        "max",
+                        "Ingrandisci o ripristina",
+                        true,
+                        true,
+                    ) {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maxed));
+                    }
+                    if control(
+                        ui,
+                        box_at(w - 48., 0., 48., 48.),
+                        "close",
+                        "Chiudi",
+                        true,
+                        true,
+                    ) {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+                let edge =
+                    appearance::color(ctx, EDGE, Color32::from_rgba_unmultiplied(57, 91, 124, 54));
+                p.hline(0.0..=w, 48., (1_f32, edge));
+                p.hline(0.0..=w, 87., (1_f32, edge));
+                if control(ui, box_at(9., 52., 32., 32.), "menu", "File", true, false) {
+                    self.ui.menu = !self.ui.menu;
+                }
+                if home {
+                    let r = box_at(41., 52., 32., 32.);
+                    if !appearance::glass_surface(&p, r, 14., colors.selected) {
+                        p.rect_filled(r, 4, TINT);
+                    }
+                }
+                if control(ui, box_at(41., 52., 32., 32.), "home", "Home", true, false) {
+                    *act = Some(Home);
+                }
+                p.vline(85., 58.0..=78., (1_f32, edge));
+                let tools = if home {
+                    0.
+                } else if w > 1330. {
+                    456.
+                } else if w > 1080. {
+                    156.
+                } else {
+                    44.
+                };
+                let avail = (w - tools - 90.).min(815.);
+                let compact = avail < 775.;
+                let mut x = 90.;
+                let font = FontId::proportional(if compact { 11. } else { 12.5 });
+                let widths: Vec<_> = MODULES
+                    .iter()
+                    .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), INK).size().x)
+                    .collect();
+                let remaining = ((avail - widths.iter().sum::<f32>() - 12.) / 10.).clamp(4., 24.);
+                for (n, title) in MODULES.iter().enumerate() {
+                    let active = !home && self.ui.tab == n;
+                    let gap = if active { 12. } else { 0. };
+                    let r = box_at(x, 55., widths[n] + remaining + gap, 25.);
+                    #[cfg(test)]
+                    appearance::record_layout(ctx, title, r);
+                    let hit = ui.interact(r, ui.id().with(("tab", n)), Sense::click());
+                    if is_glass {
+                        glass_command(
+                            &p,
+                            r.shrink2(vec2(1.5, 1.)),
+                            9.,
+                            true,
+                            active,
+                            if hit.hovered() { 1. } else { 0. },
+                            hit.is_pointer_button_down_on(),
+                        );
+                        if hit.has_focus() {
+                            p.rect_stroke(
+                                r.shrink2(vec2(2.5, 2.)),
+                                8,
+                                Stroke::new(2.0_f32, BLUE),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    } else if active || hit.hovered() {
+                        let pill = r.shrink2(vec2(2., 0.));
+                        let fill = if active {
+                            colors.selected
+                        } else {
+                            colors.hover
+                        };
+                        if !appearance::glass_surface(&p, pill, 12., fill) {
+                            p.rect_filled(pill, 5, TINT);
+                        }
+                    }
+                    if active {
+                        p.circle_filled(pos2(x + 10., 68.), 3., appearance::color(ctx, RED, BLUE));
+                    }
+                    label(&p, r.center() + vec2(gap * 0.5, 0.), title, font.size, INK);
+                    if hit.clicked() {
+                        *act = Some(Tab(n));
+                    }
+                    x = r.right();
+                }
+                if !home {
+                    if tools > 44. {
+                        let r = box_at(w - tools + 8., 57., 78., 22.);
+                        outline(&p, r, 11, WHITE);
+                        let caption = if self.modify { "Modifica" } else { "Leggi" };
+                        p.circle_filled(
+                            pos2(
+                                if self.modify {
+                                    r.right() - 11.
+                                } else {
+                                    r.left() + 11.
+                                },
+                                68.,
+                            ),
+                            7.5,
+                            SLATE,
+                        );
+                        label(
+                            &p,
+                            r.center() + vec2(if self.modify { -7. } else { 8. }, 0.),
+                            caption,
+                            10.,
+                            INK,
+                        );
+                        if ui
+                            .interact(r, ui.id().with("modalita"), Sense::click())
+                            .clicked()
+                        {
+                            *act = Some(Tab(if self.modify { 0 } else { 3 }));
+                        }
+                    }
+                    if control(
+                        ui,
+                        box_at(if w > 1330. { w - 344. } else { w - 40. }, 51., 34., 33.),
+                        "search",
+                        "Cerca",
+                        has_doc,
+                        false,
+                    ) {
+                        *act = Some(Cmd("search"));
+                    }
+                    if w > 1330. {
+                        let r = box_at(w - 309., 56., 187., 24.);
+                        outline(&p, r, 6, WHITE);
+                        let input = ui.put(
+                            r.shrink2(vec2(6., 2.)),
+                            TextEdit::singleline(&mut self.ui.query)
+                                .id_salt("ricerca")
+                                .hint_text("Digita qui per cercare")
+                                .font(FontId::proportional(12.))
+                                .frame(false),
+                        );
+                        if self.ui.focus_search {
+                            input.request_focus();
+                            self.ui.focus_search = false;
+                        }
+                        if input.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                            *act = Some(Search);
+                        }
+                        for (n, (ico, txt, c)) in [
+                            ("export", "Esporta pagina PNG", "png"),
+                            ("help", "Guida", "help"),
+                            ("settings", "Proprietà", "properties"),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            if control(
+                                ui,
+                                box_at(w - 106. + n as f32 * 32., 52., 32., 32.),
+                                ico,
+                                txt,
+                                true,
+                                false,
+                            ) {
+                                *act = Some(Cmd(c));
+                            }
+                        }
+                    }
+                    self.ribbon(ui, w, act);
+                    self.document_tabs(ui, w, act);
+                }
+            });
+        #[cfg(target_os = "macos")]
+        if self.ui.menu && !cfg!(test) {
+            self.native_file_menu();
+            self.ui.menu = false;
+        }
+        if self.ui.menu {
+            let res = Area::new("file-menu".into())
+                .order(Order::Foreground)
+                .fixed_pos(pos2(7., 87.))
+                .show(ctx, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(215.);
+                        ui.vertical(|ui| {
+                            action_button(ui, "Apri PDF…", Open, act);
+                            action_button(ui, "Nuovo documento", Cmd("new"), act);
+                            action_button(ui, "Apri i due esempi", Cmd("examples"), act);
+                            if !self.ui.empty {
+                                action_button(ui, "Salva con nome…", Save, act);
+                                if mac {
+                                    action_button(ui, "Stampa…", Cmd("print"), act);
+                                }
+                                action_button(ui, "Chiudi documento", Close, act);
+                                ui.separator();
+                                for (title, c) in [
+                                    ("Taglia", "cut"),
+                                    ("Copia", "copy"),
+                                    ("Incolla", "paste"),
+                                    ("Elimina", "delete"),
+                                    ("Ruota pagina", "rotpage"),
+                                    ("Elimina pagina…", "deletepage"),
+                                ] {
+                                    action_button(
+                                        ui,
+                                        title,
+                                        match c {
+                                            "copy" => Copy,
+                                            "paste" => Paste,
+                                            _ => Cmd(c),
+                                        },
+                                        act,
+                                    );
+                                }
+                            }
+                            ui.separator();
+                            action_button(ui, "Guida rapida", Cmd("help"), act);
+                        });
+                    });
+                });
+            if res.response.clicked_elsewhere()
+                && !ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y < 87.))
+                || act.is_some()
+            {
+                self.ui.menu = false;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.ui.zoom_menu && !cfg!(test) {
+            self.native_zoom_menu();
+            self.ui.zoom_menu = false;
+        }
+        if self.ui.zoom_menu {
+            let res = Area::new("zoom-menu".into())
+                .order(Order::Foreground)
+                .fixed_pos(pos2(ctx.content_rect().right() - 122., 136.))
+                .show(ctx, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            for z in [25, 50, 75, 100, 125, 150, 200, 300, 400, 500] {
+                                action_button(ui, &format!("{z} %"), Zoom(z as f32 / 100.), act);
+                            }
+                        });
+                    });
+                });
+            if res.response.clicked_elsewhere()
+                && ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y >= 138.))
+                || act.is_some()
+            {
+                self.ui.zoom_menu = false;
+            }
+        }
+    }
+    fn ribbon(&mut self, ui: &mut Ui, w: f32, act: &mut Option<Action>) {
+        let colors = appearance::palette(ui.ctx());
+        let is_glass = appearance::current(ui.ctx()) == appearance::ThemeMode::Glass;
+        let n = self.ui.tab;
+        let entries = BARS[n];
+        let last = entries.last().unwrap();
+        let end = last.center + last.label.chars().count() as f32 * 3.4 + 30.;
+        let right = w - 158.;
+        let overflow = (end - right + 10.).max(0.);
+        let buttons = overflow > 0.;
+        let band = box_at(0., 88., right, 49.);
+        let p = ui.painter().clone();
+        let display = if buttons {
+            band.shrink2(vec2(25., 0.))
+        } else {
+            band
+        };
+        let painter = p.with_clip_rect(display);
+        let mut scroll = self.ui.ribbon_scroll[n].min(overflow);
+        if buttons {
+            if control(
+                ui,
+                box_at(0., 89., 24., 47.),
+                "prev",
+                "Comandi precedenti",
+                scroll > 0.,
+                false,
+            ) {
+                scroll = (scroll - 420.).max(0.);
+            }
+            if control(
+                ui,
+                box_at(right - 24., 89., 24., 47.),
+                "next",
+                "Altri comandi",
+                scroll < overflow,
+                false,
+            ) {
+                scroll = (scroll + 420.).min(overflow);
+            }
+            if ui.rect_contains_pointer(band) {
+                let delta = ui.input(|i| i.smooth_scroll_delta);
+                scroll = (scroll - delta.x - delta.y).clamp(0., overflow);
+            }
+        }
+        self.ui.ribbon_scroll[n] = scroll;
+        let dx = if buttons { 25. - scroll } else { 0. };
+        let rects = ribbon_rects(&painter, entries, dx, end);
+        for &pos in SEPARATORS[n].iter().filter(|_| !is_glass) {
+            painter.vline(
+                pos as f32 + dx,
+                102.0..=122.,
+                (
+                    1_f32,
+                    appearance::color(
+                        ui.ctx(),
+                        EDGE,
+                        Color32::from_rgba_unmultiplied(57, 91, 124, 54),
+                    ),
+                ),
+            );
+        }
+        let ro = self.view.as_ref().is_none_or(|v| v.read_only);
+        for (i, e) in entries.iter().enumerate() {
+            let x = e.center + dx;
+            let (r, lens) = rects[i];
+            if !r.intersects(display) {
+                continue;
+            }
+            let cmd = e.command;
+            let mac_only = matches!(
+                cmd,
+                "read" | "ocr" | "ocrimage" | "ocrsettings" | "spell" | "scan" | "scanocr"
+            ) && !cfg!(target_os = "macos");
+            let ok = !mac_only
+                && !cmd.is_empty()
+                && (!self.ui.empty
+                    || matches!(
+                        cmd,
+                        "new"
+                            | "convert"
+                            | "clipboard"
+                            | "scan"
+                            | "scanocr"
+                            | "my_signature"
+                            | "signers"
+                            | "inbox"
+                    ))
+                && match cmd {
+                    "format" => self.selected.is_some(),
+                    "clipboard" => self.clip.is_some(),
+                    "split" | "reverse" | "move" | "spread" => {
+                        self.view.as_ref().is_some_and(|v| v.pages > 1)
+                    }
+                    "compare" => self.docs.len() > 1,
+                    "reset" => self
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| v.fields.iter().any(|f| f.editable)),
+                    "restore" => true,
+                    _ => {
+                        !ro || !matches!(n, 2 | 3 | 5 | 7)
+                            || matches!(
+                                cmd,
+                                "fields" | "data" | "comments" | "grid" | "ruler" | "select"
+                            )
+                    }
+                };
+            let on = ok
+                && (self.ui.draw == cmd
+                    || match cmd {
+                        "grid" => self.ui.grid,
+                        "ruler" => self.ui.rulers,
+                        "fields" => self.ui.fields,
+                        "actual" => self.zoom == 1.,
+                        "width" => self.ui.width_fit,
+                        "fit" => self.zoom == 0. && !self.ui.width_fit,
+                        "spread" => self.ui.facing,
+                        _ => false,
+                    });
+            #[cfg(test)]
+            appearance::record_layout(ui.ctx(), e.label, r.intersect(display));
+            let hit = ui.interact(
+                r.intersect(display),
+                ui.id().with(("strumento", n, i)),
+                if ok { Sense::click() } else { Sense::hover() },
+            );
+            let hover =
+                ui.ctx()
+                    .animate_bool_with_time(hit.id.with("hover"), ok && hit.hovered(), 0.10);
+            if is_glass {
+                glass_command(
+                    &painter,
+                    lens,
+                    9.,
+                    ok,
+                    on,
+                    hover,
+                    hit.is_pointer_button_down_on(),
+                );
+            } else if on || hover > 0. {
+                let fill = if on {
+                    colors.selected
+                } else {
+                    colors.hover.gamma_multiply(hover)
+                };
+                if !appearance::glass_surface(&painter, r, 16., fill) {
+                    painter.rect_filled(r, 6, if on { TINT } else { TINT.gamma_multiply(hover) });
+                }
+            }
+            if ok && hit.has_focus() {
+                painter.rect_stroke(
+                    if is_glass { lens.shrink(1.) } else { r },
+                    if is_glass { 8 } else { 6 },
+                    Stroke::new(2.0_f32, BLUE),
+                    StrokeKind::Inside,
+                );
+            }
+            let col = if !ok {
+                FADE
+            } else if on {
+                appearance::color(ui.ctx(), BLUE, colors.text)
+            } else {
+                appearance::color(ui.ctx(), SLATE, colors.secondary_text)
+            };
+            icon(&painter, e.icon, pos2(x, 103.), 20., col);
+            let text_width = painter
+                .layout_no_wrap(e.label.to_owned(), FontId::proportional(12.4), col)
+                .size()
+                .x;
+            let text_x = x - if e.arrow { 5. } else { 0. };
+            label(
+                &painter,
+                pos2(text_x, 123.),
+                e.label,
+                12.4,
+                if ok && !on {
+                    appearance::color(ui.ctx(), Color32::from_rgb(51, 67, 86), colors.text)
+                } else {
+                    col
+                },
+            );
+            if e.arrow {
+                icon(
+                    &painter,
+                    "down",
+                    pos2(text_x + text_width / 2. + 8., 123.),
+                    12.,
+                    col,
+                );
+            }
+            if hit.clicked() && ok {
+                *act = Some(if self.ui.draw == cmd {
+                    Action::Clear
+                } else {
+                    Action::Cmd(cmd)
+                });
+            }
+            let hint = if mac_only {
+                "Disponibile solo nella build per macOS"
+            } else if cmd.is_empty() {
+                "Funzione da sviluppare"
+            } else if !ok {
+                "Non disponibile in questo stato"
+            } else {
+                catalog::HELP
+                    .iter()
+                    .find(|(k, _)| *k == cmd)
+                    .map_or(e.label, |(_, s)| s)
+            };
+            hit.on_hover_text(hint);
+        }
+        let zoom = if self.zoom == 0. {
+            self.ui
+                .sheet_rect
+                .zip(self.view.as_ref())
+                .map_or(1., |(r, v)| r.width() / v.points.x * 0.75)
+        } else {
+            self.zoom
+        };
+        if control(
+            ui,
+            box_at(w - 153., 92., 36., 41.),
+            "minus",
+            "Riduci zoom",
+            true,
+            false,
+        ) {
+            *act = Some(Action::Zoom((zoom - 0.125).max(0.125)));
+        }
+        let r = box_at(w - 116., 96., 72., 32.);
+        outline(&p, r, 3, WHITE);
+        label(
+            &p,
+            r.center() - vec2(10., 0.),
+            &format!("{:.0}%", zoom * 100.),
+            12.,
+            INK,
+        );
+        icon(&p, "down", r.center() + vec2(21., 0.), 17., INK);
+        if ui
+            .interact(r, ui.id().with("zoom"), Sense::click())
+            .clicked()
+        {
+            self.ui.zoom_menu = !self.ui.zoom_menu;
+        }
+        if control(
+            ui,
+            box_at(w - 43., 92., 36., 41.),
+            "add",
+            "Aumenta zoom",
+            true,
+            false,
+        ) {
+            *act = Some(Action::Zoom(zoom + 0.125));
+        }
+        p.hline(
+            0.0..=w,
+            137.,
+            (
+                1_f32,
+                appearance::color(
+                    ui.ctx(),
+                    EDGE,
+                    Color32::from_rgba_unmultiplied(57, 91, 124, 54),
+                ),
+            ),
+        );
+    }
+    fn document_tabs(&mut self, ui: &mut Ui, w: f32, act: &mut Option<Action>) {
+        let p = ui.painter().clone();
+        let colors = appearance::palette(ui.ctx());
+        let edge = appearance::color(
+            ui.ctx(),
+            EDGE,
+            Color32::from_rgba_unmultiplied(57, 91, 124, 54),
+        );
+        p.hline(0.0..=w, 177., (1_f32, edge));
+        if self.ui.empty {
+            return;
+        }
+        let mut x = 41.;
+        let visible = (((w - 134.) / 95.).floor() as usize).max(1);
+        let many = self.docs.len() > visible;
+        let tw = ((w - 134.) / self.docs.len().min(visible) as f32).max(85.);
+        self.ui.tab_start = self
+            .ui
+            .tab_start
+            .min(self.docs.len().saturating_sub(visible));
+        if many {
+            if control(
+                ui,
+                box_at(w - 109., 141., 32., 32.),
+                "prev",
+                "Documenti precedenti",
+                self.ui.tab_start > 0,
+                false,
+            ) {
+                self.ui.tab_start -= 1;
+            }
+            if control(
+                ui,
+                box_at(w - 77., 141., 32., 32.),
+                "next",
+                "Altri documenti",
+                self.ui.tab_start + visible < self.docs.len(),
+                false,
+            ) {
+                self.ui.tab_start += 1;
+            }
+        }
+        for (i, d) in self
+            .docs
+            .iter()
+            .enumerate()
+            .skip(self.ui.tab_start)
+            .take(visible)
+        {
+            let text = format!("{}{}", d.name, if d.dirty() { "*" } else { "" });
+            let width = (p
+                .layout_no_wrap(text.clone(), FontId::proportional(12.5), INK)
+                .size()
+                .x
+                + 38.)
+                .clamp(93., 220.)
+                .min(tw);
+            let r = box_at(x, 138., width, 40.);
+            let hit = ui.interact(r, ui.id().with(("document", i)), Sense::click());
+            #[cfg(test)]
+            appearance::record_layout(ui.ctx(), &text, r);
+            if self.active == i || hit.hovered() {
+                let fill = if self.active == i { PAPER } else { TINT };
+                if !appearance::glass_surface(
+                    &p,
+                    r.shrink2(vec2(3., 4.)),
+                    16.,
+                    if self.active == i {
+                        colors.selected
+                    } else {
+                        colors.hover
+                    },
+                ) {
+                    p.rect_filled(r, 0, fill);
+                }
+            }
+            p.vline(r.right(), 138.0..=177., (1_f32, edge));
+            let text_rect = Rect::from_min_max(r.min + vec2(5., 0.), r.max - vec2(24., 0.));
+            p.with_clip_rect(text_rect).text(
+                pos2(x + 6., 157.),
+                Align2::LEFT_CENTER,
+                &text,
+                FontId::proportional(12.5),
+                appearance::color(ui.ctx(), INK, colors.text),
+            );
+            if hit.clicked() {
+                *act = Some(Action::Switch(i));
+            }
+            if i == self.active
+                && ui.rect_contains_pointer(r)
+                && control(
+                    ui,
+                    box_at(r.right() - 22., 146., 20., 22.),
+                    "close",
+                    "Chiudi documento",
+                    true,
+                    false,
+                )
+            {
+                *act = Some(Action::Close);
+            }
+            hit.on_hover_text(text);
+            x += width;
+        }
+    }
+    pub(super) fn home_ui(&mut self, ui: &mut Ui, act: &mut Option<Action>) {
+        let avail = ui.available_size();
+        let w = avail.x;
+        let h = avail.y;
+        let s = ((h - 76.) / 788.).clamp(0.60, 1.);
+        let x = (w * 0.065).clamp(28., 160.);
+        let y = ui.min_rect().top() + ((h - 788. * s) * 0.5).clamp(16., 49.);
+        let p = ui.painter().clone();
+        for (i, (caption, id, c)) in [
+            ("Apri PDF", "open", "open"),
+            ("Converti in PDF", "file", "convert"),
+            ("Unisci file in PDF", "combine", "mergehome"),
+            ("Crea da vuoto", "multi", "new"),
+            ("PDF a Word", "word", "docx"),
+            ("PDF a Excel", "excel", "xlsx"),
+            ("Aggiungi\ncommento", "comment", "comment"),
+            ("Proteggi il tuo\nPDF", "lock", "protect"),
+            ("In lotto", "spread", ""),
+            ("Personalizza", "", ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = box_at(
+                x + (i % 2) as f32 * 160. * s,
+                y + (i / 2) as f32 * 160. * s,
+                148. * s,
+                148. * s,
+            );
+            let res = ui.interact(r, ui.id().with(("tile", i)), Sense::click());
+            outline(&p, r, 3, if res.hovered() { TINT } else { WHITE });
+            if !id.is_empty() {
+                icon(&p, id, r.center() - vec2(0., 19. * s), 32. * s, SLATE);
+            }
+            label(
+                &p,
+                r.center() + vec2(0., if id.is_empty() { 0. } else { 27. * s }),
+                caption,
+                (14. * s).max(11.),
+                INK,
+            );
+            if res.clicked() {
+                match c {
+                    "open" => *act = Some(Action::Open),
+                    "comment" | "protect" => {
+                        self.ui.tab = if c == "comment" { 5 } else { 6 };
+                        self.modify = true;
+                        *act = Some(if self.ui.empty {
+                            Action::Open
+                        } else {
+                            Action::Tab(self.ui.tab)
+                        });
+                    }
+                    "" => {
+                        self.error = true;
+                        self.status = "Funzione da sviluppare.".into();
+                        self.ui.tip = Some(ui.input(|i| i.time) + 3.);
+                    }
+                    _ => *act = Some(Action::Cmd(c)),
+                }
+            }
+            if c.is_empty() {
+                res.on_hover_text("Funzione da sviluppare");
+            }
+        }
+        let center = pos2((w + x + 308. * s) * 0.5, ui.min_rect().top() + h * 0.36);
+        if self.ui.recent.is_empty() {
+            for n in -5i32..=5 {
+                let color = Color32::from_black_alpha((16 - 2 * n.abs()) as u8);
+                let d = n as f32 * 25.;
+                p.line_segment(
+                    [center + vec2(d, -90.), center + vec2(d, 90.)],
+                    (1_f32, color),
+                );
+                if n.abs() < 4 {
+                    p.line_segment(
+                        [center + vec2(-140., d), center + vec2(140., d)],
+                        (1_f32, color),
+                    );
+                }
+            }
+            for (dx, dy, size, color) in [
+                (-32., 35., 60., Color32::from_rgb(245, 212, 214)),
+                (-34., -22., 81., WHITE),
+                (26., 0., 85., Color32::from_rgb(220, 35, 38)),
+                (-25., 4., 43., INK),
+            ] {
+                p.rect_filled(
+                    Rect::from_center_size(center + vec2(dx, dy), Vec2::splat(size)),
+                    4,
+                    color,
+                );
+            }
+            label(&p, center + vec2(-25., 4.), "A", 28., WHITE);
+            icon(&p, "sign", center + vec2(27., 0.), 38., WHITE);
+            label(
+                &p,
+                center + vec2(0., 130.),
+                "Nessun documento recente",
+                18.,
+                INK,
+            );
+            label(
+                &p,
+                center + vec2(0., 187.),
+                "Tutti i documenti aperti di recente vengono\nvisualizzati qui.",
+                15.,
+                INK,
+            );
+        } else {
+            label(&p, center - vec2(0., 150.), "Documenti recenti", 20., INK);
+            for (i, path) in self.ui.recent.iter().take(7).enumerate() {
+                let r = Rect::from_center_size(
+                    center + vec2(0., -92. + i as f32 * 42.),
+                    vec2(350., 38.),
+                );
+                if ui
+                    .put(
+                        r,
+                        Button::new(path.file_name().unwrap_or_default().to_string_lossy()),
+                    )
+                    .clicked()
+                {
+                    *act = Some(Action::Choose(i));
+                }
+            }
+        }
+        let btn = Rect::from_center_size(center + vec2(0., (h * 0.48).min(251.)), vec2(200., 40.));
+        if ui
+            .put(
+                btn,
+                Button::new(RichText::new("Apri un file").color(WHITE).size(14.)).fill(
+                    if cfg!(target_os = "macos") {
+                        BLUE
+                    } else {
+                        NAVY
+                    },
+                ),
+            )
+            .clicked()
+        {
+            *act = Some(Action::Open);
+        }
+    }
+
+    pub(super) fn panels(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        let Some(v) = &self.view else { return };
+        let (page, n) = (self.current().page, v.pages);
+        if self.ui.sidebar {
+            let bytes = self.current().history.current().clone();
+            SidePanel::left("miniature")
+                .resizable(true)
+                .default_width(199.)
+                .width_range(148.0..=325.)
+                .frame(
+                    Frame::new()
+                        .fill(appearance::color(
+                            ctx,
+                            WHITE,
+                            appearance::palette(ctx).sidebar,
+                        ))
+                        .inner_margin(Margin {
+                            left: 40,
+                            right: 8,
+                            top: 8,
+                            bottom: 0,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    appearance::glass_edge(ui.painter(), ui.max_rect().expand2(vec2(8., 8.)), 0.);
+                    appearance::record_region(
+                        ctx,
+                        ui.max_rect().expand2(vec2(8., 8.)),
+                        0.,
+                        glass::Role::Sidebar,
+                    );
+                    ui.heading("Pagine");
+                    ScrollArea::vertical().show_rows(ui, 165., n as usize, |ui, range| {
+                        for k in range {
+                            let i = k as i32;
+                            let (r, hit) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 164.),
+                                Sense::click(),
+                            );
+                            if page == i || hit.hovered() {
+                                let colors = appearance::palette(ctx);
+                                if !appearance::glass_surface(
+                                    ui.painter(),
+                                    r,
+                                    16.,
+                                    if page == i {
+                                        colors.selected
+                                    } else {
+                                        colors.hover
+                                    },
+                                ) {
+                                    ui.painter().rect_filled(r, 4, TINT);
+                                }
+                            }
+                            if !self.ui.thumbs.contains_key(&i) {
+                                if self.ui.thumbs.len() > 24 {
+                                    self.ui.thumbs.clear();
+                                }
+                                if let Ok(img) = self.engine.render_page(&bytes, i, 174) {
+                                    let tex = ctx.load_texture(
+                                        format!("pag-{i}"),
+                                        ColorImage::from_rgba_unmultiplied(
+                                            [img.width() as usize, img.height() as usize],
+                                            img.as_raw(),
+                                        ),
+                                        TextureOptions::LINEAR,
+                                    );
+                                    self.ui.thumbs.insert(i, tex);
+                                }
+                            }
+                            if let Some(tex) = self.ui.thumbs.get(&i) {
+                                let size = tex.size_vec2();
+                                let scale = ((r.width() - 16.) / size.x).min(124. / size.y);
+                                let rr = Rect::from_center_size(
+                                    r.center() - vec2(0., 10.),
+                                    size * scale,
+                                );
+                                ui.painter().image(
+                                    tex.id(),
+                                    rr,
+                                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                    WHITE,
+                                );
+                                ui.painter().rect_stroke(
+                                    rr,
+                                    1,
+                                    Stroke::new(1_f32, EDGE),
+                                    StrokeKind::Outside,
+                                );
+                            }
+                            label(
+                                ui.painter(),
+                                r.center() + vec2(0., 66.),
+                                &(i + 1).to_string(),
+                                13.,
+                                INK,
+                            );
+                            if hit.clicked() && !context_click(&hit) {
+                                *act = Some(Action::Page(i));
+                            }
+                            #[cfg(target_os = "macos")]
+                            if context_click(&hit) && !cfg!(test) {
+                                use native_menu::MenuEntry;
+                                self.ui.native_thumbnail = Some(i);
+                                if page == i {
+                                    let editable = self.view.as_ref().is_some_and(|v| !v.read_only);
+                                    native_menu::popup_at_cursor(&[
+                                        MenuEntry::item("Inserimento…", "insert", editable),
+                                        MenuEntry::item("Estrai…", "extract", editable),
+                                        MenuEntry::item("Muovi…", "move", editable),
+                                        MenuEntry::item("Ruota", "rotpage", editable),
+                                        MenuEntry::Separator,
+                                        MenuEntry::item("Elimina pagina…", "deletepage", editable),
+                                    ]);
+                                } else {
+                                    native_menu::popup_at_cursor(&[MenuEntry::item(
+                                        "Vai alla pagina",
+                                        "thumbnail-go",
+                                        true,
+                                    )]);
+                                }
+                            }
+                            if !cfg!(target_os = "macos") || cfg!(test) {
+                                hit.context_menu(|ui| {
+                                    if page == i {
+                                        for (txt, cmd) in [
+                                            ("Inserimento", "insert"),
+                                            ("Estrai", "extract"),
+                                            ("Muovi", "move"),
+                                            ("Ruota", "rotpage"),
+                                            ("Elimina pagina", "deletepage"),
+                                        ] {
+                                            action_button(ui, txt, Action::Cmd(cmd), act);
+                                        }
+                                    } else if ui.button("Vai alla pagina").clicked() {
+                                        *act = Some(Action::Page(i));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        }
+                    });
+                });
+        }
+        if self.ui.properties || self.ui.search_open {
+            let filename = self.current().name.clone();
+            let size = self.current().history.current().len();
+            SidePanel::right("destra")
+                .resizable(false)
+                .exact_width(290.)
+                .frame(
+                    Frame::new()
+                        .fill(appearance::color(
+                            ctx,
+                            WHITE,
+                            appearance::palette(ctx).panel,
+                        ))
+                        .inner_margin(Margin {
+                            left: 12,
+                            right: 45,
+                            top: 12,
+                            bottom: 8,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    appearance::glass_edge(ui.painter(), ui.max_rect(), 0.);
+                    appearance::record_region(ctx, ui.max_rect(), 0., glass::Role::Sidebar);
+                    if self.ui.search_open {
+                        ui.horizontal(|ui| {
+                            ui.heading("Cerca");
+                            if ui.small_button("×").clicked() {
+                                self.ui.search_open = false;
+                                self.ui.hit_index = None;
+                            }
+                        });
+                        let resp = ui.text_edit_singleline(&mut self.ui.query);
+                        if self.ui.focus_search {
+                            resp.request_focus();
+                            self.ui.focus_search = false;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Cerca").clicked()
+                                || resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter))
+                            {
+                                *act = Some(Action::Search);
+                            }
+                            if ui.button("‹").clicked() {
+                                *act = Some(Action::ScrollHit(-1));
+                            }
+                            if ui.button("›").clicked() {
+                                *act = Some(Action::ScrollHit(1));
+                            }
+                        });
+                        ui.label(format!("{} risultati", self.ui.hits.len()));
+                        ScrollArea::vertical().max_height(380.).show(ui, |ui| {
+                            for (i, hit) in self.ui.hits.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        self.ui.hit_index == Some(i),
+                                        format!("{}   {}", hit.page + 1, hit.text),
+                                    )
+                                    .clicked()
+                                {
+                                    self.ui.hit_index = Some(i);
+                                    *act = Some(Action::ScrollHit(0));
+                                }
+                            }
+                        });
+                    }
+                    if self.ui.properties {
+                        ui.heading("Proprietà");
+                        ui.separator();
+                        ui.label(format!("{filename}.pdf"));
+                        ui.label(format!("{size} byte"));
+                        ui.label(format!("Pagina {} di {n}", page + 1));
+                        ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
+                        ui.label(format!("{} campi", v.fields.len()));
+                        if v.read_only {
+                            ui.label("Pagina in sola lettura");
+                        }
+                        for (i, f) in v.fields.iter().enumerate() {
+                            if ui.button(format!("{}   {}", f.name, f.value)).clicked() {
+                                *act = Some(Action::Form(i));
+                            }
+                        }
+                    }
+                });
+        }
+    }
+    pub(super) fn overlays(&mut self, ctx: &Context, act: &mut Option<Action>) {
+        let w = ctx.content_rect().width();
+        let h = ctx.content_rect().height();
+        if !self.ui.home && !self.ui.empty {
+            for (i, buttons) in [
+                vec![
+                    ("panel", "Pagine", "sidebar"),
+                    ("bookmark", "Segnalibri", ""),
+                ],
+                vec![
+                    ("search", "Cerca", "search"),
+                    ("open", "Apri file", "open"),
+                    ("sliders", "Proprietà", "properties"),
+                ],
+            ]
+            .iter()
+            .enumerate()
+            {
+                let x = if i == 0 { 0. } else { w - 41. };
+                Area::new(Id::new(("laterale", i)))
+                    .fixed_pos(pos2(x, 139.))
+                    .movable(false)
+                    .order(Order::Middle)
+                    .show(ctx, |ui| {
+                        let r = ui
+                            .allocate_exact_size(
+                                vec2(41., 40. * buttons.len() as f32),
+                                Sense::hover(),
+                            )
+                            .0;
+                        if appearance::current(ctx) == appearance::ThemeMode::Glass {
+                            // Separate inset buttons rather than one clipped
+                            // shell touching the window edge and document tabs.
+                            ui.painter()
+                                .rect_filled(r, 0, appearance::palette(ctx).canvas);
+                        } else {
+                            appearance::record_region(ctx, r, 3., glass::Role::Floating);
+                            outline(ui.painter(), r, 3, WHITE);
+                        }
+                        for (j, &(ic, tip, cmd)) in buttons.iter().enumerate() {
+                            if control(
+                                ui,
+                                box_at(r.left() + 1., r.top() + j as f32 * 40., 39., 39.),
+                                ic,
+                                tip,
+                                !cmd.is_empty(),
+                                false,
+                            ) {
+                                *act = Some(if cmd == "open" {
+                                    Action::Open
+                                } else {
+                                    Action::Cmd(cmd)
+                                });
+                            }
+                        }
+                    });
+            }
+            let page = self.current().page;
+            let pages = self.view.as_ref().map_or(1, |v| v.pages);
+            let x = (w - 186. - (w * 0.062).max(46.))
+                - if self.ui.properties || self.ui.search_open {
+                    270.
+                } else {
+                    0.
+                };
+            Area::new("indicatore".into())
+                .fixed_pos(pos2(x, h - 36. - (h * 0.05).clamp(16., 71.)))
+                .movable(false)
+                .show(ctx, |ui| {
+                    let r = ui.allocate_exact_size(vec2(186., 36.), Sense::hover()).0;
+                    let classic_col = if ui.rect_contains_pointer(r) {
+                        INK
+                    } else {
+                        Color32::from_gray(128)
+                    };
+                    let colors = appearance::palette(ctx);
+                    let col = appearance::color(ctx, classic_col, colors.secondary_text);
+                    appearance::record_region(
+                        ctx,
+                        r,
+                        if appearance::current(ctx) == appearance::ThemeMode::Glass {
+                            18.
+                        } else {
+                            4.
+                        },
+                        glass::Role::Floating,
+                    );
+                    if !appearance::glass_surface(ui.painter(), r, 18., colors.status) {
+                        ui.painter().rect(
+                            r,
+                            4,
+                            Color32::from_white_alpha(232),
+                            Stroke::new(1_f32, Color32::from_gray(222)),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if control(
+                        ui,
+                        box_at(r.left() + 12., r.top() + 2., 33., 32.),
+                        "prev",
+                        "Pagina precedente",
+                        page > 0,
+                        false,
+                    ) {
+                        *act = Some(Action::Page(page - 1));
+                    }
+                    let edit = ui.put(
+                        box_at(r.left() + 48., r.top() + 7., 34., 24.),
+                        TextEdit::singleline(&mut self.ui.goto)
+                            .font(FontId::proportional(15.))
+                            .text_color(col)
+                            .frame(false),
+                    );
+                    if edit.lost_focus() {
+                        if let Ok(k) = self.ui.goto.parse::<i32>() {
+                            if k > 0 && k <= pages {
+                                *act = Some(Action::Page(k - 1));
+                            }
+                        }
+                        self.ui.goto = (page + 1).to_string();
+                    }
+                    label(
+                        ui.painter(),
+                        r.center() + vec2(6., 0.),
+                        &format!("/  {pages}"),
+                        15.,
+                        col,
+                    );
+                    if control(
+                        ui,
+                        box_at(r.right() - 52., r.top() + 2., 33., 32.),
+                        "next",
+                        "Pagina successiva",
+                        page + 1 < pages,
+                        false,
+                    ) {
+                        *act = Some(Action::Page(page + 1));
+                    }
+                });
+            let prepare_text = self.ui.tab == 3
+                && self.modify
+                && self.selected.is_none()
+                && matches!(self.ui.draw, "" | "text")
+                && self.view.as_ref().is_some_and(|v| !v.read_only);
+            if self.selected.is_some() || self.edit.is_some() || prepare_text {
+                let text_selected = self.selected.as_ref().is_some_and(|selection| {
+                    selection.count() == 1
+                        && self.view.as_ref().is_some_and(|v| {
+                            matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
+                        })
+                });
+                let formatting = self.edit.is_some() || text_selected || prepare_text;
+                let multi = self.selected.as_ref().is_some_and(|s| s.count() > 1);
+                let image = self.selected.as_ref().is_some_and(|s| {
+                    s.count() == 1
+                        && self
+                            .view
+                            .as_ref()
+                            .is_some_and(|v| matches!(v.items[s.indices()[0]].kind, Kind::Image))
+                });
+                let width = if formatting {
+                    700.
+                } else if multi {
+                    622.
+                } else if image {
+                    535.
+                } else {
+                    344.
+                };
+                Area::new("azioni-oggetto".into())
+                    .fixed_pos(pos2((w - width) * 0.5, 179.))
+                    .movable(false)
+                    .show(ctx, |ui| {
+                        let is_glass = appearance::current(ctx) == appearance::ThemeMode::Glass;
+                        let toolbar = Frame::new()
+                            .fill(appearance::color(
+                                ctx,
+                                WHITE,
+                                appearance::palette(ctx).panel,
+                            ))
+                            .stroke((
+                                1_f32,
+                                appearance::color(ctx, EDGE, appearance::palette(ctx).edge),
+                            ))
+                            .inner_margin(7)
+                            .corner_radius(if is_glass { 18 } else { 9 })
+                            .shadow(if is_glass {
+                                epaint::Shadow {
+                                    offset: [0, 7],
+                                    blur: 24,
+                                    spread: 0,
+                                    color: Color32::from_rgba_unmultiplied(23, 42, 63, 54),
+                                }
+                            } else {
+                                epaint::Shadow {
+                                    offset: [0, 3],
+                                    blur: 12,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(20),
+                                }
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width((width - 14.).min(ui.available_width()));
+                                ui.horizontal(|ui| {
+                                    if formatting {
+                                        self.formatting_bar(ui, act);
+                                    } else if multi {
+                                        use studio_pdf::Arrangement::*;
+                                        let count = self.selected.as_ref().unwrap().count();
+                                        for (glyph, name, how) in [
+                                            ("bottom", "Allinea in basso", Bottom),
+                                            ("middle", "Centra in verticale", Middle),
+                                            ("top", "Allinea in alto", Top),
+                                            ("left", "Allinea a sinistra", Left),
+                                            ("center", "Centra in orizzontale", Center),
+                                            ("right", "Allinea a destra", Right),
+                                            ("spacex", "Distribuisci in orizzontale", SpaceX),
+                                            ("spacey", "Distribuisci in verticale", SpaceY),
+                                            ("flipx", "Capovolgi orizzontalmente", FlipX),
+                                            ("flipy", "Capovolgi verticalmente", FlipY),
+                                        ] {
+                                            if matches!(how, SpaceX | FlipX) {
+                                                ui.separator();
+                                            }
+                                            let (r, _) = ui.allocate_exact_size(
+                                                vec2(26., 26.),
+                                                Sense::hover(),
+                                            );
+                                            if control(
+                                                ui,
+                                                r,
+                                                glyph,
+                                                name,
+                                                count >= 3 || !matches!(how, SpaceX | SpaceY),
+                                                false,
+                                            ) {
+                                                *act = Some(Action::Arrange(how));
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("Copia").clicked() {
+                                            *act = Some(Action::Copy);
+                                        }
+                                        if ui.button("Taglia").clicked() {
+                                            *act = Some(Action::Cmd("cut"));
+                                        }
+                                        if ui.button("Elimina").clicked() {
+                                            *act = Some(Action::Cmd("delete"));
+                                        }
+                                    } else if image {
+                                        if ui.button("Modifica immagine").clicked() {
+                                            *act = Some(Action::Cmd("imageproperties"));
+                                        }
+                                        for (glyph, name, cmd) in [
+                                            ("crop", "Ritaglia", "cropimage"),
+                                            ("photo", "Tagliare", "cut"),
+                                            ("ocr", "Automatico OCR", "ocrselected"),
+                                            ("sliders", "Opzioni OCR", "ocrsettings"),
+                                        ] {
+                                            if cmd == "ocrselected" {
+                                                ui.separator();
+                                            }
+                                            let ok = cfg!(target_os = "macos")
+                                                || !cmd.starts_with("ocr");
+                                            let (r, _) = ui.allocate_exact_size(
+                                                vec2(24., 26.),
+                                                Sense::hover(),
+                                            );
+                                            let pressed = control(ui, r, glyph, name, ok, false);
+                                            if ui
+                                                .add_enabled(ok, Button::new(name).frame(false))
+                                                .clicked()
+                                                || pressed
+                                            {
+                                                *act = Some(Action::Cmd(cmd));
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("Copia").clicked() {
+                                            *act = Some(Action::Copy);
+                                        }
+                                    } else {
+                                        for (name, command) in [
+                                            ("Taglia", Action::Cmd("cut")),
+                                            ("Copia", Action::Copy),
+                                            ("Elimina", Action::Cmd("delete")),
+                                        ] {
+                                            if ui.button(name).clicked() {
+                                                *act = Some(command);
+                                            }
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                self.clip.is_some(),
+                                                Button::new("Incolla"),
+                                            )
+                                            .clicked()
+                                        {
+                                            *act = Some(Action::Paste);
+                                        }
+                                    }
+                                    if (self.selected.is_some() || self.edit.is_some())
+                                        && ui.button("×").on_hover_text("Annulla (Esc)").clicked()
+                                    {
+                                        *act = Some(Action::Clear);
+                                    }
+                                });
+                            });
+                        appearance::glass_edge(ui.painter(), toolbar.response.rect, 18.);
+                        appearance::record_region(
+                            ctx,
+                            toolbar.response.rect,
+                            if is_glass { 18. } else { 9. },
+                            glass::Role::Floating,
+                        );
+                    });
+            }
+        }
+        let problem = self.edit.as_ref().and_then(Edit::problem);
+        let message = problem.unwrap_or(&self.status);
+        if self.ui.dialog.is_none()
+            && !message.is_empty()
+            && (problem.is_some()
+                || self.ui.tip.is_some_and(|t| ctx.input(|i| i.time) < t)
+                || !self.ui.draw.is_empty())
+        {
+            Area::new("messaggio".into())
+                .fixed_pos(pos2(54., h - 55.))
+                .order(Order::Foreground)
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(if problem.is_some() || self.error {
+                            RED
+                        } else {
+                            NAVY
+                        })
+                        .corner_radius(4)
+                        .inner_margin(9)
+                        .show(ui, |ui| {
+                            ui.set_max_width((w - 410.).max(250.));
+                            ui.label(RichText::new(message).color(WHITE));
+                        });
+                });
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if let Some(d) = &mut self.ui.dialog {
+            let mut cancel = false;
+            let modal = Modal::new(Id::new("dialogo")).show(ctx, |ui| {
+                ui.set_width(480.);
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.add_space(4.);
+                ui.heading(&d.title);
+                ui.separator();
+                ScrollArea::vertical().id_salt("contenuto-dialogo").max_height((ctx.content_rect().height()-190.).max(260.)).show(ui, |ui| {
+                    ui.set_min_width(464.);
+                    match d.cmd {
+                        _ if workflows::is_dialog(d.cmd) => workflows::draw_dialog(ui, d, act),
+                        #[cfg(target_os = "macos")]
+                        "ocrsettings" => {
+                            workflows::section_title(ui, "Lingua da riconoscere per prima");
+                            ui.radio_value(&mut self.ui.english, false, "Italiano");
+                            ui.radio_value(&mut self.ui.english, true, "Inglese");
+                            ui.separator();
+                            ui.label("L’esportazione crea un file di testo separato.");
+                        }
+                        "help" => {
+                            workflows::section_title(ui, "Modifica sul foglio");
+                            ui.label("In Modifica, fai doppio clic su una riga di testo. Trascina un riquadro per copiare più oggetti. Seleziona un oggetto e trascinalo o usa le maniglie.");
+                            ui.separator();
+                            workflows::section_title(ui, "Scorciatoie");
+                            ui.label("Ctrl su Windows e ⌘ su Mac. O apre, C copia, V incolla, Z annulla, S salva una copia. Esc esce dallo strumento.");
+                            ui.label("Le icone in grigio indicano funzioni non disponibili.");
+                        }
+                        "insert" => {
+                            workflows::section_title(ui, "Origine delle pagine");
+                            for (label, command) in [("Pagina A4 vuota", "addblank"), ("Pagine da un PDF…", "fromfile")] {
+                                if ui.add_sized([260., 30.], Button::new(label)).clicked() {
+                                    *act = Some(Action::Cmd(command));
+                                    cancel = true;
+                                }
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        "spell" => {
+                            workflows::section_title(ui, "Ortografia");
+                            if d.spelling.is_empty() {
+                                ui.label("Nessuna parola da correggere fra le righe modificabili.");
+                            } else {
+                                ui.label("Scegli una proposta o apri la riga per correggerla. Conferma con Invio sulla pagina.");
+                                if d.spelling.len() == 100 { ui.small("Sono mostrate le prime 100 segnalazioni."); }
+                                for item in &d.spelling {
+                                    ui.separator();
+                                    ui.strong(&item.word);
+                                    ui.small(&item.line);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Apri riga").clicked() { *act = Some(Action::Spelling(item.index, item.line.clone())); }
+                                        for (word, line) in &item.suggestions {
+                                            if ui.button(word).clicked() { *act = Some(Action::Spelling(item.index, line.clone())); }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        "fill" if d.field.as_ref().is_some_and(|field| !field.choices.is_empty()) => {
+                            workflows::section_title(ui, "Valore del campo");
+                            ui.selectable_value(&mut d.text, String::new(), "Nessuna scelta");
+                            for value in &d.field.as_ref().unwrap().choices {
+                                ui.selectable_value(&mut d.text, value.clone(), value);
+                            }
+                        }
+                        "metadata" => { ui.label(catalog::help(d.cmd)); }
+                        "unmark" => {
+                            workflows::section_title(ui, "Contrassegni da rimuovere");
+                            ui.label("La rimozione riguarda tutte le pagine e solo i contrassegni di Studio PDF ancora riconoscibili.");
+                            for (value, title) in [("all", "Tutti"), ("0", "Numeri di pagina, Bates e piè di pagina"), ("1", "Intestazioni"), ("2", "Filigrane")] {
+                                ui.radio_value(&mut d.text, value.to_owned(), title);
+                            }
+                        }
+                        "deletepage" => { ui.label("Potrai annullare la modifica prima del salvataggio."); }
+                        "background" => {
+                            workflows::section_title(ui, "Colore della pagina");
+                            ui.color_edit_button_srgb(&mut d.color);
+                        }
+                        _ => {
+                            workflows::section_title(ui, "Impostazioni");
+                            let label = match d.cmd {
+                                "extract" => "Da pagina", "size" => "Larghezza", "footer" => "Intestazione",
+                                "number" | "bates" => "Formato", "margin" => "Margine (pt)",
+                                "watermark" => "Testo", "url" => "Indirizzo", _ => "Valore",
+                            };
+                            workflows::focused_field(ui, label, &mut d.text, &mut d.focus);
+                            if matches!(d.cmd, "extract" | "size" | "footer") {
+                                let label = match d.cmd { "extract" => "A pagina", "size" => "Altezza", _ => "Piè di pagina" };
+                                workflows::field(ui, label, &mut d.text2, false);
+                            }
+                            if matches!(d.cmd, "combo" | "list" | "radio" | "button") {
+                                workflows::field(ui, if d.cmd == "button" { "Indirizzo HTTPS" } else { "Voci separate da |" }, &mut d.text2, false);
+                                if d.cmd != "button" { ui.small("Da 2 a 20 voci."); }
+                            }
+                            if matches!(d.cmd, "footer" | "number" | "bates") { ui.small("Variabili disponibili   {pagina}   {totale}   {bates}"); }
+                            if d.cmd == "size" { ui.small("Il contenuto mantiene la scala originale."); }
+                            if d.cmd == "margin" { ui.small("Riduce l’area visibile senza spostare gli oggetti."); }
+                        }
+                    }
+                });
+                if self.error { ui.colored_label(RED, &self.status); }
+                ui.add_space(4.);
+                ui.separator();
+                cancel |= workflows::dialog_footer(ui, d, act);
+            });
+            if cancel || modal.should_close() {
+                self.ui.dialog = None;
+                self.ui.draw = "";
+                self.status.clear();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod separate_capsule_tests {
+    use super::*;
+
+    #[test]
+    fn ribbon_capsules_contain_the_full_caption_and_stay_separate() {
+        let ctx = Context::default();
+        setup_fonts(&ctx);
+        for _ in 0..3 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    for entries in BARS {
+                        let last = entries.last().unwrap();
+                        let end = last.center + last.label.chars().count() as f32 * 3.4 + 30.;
+                        for dx in [0., 25., -420.] {
+                            let rects = ribbon_rects(ui.painter(), entries, dx, end);
+                            for (entry, (hit, lens)) in entries.iter().zip(&rects) {
+                                let content = ribbon_content(ui.painter(), entry, dx);
+                                assert!(hit.contains_rect(content), "Hit taglia {}", entry.label);
+                                assert!(
+                                    lens.contains_rect(content),
+                                    "Bordo taglia {}",
+                                    entry.label
+                                );
+                                assert!(lens.left() - hit.left() >= 1.);
+                                assert!(hit.right() - lens.right() >= 1.);
+                            }
+                            for pair in rects.windows(2) {
+                                assert!(pair[0].1.right() < pair[1].1.left());
+                            }
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn side_buttons_have_individual_inset_glass_regions() {
+        let ctx = Context::default();
+        let original = ctx.style().visuals.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            appearance::apply(ctx, appearance::ThemeMode::Glass, &original, false);
+            appearance::begin_frame(ctx);
+            CentralPanel::default().show(ctx, |ui| {
+                for (j, (name, tip)) in [("panel", "Pagine"), ("bookmark", "Segnalibri")]
+                    .iter()
+                    .enumerate()
+                {
+                    control(
+                        ui,
+                        box_at(1., 139. + j as f32 * 40., 39., 39.),
+                        name,
+                        tip,
+                        j == 0,
+                        false,
+                    );
+                }
+            });
+        });
+        let regions = appearance::regions(&ctx);
+        assert_eq!(regions.len(), 2);
+        assert!(regions.iter().all(|region| region.rect.left() >= 3.));
+        assert!(regions[0].rect.bottom() < regions[1].rect.top());
+    }
+
+    #[test]
+    fn resting_quick_commands_are_separate_without_changing_their_hits() {
+        let ctx = Context::default();
+        let classic_visuals = ctx.style().visuals.clone();
+        // Nuovo and Menu File retain the original overlapping 40 pt hit boxes
+        // at a 32 pt step. Only their painted islands become non-overlapping.
+        let hits = [
+            ("Annulla", "undo", false, box_at(134., 4., 40., 40.)),
+            ("Ripeti", "redo", false, box_at(182., 4., 40., 40.)),
+            ("Apri", "open", true, box_at(230., 4., 40., 40.)),
+            ("Salva copia", "save", true, box_at(278., 4., 40., 40.)),
+            ("Stampa", "print", true, box_at(326., 4., 40., 40.)),
+            ("Invia per email", "mail", false, box_at(374., 4., 40., 40.)),
+            ("Nuovo", "add", true, box_at(422., 4., 40., 40.)),
+            ("Menu File", "down", true, box_at(454., 4., 40., 40.)),
+        ];
+        let mut original = Vec::new();
+        for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 930.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    appearance::apply(ctx, mode, &classic_visuals, false);
+                    appearance::begin_frame(ctx);
+                    CentralPanel::default().show(ctx, |ui| {
+                        for &(tip, name, enabled, rect) in &hits {
+                            assert!(!control(ui, rect, name, tip, enabled, false));
+                        }
+                    });
+                },
+            );
+            let layout = appearance::layout(&ctx);
+            let regions = appearance::regions(&ctx);
+            if mode == appearance::ThemeMode::Classic {
+                original = layout;
+                assert!(regions.is_empty());
+            } else {
+                assert_eq!(layout, original);
+                // Disabled commands still have their own visible island at rest.
+                assert_eq!(regions.len(), hits.len());
+                for (region, (_, _, _, hit)) in regions.iter().zip(hits) {
+                    assert!(hit.contains_rect(region.rect));
+                    assert_eq!(region.rect.center(), hit.center());
+                    assert!(region.rect.width() <= 30.);
+                }
+                for pair in regions.windows(2) {
+                    assert!(pair[0].rect.right() < pair[1].rect.left());
+                }
+            }
+        }
+    }
+}

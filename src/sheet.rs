@@ -1,0 +1,655 @@
+use super::*;
+use crate::chrome::label;
+fn paper(p: &Painter, r: Rect, tex: &TextureHandle, angle: u8) {
+    p.add(
+        epaint::Shadow {
+            offset: [0, 2],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(24),
+        }
+        .as_shape(r, CornerRadius::ZERO),
+    );
+    p.rect_filled(r, 0, WHITE);
+    let uv = [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.)];
+    let mut mesh = Mesh::with_texture(tex.id());
+    for (n, point) in [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        mesh.vertices.push(epaint::Vertex {
+            pos: point,
+            uv: uv[(4 + n - angle as usize) % 4],
+            color: WHITE,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    p.add(mesh);
+    p.rect_stroke(
+        r,
+        0,
+        Stroke::new(1.25_f32, Color32::from_gray(207)),
+        StrokeKind::Outside,
+    );
+}
+impl Canvas {
+    fn point(&self, point: Pos2) -> [f32; 2] {
+        let d = (self.rect.clamp(point) - self.rect.left_bottom()) / self.scale;
+        [d.x, -d.y]
+    }
+    fn guides(&self, p: &Painter, grid: bool, rulers: bool) {
+        if !grid && !rulers {
+            return;
+        }
+        let step = 36. * self.scale;
+        if step < 1. {
+            return;
+        }
+        let r = self.rect;
+        for i in 0..=(r.width().max(r.height()) / step).min(500.) as i32 {
+            let d = i as f32 * step;
+            if d < r.width() {
+                if grid {
+                    p.vline(
+                        r.left() + d,
+                        r.y_range(),
+                        (1_f32, Color32::from_black_alpha(20)),
+                    );
+                }
+                if rulers {
+                    let a = r.left_top() + vec2(d, 0.);
+                    p.line_segment([a, a - vec2(0., 6.)], (1_f32, SLATE));
+                    if i % 2 == 0 {
+                        label(p, a - vec2(0., 13.), &(i * 36).to_string(), 10., SLATE);
+                    }
+                }
+            }
+            if d < r.height() {
+                if grid {
+                    p.hline(
+                        r.x_range(),
+                        r.top() + d,
+                        (1_f32, Color32::from_black_alpha(20)),
+                    );
+                }
+                if rulers {
+                    let a = r.left_top() + vec2(0., d);
+                    p.line_segment([a, a - vec2(6., 0.)], (1_f32, SLATE));
+                    if i % 2 == 0 {
+                        label(p, a - vec2(18., 0.), &(i * 36).to_string(), 10., SLATE);
+                    }
+                }
+            }
+        }
+    }
+}
+fn handles(r: Rect) -> [Pos2; 8] {
+    [
+        r.left_top(),
+        r.center_top(),
+        r.right_top(),
+        r.right_center(),
+        r.right_bottom(),
+        r.center_bottom(),
+        r.left_bottom(),
+        r.left_center(),
+    ]
+}
+
+/// egui's click-and-drag response omits a drag whose movement and release arrive
+/// in one frame. Keep the primary press until its actual release position; a
+/// later hover event in the same frame must not change the committed geometry.
+fn primary_release(ui: &Ui, visible: Rect, start: &mut Option<Pos2>) -> Option<Pos2> {
+    enum Pointer {
+        Press(Pos2, bool),
+        Release(Pos2),
+        Cancel,
+    }
+    let events = ui.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                } => Some(if *pressed {
+                    Pointer::Press(*pos, cfg!(target_os = "macos") && modifiers.ctrl)
+                } else {
+                    Pointer::Release(*pos)
+                }),
+                Event::PointerGone | Event::WindowFocused(false) => Some(Pointer::Cancel),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut released = None;
+    for event in events {
+        match event {
+            Pointer::Press(pos, context) => {
+                *start = (!context
+                    && visible.contains(pos)
+                    && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+                    && !Popup::is_any_open(ui.ctx()))
+                .then_some(pos);
+                released = None;
+            }
+            Pointer::Release(pos) => released = Some(pos),
+            Pointer::Cancel if released.is_none() => *start = None,
+            Pointer::Cancel => {}
+        }
+    }
+    released
+}
+
+fn drag_to(r: Rect, start: Pos2, end: Pos2, image: bool, locked: bool) -> Option<Rect> {
+    if let Some(i) = handles(r.expand(3.))
+        .iter()
+        .position(|v| v.distance(start) < 8.)
+    {
+        if locked {
+            return Some(r);
+        }
+        let end = handles(r)[i] + (end - start);
+        if image {
+            let bounds = [r.left(), -r.bottom(), r.right(), -r.top()];
+            return studio_pdf::image_layout::constrained_resize(
+                bounds,
+                i,
+                [end.x, -end.y],
+                r.width() / r.height(),
+            )
+            .map(|[l, b, r, t]| Rect::from_min_max(pos2(l, -t), pos2(r, -b)))
+            .or(Some(r));
+        }
+        let mut dest = r;
+        if matches!(i, 0 | 6 | 7) {
+            dest.min.x = end.x;
+        }
+        if matches!(i, 0..=2) {
+            dest.min.y = end.y;
+        }
+        if matches!(i, 2..=4) {
+            dest.max.x = end.x;
+        }
+        if matches!(i, 4..=6) {
+            dest.max.y = end.y;
+        }
+        Some(dest)
+    } else if r.contains(start) {
+        Some(r.translate(end - start))
+    } else {
+        None
+    }
+}
+impl Studio {
+    pub(super) fn partner(&mut self, ctx: &Context) {
+        if (!self.ui.compare && !self.ui.facing) || self.ui.partner.is_some() {
+            return;
+        }
+        let Some(view) = &self.view else { return };
+        let doc = if self.ui.compare {
+            &self.docs[(self.active + 1) % self.docs.len()]
+        } else {
+            self.current()
+        };
+        let page = if self.ui.compare {
+            doc.page
+        } else if self.current().page + 1 < view.pages {
+            self.current().page + 1
+        } else {
+            self.current().page - 1
+        };
+        if let Ok(p) = self.engine.preview(doc.history.current(), page) {
+            let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
+            self.ui.partner = Some((
+                ctx.load_texture("Seconda pagina", image, TextureOptions::LINEAR),
+                p.points.into(),
+            ));
+        }
+    }
+    pub(super) fn page_ui(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        let Some(view) = &self.view else { return };
+        let avail = ui.available_size();
+        let partner = self
+            .ui
+            .partner
+            .as_ref()
+            .filter(|_| self.ui.facing || self.ui.compare);
+        let base = if self.ui.angle % 2 == 1 {
+            vec2(view.points.y, view.points.x)
+        } else {
+            view.points
+        };
+        let total = partner.map_or(base, |(_, s)| vec2(base.x + s.x, base.y.max(s.y)));
+        let fit = ((avail.x - 72.) / total.x).max(0.01);
+        let scale = if self.ui.width_fit {
+            fit
+        } else if self.zoom == 0. {
+            fit.min((avail.y - 60.) / total.y).max(0.01)
+        } else {
+            self.zoom * 4. / 3.
+        };
+        let delta = if partner.is_some() { 20. } else { 0. };
+        let size = total * scale + vec2(delta, 0.);
+        let pad = ((avail - size) * 0.5).max(vec2(32., 24.));
+        let outer = ui.allocate_exact_size(size + 2. * pad, Sense::hover()).0;
+        let rect = Rect::from_min_size(
+            outer.min + pad + vec2(0., (size.y - base.y * scale) * 0.5 - 2.),
+            base * scale,
+        );
+        self.ui.sheet_rect = Some(rect);
+        let p = ui.painter().clone();
+        let canvas = Canvas { rect, scale };
+        let settings_open = self.ui.settings_open;
+        let edit_output = self.edit.as_mut().filter(|_| !settings_open).map(|edit| {
+            let output = edit.input(ui, &canvas, self.ui.style, action);
+            let had_error = edit.problem().is_some();
+            edit.update(
+                ui.ctx(),
+                &self.engine,
+                &self.docs[self.active],
+                self.ui.style,
+            );
+            if had_error && edit.problem().is_none() {
+                self.status.clear();
+                self.error = false;
+            }
+            output
+        });
+        let page = self
+            .edit
+            .as_ref()
+            .and_then(Edit::texture)
+            .unwrap_or(&view.texture);
+        paper(&p, rect, page, self.ui.angle);
+        if let Some((tex, s)) = partner {
+            paper(
+                &p,
+                Rect::from_min_size(
+                    pos2(rect.right() + 20., rect.center().y - s.y * scale * 0.5),
+                    *s * scale,
+                ),
+                tex,
+                0,
+            );
+        }
+        canvas.guides(&p, self.ui.grid, self.ui.rulers);
+        if settings_open {
+            self.drag_start = None;
+            return;
+        }
+        if let (Some(edit), Some(out)) = (&self.edit, edit_output) {
+            edit.paint(&p, &canvas, self.ui.style, &out);
+            #[cfg(target_os = "macos")]
+            if context_click(&out.response) && !cfg!(test) {
+                self.native_object_menu();
+            }
+            return;
+        }
+        if self.ui.angle != 0 {
+            #[cfg(target_os = "macos")]
+            {
+                let response = ui.interact(rect, ui.id().with("pagina-ruotata"), Sense::click());
+                if context_click(&response) && !cfg!(test) {
+                    native_menu::popup_at_cursor(&[
+                        native_menu::MenuEntry::item("Stampa…", "print", true),
+                        native_menu::MenuEntry::item("Proprietà", "properties", true),
+                    ]);
+                }
+            }
+            return;
+        }
+        if let Some(r) = self
+            .ui
+            .hit_index
+            .and_then(|i| self.ui.hits.get(i))
+            .and_then(|f| f.rect)
+        {
+            p.rect_filled(
+                canvas.screen(r).expand(2.),
+                1,
+                Color32::from_rgba_unmultiplied(255, 201, 15, 104),
+            );
+        }
+        if self.ui.fields || self.ui.tab == 7 {
+            for field in &view.fields {
+                let rr = canvas.screen(field.rect);
+                p.rect_filled(rr, 0, Color32::from_rgba_unmultiplied(100, 145, 228, 48));
+                p.rect_stroke(rr, 1, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
+            }
+        }
+        let sel = self.selected.as_ref().map(|sel| {
+            sel.indices().iter().fold(Rect::NOTHING, |r, &i| {
+                r.union(canvas.screen(view.items[i].bounds))
+            })
+        });
+        let image_selection = self.selected.as_ref().is_some_and(|s| {
+            s.indices()
+                .iter()
+                .any(|&i| matches!(view.items[i].kind, Kind::Image))
+        });
+        let size_locked = self.selected.as_ref().is_some_and(|s| {
+            s.indices().iter().any(|&i| {
+                matches!(view.items[i].kind, Kind::Image)
+                    && (self
+                        .ui
+                        .image_edit
+                        .as_ref()
+                        .is_some_and(|e| e.object == i && e.locked)
+                        || self
+                            .ui
+                            .image_editors
+                            .get(&(self.current().id, self.current().page, i))
+                            .is_some_and(|e| e.locked))
+            })
+        });
+        if let Some(r) = sel {
+            if let Some(group) = self.selected.as_ref().filter(|s| s.count() > 1) {
+                for &i in group.indices() {
+                    p.rect_stroke(
+                        canvas.screen(view.items[i].bounds),
+                        1,
+                        Stroke::new(1_f32, SLATE),
+                        StrokeKind::Outside,
+                    );
+                }
+            }
+            let border = r.expand(3.);
+            p.rect_stroke(border, 1, Stroke::new(1_f32, BLUE), StrokeKind::Outside);
+            if !size_locked {
+                for xy in handles(border) {
+                    p.circle(xy, 3., WHITE, Stroke::new(1_f32, BLUE));
+                }
+            }
+        }
+        if self.ui.dialog.is_some() {
+            self.drag_start = None;
+            return;
+        }
+        let res = ui.interact(
+            rect.expand(6.),
+            ui.id().with("foglio"),
+            Sense::click_and_drag(),
+        );
+        let tool = self.ui.draw;
+        if tool.starts_with("measure_") {
+            if tool == "measure_distance" && self.ui.points.len() == 1 && context_click(&res) {
+                if let Some(pos) = res.interact_pointer_pos() {
+                    self.ui.points.push(canvas.point(pos));
+                }
+            }
+            if res.clicked() && !context_click(&res) {
+                if let Some(pos) = res.interact_pointer_pos() {
+                    let point = canvas.point(pos);
+                    if self
+                        .ui
+                        .points
+                        .last()
+                        .is_none_or(|p| (p[0] - point[0]).abs() + (p[1] - point[1]).abs() > 0.1)
+                    {
+                        self.ui.points.push(point);
+                    }
+                }
+            }
+            let points: Vec<_> = self
+                .ui
+                .points
+                .iter()
+                .map(|q| rect.left_bottom() + vec2(q[0], -q[1]) * scale)
+                .collect();
+            if points.len() > 1 {
+                p.add(Shape::line(points, Stroke::new(1.5_f32, BLUE)));
+            }
+            if (tool == "measure_distance" && self.ui.points.len() == 3) || res.double_clicked() {
+                *action = Some(Action::Paint(tool, [0.; 4]));
+            }
+            #[cfg(target_os = "macos")]
+            if context_click(&res) && !cfg!(test) {
+                let ready = self.ui.points.len() >= if tool == "measure_area" { 3 } else { 2 };
+                native_menu::popup_at_cursor(&[
+                    native_menu::MenuEntry::item("Completa", "complete-measure", ready),
+                    native_menu::MenuEntry::item("Annulla", "cancel", true),
+                ]);
+            }
+            if !cfg!(target_os = "macos") || cfg!(test) {
+                res.context_menu(|ui| {
+                    let ready = self.ui.points.len() >= if tool == "measure_area" { 3 } else { 2 };
+                    if ui.add_enabled(ready, Button::new("Completa")).clicked() {
+                        *action = Some(Action::Paint(tool, [0.; 4]));
+                        ui.close();
+                    }
+                    if ui.button("Annulla").clicked() {
+                        *action = Some(Action::Clear);
+                        ui.close();
+                    }
+                });
+            }
+            return;
+        }
+        let hit = |pos: Pos2| {
+            view.items.iter().rposition(|item| {
+                matches!(item.kind, Kind::Image | Kind::Text(_))
+                    && canvas.screen(item.bounds).expand(3.).contains(pos)
+            })
+        };
+        let under = |pos: Pos2| {
+            view.fields
+                .iter()
+                .position(|f| canvas.screen(f.rect).contains(pos))
+        };
+        if let Some(pos) = res.hover_pos() {
+            if !tool.is_empty() {
+                ui.ctx().set_cursor_icon(if tool == "text" {
+                    CursorIcon::Text
+                } else {
+                    CursorIcon::Crosshair
+                });
+            } else if under(pos).is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            } else if let Some(j) = sel.and_then(|r| {
+                handles(r.expand(3.))
+                    .iter()
+                    .position(|a| pos.distance(*a) < 8.)
+            }) {
+                ui.ctx().set_cursor_icon(if size_locked {
+                    CursorIcon::NotAllowed
+                } else {
+                    match j {
+                        1 | 5 => CursorIcon::ResizeVertical,
+                        3 | 7 => CursorIcon::ResizeHorizontal,
+                        0 | 4 => CursorIcon::ResizeNwSe,
+                        _ => CursorIcon::ResizeNeSw,
+                    }
+                });
+            } else if self.modify && hit(pos).is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+        }
+        if res.clicked() && !context_click(&res) {
+            if let Some(pos) = res.interact_pointer_pos() {
+                let [x, y] = canvas.point(pos);
+                let default_rect =
+                    |w: f32, h: f32| [x, (y - h).max(0.), (x + w).min(view.points.x), y];
+                *action =
+                    match tool {
+                        "text" => Some(Action::AddText([x, y])),
+                        "note" | "check" => Some(Action::Paint(tool, default_rect(20., 20.))),
+                        "esignplace" => Some(Action::Paint(tool, default_rect(180., 50.))),
+                        "radio" => Some(Action::Paint(tool, default_rect(190., 66.))),
+                        "field" | "stamp" | "free" | "sigfield" | "button" | "list" | "combo" => {
+                            Some(Action::Paint(tool, default_rect(155., 25.)))
+                        }
+                        "image" => self.ui.img.as_ref().map(|img| {
+                            let info = self.ui.img_info.unwrap_or_else(|| {
+                                studio_pdf::image_layout::ImageInfo::from_image(img)
+                            });
+                            Action::Paint(
+                                tool,
+                                studio_pdf::image_layout::placement_at(
+                                    info,
+                                    view.points.into(),
+                                    [x, y],
+                                )
+                                .unwrap_or([0.; 4]),
+                            )
+                        }),
+                        "" => {
+                            if let Some(i) = under(pos) {
+                                Some(Action::Form(i))
+                            } else if self.modify && !view.read_only {
+                                Some(hit(pos).map_or(Action::Clear, |i| {
+                                    Action::Pick(i, res.double_clicked())
+                                }))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+            }
+        }
+        if (self.modify && !view.read_only) || tool == "snapshot" || tool == "select" {
+            let before_press = self.drag_start;
+            let release = primary_release(
+                ui,
+                rect.expand(6.).intersect(ui.clip_rect()),
+                &mut self.drag_start,
+            );
+            if self.drag_start != before_press {
+                self.ui.points.clear();
+                if let Some(a) = self.drag_start {
+                    self.ui.points.push(canvas.point(a));
+                }
+            }
+            let threshold = ui
+                .ctx()
+                .options(|options| options.input_options.max_click_dist);
+            let quick_release = self
+                .drag_start
+                .zip(release)
+                .is_some_and(|(a, b)| a.distance(b) > threshold);
+            let done = res.drag_stopped_by(PointerButton::Primary) || quick_release;
+            if done || res.dragged_by(PointerButton::Primary) {
+                if let (Some(a), Some(z)) = (
+                    self.drag_start,
+                    release.or_else(|| ui.input(|i| i.pointer.latest_pos())),
+                ) {
+                    let end = rect.clamp(z);
+                    if let Some((r, to)) = sel.filter(|_| tool.is_empty()).and_then(|r| {
+                        drag_to(r, a, end, image_selection, size_locked).map(|d| (r, d))
+                    }) {
+                        if to.is_positive() {
+                            p.rect_stroke(to, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
+                            if done && to != r && rect.expand(1.).contains_rect(to) {
+                                *action = Some(Action::Transform(canvas.pdf(r), canvas.pdf(to)));
+                            }
+                        }
+                    } else {
+                        let mut area = Rect::from_two_pos(a, end).intersect(rect);
+                        if matches!(tool, "ink" | "signature" | "line") {
+                            self.ui.points.push(canvas.point(end));
+                            let mut pts: Vec<_> = self
+                                .ui
+                                .points
+                                .iter()
+                                .map(|&[x, y]| rect.left_bottom() + vec2(x, -y) * scale)
+                                .collect();
+                            if tool == "line" {
+                                pts = vec![a, end];
+                            }
+                            area = pts
+                                .iter()
+                                .fold(Rect::NOTHING, |r, &q| r.union(Rect::from_pos(q)))
+                                .expand(3.)
+                                .intersect(rect);
+                            p.add(Shape::line(pts, Stroke::new(2_f32, RED)));
+                        } else {
+                            p.rect_filled(
+                                area,
+                                0,
+                                Color32::from_rgba_unmultiplied(56, 112, 190, 32),
+                            );
+                            p.rect_stroke(area, 0, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
+                        }
+                        if done && area.width() > 1. && area.height() > 1. {
+                            let region = canvas.pdf(area);
+                            *action = Some(match tool {
+                                "" => Action::Box(region),
+                                "text" => Action::AddText([region[0], region[1]]),
+                                _ => Action::Paint(tool, region),
+                            });
+                        }
+                    }
+                }
+                if done {
+                    self.drag_start = None;
+                }
+            }
+            // A plain click, cancelled press or lost focus cannot leave a future
+            // click holding an old origin. Page changes also reset this state.
+            if release.is_some() || !ui.input(|i| i.pointer.primary_down()) {
+                self.drag_start = None;
+            }
+        } else {
+            self.drag_start = None;
+        }
+        #[cfg(target_os = "macos")]
+        if context_click(&res) && !cfg!(test) {
+            if self.edit.is_none() && self.modify && !view.read_only {
+                if let Some(index) = res.interact_pointer_pos().and_then(hit) {
+                    if self
+                        .selected
+                        .as_ref()
+                        .is_none_or(|s| !s.indices().contains(&index))
+                    {
+                        self.selected = self
+                            .engine
+                            .select_item(
+                                self.current().history.current(),
+                                self.current().page,
+                                index,
+                            )
+                            .ok();
+                    }
+                }
+            }
+            self.native_object_menu();
+        }
+        if !cfg!(target_os = "macos") || cfg!(test) {
+            res.context_menu(|ui| {
+                let selected = self.selected.is_some();
+                for (txt, ok, cmd) in [
+                    ("Taglia", selected, Action::Cmd("cut")),
+                    ("Copia", selected, Action::Copy),
+                    ("Incolla", self.clip.is_some(), Action::Paste),
+                    ("Stampa selezione", false, Action::Clear),
+                    ("Elimina", selected, Action::Cmd("delete")),
+                ] {
+                    if ui.add_enabled(ok, Button::new(txt)).clicked() {
+                        *action = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for s in [
+                    "Ordina oggetti",
+                    "Raggruppare oggetti",
+                    "Allinea oggetti",
+                    "Capovolgi",
+                ] {
+                    ui.add_enabled(false, Button::new(s))
+                        .on_hover_text("Funzione da sviluppare");
+                }
+            });
+        }
+    }
+}

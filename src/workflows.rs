@@ -1,0 +1,1022 @@
+//! Dialoghi e percorsi dei comandi aggiunti dopo la prima prova Mac.
+use super::*;
+use studio_pdf::{crypto, esign, security};
+
+#[derive(Default)]
+pub(super) struct Extra {
+    pub flags: [bool; 8],
+    pub secret: String,
+    pub owner: String,
+    pub confirm: String,
+    pub location: String,
+    pub file: Option<PathBuf>,
+    pub choice: usize,
+    pub store: esign::Store,
+    pub contact_name: String,
+    pub contact_email: String,
+    pub preview: Option<TextureHandle>,
+}
+pub(super) fn is_dialog(c: &str) -> bool {
+    matches!(
+        c,
+        "permissions"
+            | "digital"
+            | "redapply"
+            | "redsearch"
+            | "sanitize"
+            | "my_signature"
+            | "signers"
+            | "esignrequest"
+            | "inbox"
+            | "esignsign"
+            | "advanced_convert"
+            | "advanced_comment"
+            | "measure_settings"
+            | "openpassword"
+            | "sessionpassword"
+            | "verification"
+    )
+}
+pub(super) fn field(ui: &mut Ui, label: &str, value: &mut String, password: bool) {
+    ui.push_id(label, |ui| {
+        Grid::new("riga-campo")
+            .num_columns(2)
+            .spacing(vec2(12., 8.))
+            .show(ui, |ui| {
+                ui.add_sized([144., 28.], Label::new(label).halign(Align::RIGHT).wrap());
+                ui.add_sized(
+                    [300., 28.],
+                    TextEdit::singleline(value)
+                        .password(password)
+                        .margin(vec2(7., 5.)),
+                );
+                ui.end_row();
+            });
+    });
+}
+
+pub(super) fn focused_field(ui: &mut Ui, label: &str, value: &mut String, focus: &mut bool) {
+    ui.push_id(label, |ui| {
+        Grid::new("riga-principale")
+            .spacing(vec2(12., 8.))
+            .show(ui, |ui| {
+                ui.add_sized([144., 28.], Label::new(label).halign(Align::RIGHT).wrap());
+                let mut editor = TextEdit::singleline(value)
+                    .desired_width(300.)
+                    .margin(vec2(7., 5.))
+                    .show(ui);
+                if *focus {
+                    editor.response.request_focus();
+                    let range = text::CCursorRange::two(
+                        text::CCursor::new(0),
+                        text::CCursor::new(value.chars().count()),
+                    );
+                    editor.state.cursor.set_char_range(Some(range));
+                    editor.state.store(ui.ctx(), editor.response.id);
+                    *focus = false;
+                }
+                ui.end_row();
+            });
+    });
+}
+
+fn password_row(ui: &mut Ui, label: &str, value: &mut String) -> Response {
+    ui.add_sized([150., 26.], Label::new(label).halign(Align::RIGHT));
+    let response = ui.add_sized(
+        [220., 26.],
+        TextEdit::singleline(value)
+            .password(true)
+            .margin(vec2(6., 4.)),
+    );
+    ui.end_row();
+    response
+}
+
+pub(super) fn section_title(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).strong().size(13.));
+    ui.add_space(3.);
+}
+
+fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
+    ui.add_space(8.);
+    section_title(ui, "Sicurezza");
+    ui.indent("sicurezza-password", |ui| {
+        ui.label("Password per aprire il documento (facoltativa):");
+        Grid::new("password-apertura")
+            .spacing(vec2(12., 8.))
+            .show(ui, |ui| {
+                let opening = password_row(ui, "Password:", &mut d.extra.secret);
+                if d.focus {
+                    opening.request_focus();
+                    d.focus = false;
+                }
+            });
+        ui.add_space(8.);
+        ui.label("Password per modificare i permessi:");
+        Grid::new("password-permessi")
+            .spacing(vec2(12., 8.))
+            .show(ui, |ui| {
+                password_row(ui, "Password:", &mut d.extra.owner);
+                password_row(ui, "Conferma:", &mut d.extra.confirm);
+            });
+    });
+    ui.add_space(10.);
+    ui.separator();
+    ui.add_space(8.);
+    section_title(ui, "Protezione");
+    ui.indent("protezione-permessi", |ui| {
+        ui.label("Consenti a chi apre il documento:");
+        Grid::new("permessi-protetti")
+            .num_columns(2)
+            .min_col_width(212.)
+            .spacing(vec2(16., 6.))
+            .show(ui, |ui| {
+                for [(i, left), (j, right)] in [
+                    [(0, "Stampa"), (1, "Copia testo e immagini")],
+                    [(2, "Modifica contenuti"), (3, "Commenti e annotazioni")],
+                    [
+                        (4, "Compilazione moduli"),
+                        (5, "Inserimento e riordino pagine"),
+                    ],
+                ] {
+                    ui.checkbox(&mut d.extra.flags[i], left);
+                    ui.checkbox(&mut d.extra.flags[j], right);
+                    ui.end_row();
+                }
+            });
+        ui.add_space(3.);
+        ui.label(
+            RichText::new("La password dei permessi è obbligatoria.")
+                .small()
+                .color(SLATE),
+        );
+    });
+    ui.add_space(8.);
+    ui.separator();
+    ui.add_space(8.);
+    section_title(ui, "Privacy");
+    ui.indent("privacy-password", |ui| {
+        ui.label("I metadati vengono conservati nella copia. Per rimuoverli, usa Sanifica documento prima di proteggerla.");
+    });
+    ui.add_space(8.);
+    ui.label(
+        RichText::new("Verrà salvata una copia protetta con cifratura AES-256.")
+            .small()
+            .color(SLATE),
+    );
+}
+
+/// Footer della finestra Password: Annulla a sinistra di OK, come nei pannelli Mac.
+/// La convalida rimane nel percorso di salvataggio comune della protezione PDF.
+pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bool {
+    ui.add_space(10.);
+    let mut cancel = false;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let accepted = d.cmd != "insert"
+            && ui
+                .add_sized(
+                    [70., 26.],
+                    Button::new(RichText::new("OK").color(WHITE))
+                        .fill(BLUE)
+                        .corner_radius(6),
+                )
+                .clicked();
+        if d.cmd != "insert" && (accepted || ui.input(|i| i.key_pressed(Key::Enter))) {
+            *action = Some(Action::Submit);
+        }
+        cancel = ui.add_sized([70., 26.], Button::new("Annulla")).clicked();
+    });
+    cancel
+}
+
+pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
+    ui.spacing_mut().item_spacing.y = 10.;
+    match d.cmd {
+        "openpassword" | "sessionpassword" => {
+            section_title(ui, "Sicurezza");
+            field(ui, "Password del documento", &mut d.extra.secret, true);
+            ui.label("Il documento protetto viene aperto in sola lettura.");
+        }
+        "verification" => {
+            section_title(ui, "Risultati della verifica");
+            ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                ui.label(&d.text);
+            });
+        }
+        "permissions" => permissions_dialog(ui, d),
+        "digital" => {
+            section_title(ui, "Firme del documento");
+            if ui.button("Verifica firme esistenti").clicked() {
+                *action = Some(Action::Cmd("verify_signatures"));
+            }
+            ui.small("La firma sarà inserita come campo invisibile nel documento.");
+            ui.separator();
+            section_title(ui, "Identità digitale");
+            if ui.button("Seleziona identità digitale…").clicked() {
+                *action = Some(Action::Cmd("identity"));
+            }
+            if let Some(p) = &d.extra.file {
+                ui.label(p.file_name().unwrap_or_default().to_string_lossy());
+            }
+            field(
+                ui,
+                "Password dell’identità PKCS#12",
+                &mut d.extra.secret,
+                true,
+            );
+            ui.separator();
+            section_title(ui, "Dati della firma");
+            field(ui, "Nome firmatario", &mut d.text, false);
+            field(ui, "Motivo", &mut d.text2, false);
+            field(ui, "Luogo", &mut d.extra.location, false);
+            ui.small("La firma protegge l’integrità del PDF. Attendibilità del certificato e marca temporale sono verifiche distinte.");
+        }
+        "redapply" => {
+            section_title(ui, "Applicazione definitiva");
+            ui.label("Applicare definitivamente le redazioni marcate? Gli oggetti interessati saranno rimossi interamente.");
+            ui.checkbox(
+                &mut d.extra.flags[7],
+                "Appiattisci le pagine interessate (per immagini e contenuti complessi)",
+            );
+            if d.extra.flags[7] {
+                ui.colored_label(RED,"Il testo e gli oggetti delle pagine coinvolte non saranno più modificabili singolarmente.");
+            }
+            ui.small("I contenuti visibili estranei si conservano; dati nascosti, allegati e azioni sono rimossi dal documento. Salva una copia con nome nuovo.");
+        }
+        "redsearch" => {
+            section_title(ui, "Ricerca nel documento");
+            field(
+                ui,
+                "Cerca testo da marcare in tutte le pagine",
+                &mut d.text,
+                false,
+            );
+            ui.label("Il comando prepara le marcature. Controllale, poi usa Applica redazione.");
+        }
+        "sanitize" => {
+            section_title(ui, "Dati del documento");
+            ui.label(
+                "Rimuovi dati nascosti, allegati, azioni, JavaScript e metadati dal documento.",
+            );
+            ui.checkbox(
+                &mut d.extra.flags[7],
+                "Appiattisci tutte le pagine del documento",
+            );
+            if d.extra.flags[7] {
+                ui.colored_label(
+                    RED,
+                    "Tutto il testo e tutti i moduli diventano immagini, su ogni pagina.",
+                );
+            }
+        }
+        "my_signature" => {
+            section_title(ui, "Identità");
+            let p = &mut d.extra.store.profile;
+            field(ui, "Nome", &mut p.name, false);
+            field(ui, "Iniziali", &mut p.initials, false);
+            field(ui, "Email", &mut p.email, false);
+            ui.separator();
+            section_title(ui, "Aspetto della firma");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut p.mode, 0, "Digita");
+                ui.selectable_value(&mut p.mode, 1, "Disegna");
+                ui.selectable_value(&mut p.mode, 2, "Immagine");
+            });
+            ui.color_edit_button_srgb(&mut p.color);
+            match p.mode {
+                1 => {
+                    let (r, response) = ui.allocate_exact_size(vec2(344., 110.), Sense::drag());
+                    ui.painter().rect_filled(r, 2, Color32::WHITE);
+                    ui.painter()
+                        .rect_stroke(r, 2, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                    if response.drag_started() {
+                        p.strokes.push(Vec::new());
+                    }
+                    if response.dragged() {
+                        if let Some(at) = response.interact_pointer_pos() {
+                            let at = r.clamp(at);
+                            if let Some(line) = p.strokes.last_mut() {
+                                line.push([
+                                    (at.x - r.left()) / r.width(),
+                                    (r.bottom() - at.y) / r.height(),
+                                ]);
+                            }
+                        }
+                    }
+                    for line in &p.strokes {
+                        if line.len() > 1 {
+                            ui.painter().add(Shape::line(
+                                line.iter()
+                                    .map(|q| {
+                                        pos2(
+                                            r.left() + q[0] * r.width(),
+                                            r.bottom() - q[1] * r.height(),
+                                        )
+                                    })
+                                    .collect(),
+                                Stroke::new(
+                                    2_f32,
+                                    Color32::from_rgb(p.color[0], p.color[1], p.color[2]),
+                                ),
+                            ));
+                        }
+                    }
+                    if ui.button("Cancella disegno").clicked() {
+                        p.strokes.clear();
+                    }
+                }
+                2 => {
+                    if ui.button("Carica immagine…").clicked() {
+                        *action = Some(Action::Cmd("signature_image"));
+                    }
+                    ui.label(if p.image.is_empty() {
+                        "Nessuna immagine caricata"
+                    } else {
+                        "Immagine pronta"
+                    });
+                    if let Some(texture) = &d.extra.preview {
+                        let size = texture.size_vec2();
+                        ui.image((texture.id(), size * (344.0 / size.x).min(110.0 / size.y)));
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new(&p.name).italics().size(27.));
+                }
+            }
+            ui.small("Profilo di firma grafica salvato su questo computer. Per una firma crittografica usa Protezione → Firma digitale.");
+        }
+        "signers" => {
+            section_title(ui, "Nuovo firmatario");
+            field(ui, "Nome firmatario", &mut d.extra.contact_name, false);
+            field(ui, "Email", &mut d.extra.contact_email, false);
+            if ui.button("Aggiungi firmatario").clicked() {
+                *action = Some(Action::Cmd("addsigner"));
+            }
+            ui.separator();
+            section_title(ui, "Firmatari salvati");
+            let mut remove = None;
+            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                for (i, c) in d.extra.store.contacts.iter_mut().enumerate() {
+                    ui.separator();
+                    ui.add(TextEdit::singleline(&mut c.name).hint_text("Nome"));
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut c.email)
+                                .desired_width(270.)
+                                .hint_text("Email"),
+                        );
+                        if ui.small_button("Rimuovi").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                d.extra.store.contacts.remove(i);
+            }
+        }
+        "esignrequest" => {
+            section_title(ui, "Richiesta di firma");
+            field(ui, "Titolo del pacchetto", &mut d.text, false);
+            ui.separator();
+            section_title(ui, "Messaggio ai firmatari");
+            ui.add(
+                TextEdit::multiline(&mut d.text2)
+                    .desired_width(456.)
+                    .desired_rows(3),
+            );
+            section_title(ui, "Firmatari");
+            ui.label("Uno per riga: Nome <email>");
+            ui.add(
+                TextEdit::multiline(&mut d.extra.location)
+                    .desired_width(456.)
+                    .desired_rows(3),
+            );
+            ui.checkbox(&mut d.extra.flags[0], "Imposta ordine di firma");
+            ui.label("Esporta un pacchetto locale da consegnare ai firmatari. Invio email e tracciamento del servizio PDF Architect non sono collegati.");
+        }
+        "inbox" => {
+            section_title(ui, "Pacchetti locali");
+            if ui.button("Importa richiesta…").clicked() {
+                *action = Some(Action::Cmd("importrequest"));
+            }
+            ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                for request in d.extra.store.requests.iter().rev() {
+                    ui.separator();
+                    ui.strong(&request.title);
+                    ui.label(&request.state);
+                    ui.small(format!("{} firmatari", request.recipients.len()));
+                }
+            });
+            ui.label("La posta e gli stati del servizio remoto PDF Architect richiedono un collegamento autorizzato al servizio.");
+        }
+        "esignsign" => {
+            section_title(ui, "Campi da aggiungere al documento");
+            for (i, name) in ["Firma", "Iniziali", "Nome", "Email"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.radio_value(&mut d.extra.choice, i, name);
+            }
+            if d.extra.store.profile.name.is_empty() {
+                ui.label("Prima configura La mia firma.");
+            }
+            ui.label("Conferma, poi fai clic o trascina il campo sulla pagina.");
+        }
+        "advanced_convert" => {
+            section_title(ui, "Formato di esportazione");
+            for (name, cmd) in [("PDF a testo…", "exporttxt"), ("PDF a HTML…", "exporthtml")] {
+                if ui.button(name).clicked() {
+                    *action = Some(Action::Cmd(cmd));
+                }
+            }
+            ui.add_enabled(false, Button::new("PDF a PDF/A…"))
+                .on_hover_text(
+                    "La conversione conforme con validazione PDF/A è ancora da implementare.",
+                );
+        }
+        "advanced_comment" => {
+            section_title(ui, "Misurazioni");
+            for (name, cmd) in [
+                ("Distanza", "measure_distance"),
+                ("Perimetro", "measure_perimeter"),
+                ("Area", "measure_area"),
+                ("Calibrazione…", "measure_settings"),
+            ] {
+                if ui.button(name).clicked() {
+                    *action = Some(Action::Cmd(cmd));
+                }
+            }
+        }
+        "measure_settings" => {
+            section_title(ui, "Unità e scala");
+            field(ui, "Unità (mm, cm, in)", &mut d.text, false);
+            Grid::new("precisione-misure")
+                .spacing(vec2(12., 8.))
+                .show(ui, |ui| {
+                    ui.add_sized([144., 28.], Label::new("Decimali").halign(Align::RIGHT));
+                    ui.add(DragValue::new(&mut d.extra.choice).range(0..=6));
+                    ui.end_row();
+                });
+            ui.checkbox(&mut d.extra.flags[0], "Applica a tutte le pagine");
+            field(
+                ui,
+                "Rapporto di scala (es. 100 per 1:100)",
+                &mut d.text2,
+                false,
+            );
+        }
+        _ => {}
+    }
+}
+impl Studio {
+    pub(super) fn special_command(&mut self, ctx: &Context, c: &'static str) -> Result<bool> {
+        let allowed_empty = matches!(
+            c,
+            "my_signature"
+                | "signers"
+                | "inbox"
+                | "importrequest"
+                | "scan"
+                | "scanocr"
+                | "advanced_convert"
+        );
+        let handled = matches!(
+            c,
+            "permissions"
+                | "digital"
+                | "identity"
+                | "redact"
+                | "redapply"
+                | "redsearch"
+                | "sanitize"
+                | "my_signature"
+                | "signature_image"
+                | "signers"
+                | "addsigner"
+                | "esignrequest"
+                | "inbox"
+                | "importrequest"
+                | "esignsign"
+                | "advanced_convert"
+                | "advanced_comment"
+                | "exporttxt"
+                | "exporthtml"
+                | "scan"
+                | "scanocr"
+                | "measure_settings"
+                | "measure_distance"
+                | "measure_perimeter"
+                | "measure_area"
+                | "verify_signatures"
+        );
+        let handled = handled || c == "verify_signatures";
+        if !handled {
+            return Ok(false);
+        }
+        if self.ui.empty && !allowed_empty {
+            return Err("Apri prima un documento PDF.".into());
+        }
+        let sign_directory = match &self.ui.esign_directory {
+            Some(p) => p.clone(),
+            None => esign::directory()?,
+        };
+        self.ui.menu = false;
+        let data = self.current().history.current().clone();
+        match c {
+            "verify_signatures" => {
+                let results = crypto::verify_signatures(&data)?;
+                let mut d = Dialog::new("verification", "Verifica firme", "");
+                d.text = if results.is_empty() {
+                    "Nessuna firma digitale presente.".into()
+                } else {
+                    results.iter().map(|v|format!("{}: integrità {}; copertura documento {}; attendibilità certificato da verificare. {}",v.name,if v.integrity_valid{"valida"}else{"NON valida"},if v.covers_entire_document{"completa"}else{"parziale"},v.detail)).collect::<Vec<_>>().join("\n\n")
+                };
+                self.ui.dialog = Some(d);
+            }
+            "permissions" => {
+                let mut d = Dialog::new(c, "Restringi permessi", "");
+                d.extra.flags[..6].fill(true);
+                self.ui.dialog = Some(d);
+            }
+            "digital" => self.ui.dialog = Some(Dialog::new(c, "Firma digitale", "")),
+            "identity" => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Identità digitale", &["p12", "pfx"])
+                    .pick_file()
+                {
+                    if let Some(d) = &mut self.ui.dialog {
+                        d.extra.file = Some(path);
+                    }
+                }
+            }
+            "redact" => self.begin("redact"),
+            "redapply" | "redsearch" | "sanitize" => {
+                let title = match c {
+                    "redapply" => "Applica redazione",
+                    "redsearch" => "Cerca e redigi",
+                    _ => "Sanifica documento",
+                };
+                self.ui.dialog = Some(Dialog::new(c, title, ""));
+            }
+            "my_signature" | "signers" | "inbox" | "esignrequest" | "esignsign" => {
+                let title = match c {
+                    "my_signature" => "La mia firma",
+                    "signers" => "Gestisci firmatari",
+                    "inbox" => "Posta in arrivo",
+                    "esignrequest" => "Richiedi la firma",
+                    _ => "Firma il documento",
+                };
+                let mut d = Dialog::new(
+                    c,
+                    title,
+                    if c == "esignrequest" {
+                        &self.current().name
+                    } else {
+                        ""
+                    },
+                );
+                d.extra.store = esign::Store::load(&sign_directory)?;
+                if !d.extra.store.profile.image.is_empty() {
+                    d.extra.preview = Some(signature_texture(ctx, &d.extra.store.profile.image)?);
+                }
+                if c == "esignrequest" {
+                    d.extra.location = d
+                        .extra
+                        .store
+                        .contacts
+                        .iter()
+                        .map(|v| format!("{} <{}>", v.name, v.email))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+                self.ui.dialog = Some(d);
+            }
+            "signature_image" => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Firma", &["png", "jpg", "jpeg"])
+                    .pick_file()
+                {
+                    let bytes = fs::read(path)?;
+                    if bytes.len() > 4 * 1024 * 1024 {
+                        return Err("Immagine oltre 4 MB.".into());
+                    }
+                    let texture = signature_texture(ctx, &bytes)?;
+                    if let Some(d) = &mut self.ui.dialog {
+                        d.extra.preview = Some(texture);
+                        d.extra.store.profile.image = bytes;
+                    }
+                }
+            }
+            "addsigner" => {
+                let d = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+                let contact = esign::Contact {
+                    name: d.extra.contact_name.trim().into(),
+                    email: d.extra.contact_email.trim().into(),
+                };
+                contact.validate()?;
+                if d.extra
+                    .store
+                    .contacts
+                    .iter()
+                    .any(|c| c.email.eq_ignore_ascii_case(&contact.email))
+                {
+                    return Err("Firmatario già presente.".into());
+                }
+                d.extra.store.contacts.push(contact);
+                d.extra.contact_name.clear();
+                d.extra.contact_email.clear();
+            }
+            "importrequest" => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Pacchetto Studio PDF", &["studiopdf"])
+                    .pick_file()
+                {
+                    let (request, pdf) = esign::import_package(&fs::read(path)?)?;
+                    self.engine.preview(&pdf, 0)?;
+                    let mut store = esign::Store::load(&sign_directory)?;
+                    if !store.requests.iter().any(|v| v.id == request.id) {
+                        store.requests.push(request.clone());
+                        store.save(&sign_directory)?;
+                    }
+                    self.open_doc(ctx, &request.title, pdf)?;
+                    self.ui.dialog = None;
+                    self.status="Richiesta locale importata. Il mittente non è autenticato dal servizio remoto.".into();
+                }
+            }
+            "advanced_convert" => {
+                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Creazione e Conversione", ""))
+            }
+            "advanced_comment" => {
+                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Misurazione", ""))
+            }
+            "exporttxt" | "exporthtml" => {
+                let mut text = String::new();
+                for p in 0..self.engine.page_count(&data)? {
+                    text.push_str(&self.engine.readable_text(&data, p)?);
+                    text.push('\n');
+                }
+                let ext = if c == "exporthtml" { "html" } else { "txt" };
+                if c == "exporthtml" {
+                    text=format!("<!doctype html><meta charset=\"utf-8\"><title>Documento PDF</title><pre>{}</pre>",text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"));
+                }
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("{}.{}", self.current().name, ext))
+                    .save_file()
+                {
+                    super::commands::store(&path, text.as_bytes())?;
+                }
+                self.ui.dialog = None;
+            }
+            "scan" | "scanocr" => {
+                #[cfg(target_os = "macos")]
+                if let Some(pdf) = scanner::scan()? {
+                    self.open_doc(ctx, "Scansione", pdf.into())?;
+                    if c == "scanocr" {
+                        self.command(ctx, "ocr")?;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                return Err("Scansione disponibile nella versione macOS.".into());
+            }
+            "measure_settings" => {
+                let calibration = self
+                    .engine
+                    .measurement_calibration(&data, self.current().page)?;
+                let mut d = Dialog::new(c, "Calibrazione", calibration.unit.symbol());
+                d.text2 = calibration.scale.to_string();
+                d.extra.choice = calibration.precision as usize;
+                self.ui.dialog = Some(d);
+            }
+            "measure_distance" | "measure_perimeter" | "measure_area" => {
+                self.ui.dialog = None;
+                let calibration = self
+                    .engine
+                    .measurement_calibration(&data, self.current().page)?;
+                self.ui.measure_unit = calibration.unit.symbol().into();
+                self.ui.measure_ratio = calibration.scale as f32;
+                self.ui.measure_precision = calibration.precision;
+                self.begin(c);
+                self.status =
+                    "Fai clic sui vertici; clic destro per completare, Esc per annullare.".into();
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+    pub(super) fn special_submit(&mut self, ctx: &Context) -> Result<bool> {
+        let sign_directory = match &self.ui.esign_directory {
+            Some(p) => p.clone(),
+            None => esign::directory()?,
+        };
+        let Some(d) = self.ui.dialog.as_ref() else {
+            return Ok(false);
+        };
+        if !is_dialog(d.cmd) {
+            return Ok(false);
+        }
+        let bytes = self.current().history.current().clone();
+        match d.cmd {
+            "openpassword" => {
+                let path = d.extra.file.clone().ok_or("File assente.")?;
+                let data: Snapshot = fs::read(&path)?.into();
+                self.engine.authenticate(&data, &d.extra.secret)?;
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.open_doc(ctx, &name, data)?;
+                self.docs[self.active].path = Some(path.clone());
+                self.remember(path);
+            }
+            "sessionpassword" => {
+                // Authenticate the preserved encrypted snapshot, never reload a
+                // possibly changed or missing original PDF from its path.
+                self.engine.authenticate(&bytes, &d.extra.secret)?;
+                let view = View::load(ctx, &self.engine, self.current())?;
+                let edit = self
+                    .current()
+                    .pending_edit
+                    .as_ref()
+                    .map(|saved| Edit::resume(saved, &self.engine, self.current()))
+                    .transpose()?;
+                let style = self
+                    .current()
+                    .pending_edit
+                    .as_ref()
+                    .map(|saved| saved.style.restore())
+                    .transpose()?;
+                self.docs[self.active].locked = false;
+                self.docs[self.active].pending_edit = None;
+                self.edit = edit;
+                if let Some(style) = style {
+                    self.ui.style = style;
+                }
+                self.view = Some(view);
+                self.error = false;
+                self.status = "Documento della sessione sbloccato.".into();
+            }
+            "permissions" => {
+                if d.extra.owner != d.extra.confirm {
+                    return Err("Le password proprietario non coincidono.".into());
+                }
+                let f = d.extra.flags;
+                let out = crypto::protect(
+                    &bytes,
+                    &crypto::Protection {
+                        opening_password: d.extra.secret.clone(),
+                        owner_password: d.extra.owner.clone(),
+                        allow_printing: f[0],
+                        allow_copying: f[1],
+                        allow_modifying: f[2],
+                        allow_annotations: f[3],
+                        allow_forms: f[4],
+                        allow_assembly: f[5],
+                    },
+                )?;
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("{} - protetto.pdf", self.current().name))
+                    .save_file()
+                {
+                    super::commands::store(&path, &out)?;
+                    self.status = "Copia protetta salvata.".into();
+                } else {
+                    return Ok(true);
+                }
+            }
+            "digital" => {
+                let identity = crypto::SigningIdentity {
+                    pkcs12: d
+                        .extra
+                        .file
+                        .clone()
+                        .ok_or("Seleziona un’identità PKCS#12.")?,
+                    password: d.extra.secret.clone(),
+                };
+                let options = crypto::SignatureOptions {
+                    name: d.text.clone(),
+                    reason: d.text2.clone(),
+                    location: d.extra.location.clone(),
+                    page: self.current().page as usize,
+                    rect: None,
+                };
+                let out = crypto::sign_pdf(&bytes, &identity, &options)?;
+                let results = crypto::verify_signatures(&out)?;
+                if !results
+                    .iter()
+                    .any(|v| v.integrity_valid && v.covers_entire_document)
+                {
+                    return Err("La firma prodotta non supera la verifica d’integrità.".into());
+                }
+                self.change(
+                    ctx,
+                    out,
+                    "Firma digitale applicata; attendibilità del certificato da verificare.",
+                )?;
+            }
+            "redsearch" => {
+                let (out, count) = self.engine.mark_text_redactions(&bytes, d.text.trim())?;
+                self.change(
+                    ctx,
+                    out,
+                    &format!("{count} aree marcate. Controllale prima di applicare la redazione."),
+                )?;
+            }
+            "redapply" => {
+                let mode = if d.extra.flags[7] {
+                    security::RedactionMode::RasterizePages
+                } else {
+                    security::RedactionMode::PreserveObjects
+                };
+                let out = self.engine.apply_redactions(&bytes, mode)?;
+                self.change(
+                    ctx,
+                    out,
+                    "Redazioni applicate. Verifica e salva una copia con nome nuovo.",
+                )?;
+            }
+            "sanitize" => {
+                let (out, report) = self.engine.sanitize(&bytes, d.extra.flags[7])?;
+                self.change(ctx, out, &report.summary())?;
+            }
+            "my_signature" => {
+                d.extra.store.profile.validate()?;
+                d.extra.store.save(&sign_directory)?;
+                self.status = "Profilo della firma salvato.".into();
+            }
+            "signers" => {
+                d.extra.store.save(&sign_directory)?;
+                self.status = "Firmatari salvati.".into();
+            }
+            "esignsign" => {
+                let mut profile = d.extra.store.profile.clone();
+                profile.validate()?;
+                let choice = d.extra.choice;
+                profile.initials = match choice {
+                    1 => profile.initials.clone(),
+                    2 => profile.name.clone(),
+                    3 => profile.email.clone(),
+                    _ => String::new(),
+                };
+                if choice != 0 {
+                    profile.mode = 0;
+                    if profile.initials.trim().is_empty() {
+                        return Err("Completa il profilo della firma.".into());
+                    }
+                    profile.name = profile.initials.clone();
+                }
+                self.ui.signature = Some(profile);
+                self.begin("esignplace");
+            }
+            "esignrequest" => {
+                let contacts = d
+                    .extra
+                    .location
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|line| {
+                        let (name, email) = line
+                            .rsplit_once('<')
+                            .ok_or("Usa Nome <email> per ogni firmatario.")?;
+                        Ok(esign::Contact {
+                            name: name.trim().into(),
+                            email: email.trim().trim_end_matches('>').into(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let (data, request) =
+                    esign::package(&bytes, &d.text, &d.text2, &contacts, d.extra.flags[0])?;
+                let mut store = d.extra.store.clone();
+                store.requests.push(request);
+                store.validate()?;
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("Richiesta.studiopdf")
+                    .save_file()
+                {
+                    super::commands::store(&path, &data)?;
+                    self.status = match store.save(&sign_directory) {
+                        Ok(()) => "Pacchetto locale esportato. Nessun invito email inviato.".into(),
+                        Err(e) => {
+                            format!("Pacchetto esportato; cronologia locale non salvata: {e}")
+                        }
+                    };
+                } else {
+                    return Ok(true);
+                }
+            }
+            "measure_settings" => {
+                let ratio = d.text2.parse::<f32>()?;
+                if !["mm", "cm", "in"].contains(&d.text.as_str())
+                    || !ratio.is_finite()
+                    || ratio <= 0.
+                {
+                    return Err("Controlla unità e rapporto di scala.".into());
+                }
+                let unit = match d.text.as_str() {
+                    "cm" => studio_pdf::measure::MeasureUnit::Cm,
+                    "in" => studio_pdf::measure::MeasureUnit::Inch,
+                    _ => studio_pdf::measure::MeasureUnit::Mm,
+                };
+                let calibration = studio_pdf::measure::Calibration {
+                    unit,
+                    scale: ratio as f64,
+                    precision: d.extra.choice as u8,
+                };
+                let page = if d.extra.flags[0] {
+                    None
+                } else {
+                    Some(self.current().page)
+                };
+                let result = self
+                    .engine
+                    .set_measurement_calibration(&bytes, page, calibration)?;
+                self.ui.measure_unit = d.text.clone();
+                self.ui.measure_ratio = ratio;
+                self.ui.measure_precision = calibration.precision;
+                self.change(ctx, result, "Calibrazione salvata nel documento.")?;
+            }
+            _ => {}
+        }
+        self.ui.dialog = None;
+        Ok(true)
+    }
+    pub(super) fn special_paint(
+        &mut self,
+        ctx: &Context,
+        c: &'static str,
+        rect: [f32; 4],
+    ) -> Result<bool> {
+        let bytes = self.current().history.current().clone();
+        let page = self.current().page;
+        if c == "redact" {
+            let out = self.engine.mark_redaction(&bytes, page, rect)?;
+            self.change(ctx,out,"Area marcata per la redazione. Il contenuto sarà rimosso solo con Applica redazione.")?;
+            return Ok(true);
+        }
+        if c.starts_with("measure_") {
+            use studio_pdf::measure::{Calibration, MeasureKind, MeasureUnit};
+            let kind = match c {
+                "measure_distance" => MeasureKind::Distance,
+                "measure_perimeter" => MeasureKind::Perimeter,
+                _ => MeasureKind::Area,
+            };
+            let unit = match self.ui.measure_unit.as_str() {
+                "cm" => MeasureUnit::Cm,
+                "in" => MeasureUnit::Inch,
+                _ => MeasureUnit::Mm,
+            };
+            let calibration = Calibration {
+                unit,
+                scale: if self.ui.measure_ratio > 0. {
+                    self.ui.measure_ratio as f64
+                } else {
+                    1.
+                },
+                precision: self.ui.measure_precision,
+            };
+            let label = studio_pdf::measure::label(kind, &self.ui.points, calibration)?;
+            let out =
+                self.engine
+                    .measure_annotation(&bytes, page, kind, &self.ui.points, calibration)?;
+            self.change(ctx, out, &label)?;
+            self.ui.draw = c;
+            return Ok(true);
+        }
+        if c != "esignplace" {
+            return Ok(false);
+        }
+        let profile = self
+            .ui
+            .signature
+            .as_ref()
+            .ok_or("Configura La mia firma.")?;
+        let out = self
+            .engine
+            .place_signature_profile(&bytes, page, rect, profile)?;
+        self.change(
+            ctx,
+            out,
+            "Firma grafica inserita. Salva una copia per terminare.",
+        )?;
+        Ok(true)
+    }
+}
+
+fn signature_texture(ctx: &Context, bytes: &[u8]) -> Result<TextureHandle> {
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("Immagine oltre 4 MB.".into());
+    }
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()?;
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return Err("La firma deve avere dimensioni fino a 4096 pixel per lato.".into());
+    }
+    let image = image::load_from_memory(bytes)?.to_rgba8();
+    Ok(ctx.load_texture(
+        "Firma",
+        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], image.as_raw()),
+        TextureOptions::LINEAR,
+    ))
+}

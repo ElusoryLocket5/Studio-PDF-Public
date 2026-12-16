@@ -1,0 +1,1976 @@
+//! Prova degli eventi di egui sullo stesso codice usato dalla finestra, senza dati personali.
+use super::*;
+
+/// I controlli cambiano posizione con la famiglia di caratteri e la scala di sistema.
+pub(super) fn record(ui: &Ui, label: &str, rect: Rect) {
+    appearance::record_layout(ui.ctx(), label, rect);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(Id::new(("comando-testo", label)), rect.center()));
+}
+
+struct Pilot {
+    ctx: Context,
+    studio: Studio,
+    time: f64,
+}
+impl Pilot {
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 0.035;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 930.))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run(input, |ctx| self.studio.draw(ctx));
+    }
+    fn button(&mut self, point: Pos2, pressed: bool) {
+        self.frame(vec![
+            Event::PointerMoved(point),
+            Event::PointerButton {
+                pos: point,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        self.button(pos2(x, y), true);
+        self.button(pos2(x, y), false);
+        self.frame(vec![]);
+    }
+    fn drag(&mut self, a: Pos2, b: Pos2) {
+        self.button(a, true);
+        self.frame(vec![Event::PointerMoved(a.lerp(b, 0.5))]);
+        self.frame(vec![Event::PointerMoved(b)]);
+        self.button(b, false);
+        self.frame(vec![]);
+    }
+    fn shortcut(&mut self, key: Key, mods: Modifiers) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: mods,
+            }]);
+        }
+        self.frame(vec![]);
+    }
+    fn tool(&mut self, label: &str) {
+        let xy = self
+            .ctx
+            .data(|data| data.get_temp::<Pos2>(Id::new(("comando-testo", label))))
+            .expect("Pulsante di testo assente");
+        self.click(xy.x, xy.y);
+    }
+    fn ok(&self) {
+        assert!(!self.studio.error, "{}", self.studio.status);
+    }
+}
+fn image_test_pilot() -> Result<Pilot> {
+    let ctx = Context::default();
+    let engine = Engine::load(&library()?)?;
+    let blank = engine.blank()?;
+    let mut studio = Studio::new(engine, false, None);
+    studio.open_doc(&ctx, "Immagine sintetica", blank)?;
+    studio.action(&ctx, Action::Zoom(0.6))?;
+    let mut pilot = Pilot {
+        ctx,
+        studio,
+        time: 1.,
+    };
+    pilot.frame(vec![]);
+    pilot.frame(vec![]);
+    Ok(pilot)
+}
+
+fn image_test_picture() -> DynamicImage {
+    DynamicImage::ImageRgb8(::image::RgbImage::from_fn(160, 80, |x, y| {
+        ::image::Rgb([
+            (x % 251) as u8,
+            ((y * 3) % 251) as u8,
+            ((x + y) % 251) as u8,
+        ])
+    }))
+}
+
+fn selected_image_bounds(t: &Pilot) -> [f32; 4] {
+    let selection = t
+        .studio
+        .selected
+        .as_ref()
+        .expect("Immagine non selezionata");
+    assert_eq!(selection.count(), 1);
+    let item = &t.studio.view.as_ref().unwrap().items[selection.indices()[0]];
+    assert!(matches!(item.kind, Kind::Image));
+    item.bounds
+}
+
+fn selected_image_screen(t: &Pilot) -> Rect {
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+    Canvas { rect, scale }.screen(selected_image_bounds(t))
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pannello_immagine_converte_cm_e_pixel_senza_ricampionare_con_un_annulla_per_applica(
+) -> Result<()> {
+    use studio_pdf::image_layout::{ImageInfo, Unit};
+    let mut t = image_test_pilot()?;
+    let blank = t.studio.current().history.current().clone();
+    let image = image_test_picture();
+    let pixels = image.to_rgb8();
+    t.studio
+        .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.ok();
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(((r - l) - 160.).abs() < 0.01);
+    assert!(((top - b) - 80.).abs() < 0.01);
+    assert_eq!(
+        t.studio
+            .engine
+            .images(t.studio.current().history.current(), 0)?[0]
+            .to_rgb8(),
+        pixels
+    );
+    let state = t.studio.ui.image_edit.as_ref().unwrap();
+    assert_eq!(state.pixels, [160, 80]);
+    assert!(state.open && state.proportions && !state.locked);
+    let inserted = t.studio.current().history.current().clone();
+    let object = t.studio.selected.as_ref().unwrap().indices()[0];
+
+    t.tool("Unità immagine");
+    t.tool("Centimetri (cm)");
+    assert_eq!(
+        t.studio.ui.image_edit.as_ref().unwrap().units,
+        Unit::Centimetres
+    );
+    assert!(Arc::ptr_eq(&inserted, t.studio.current().history.current()));
+    t.tool("Larghezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("5,08".into())]);
+    t.frame(vec![]);
+    let draft = t
+        .studio
+        .ui
+        .image_edit
+        .as_ref()
+        .unwrap()
+        .draft_points()
+        .unwrap();
+    assert!((draft[0] - 144.).abs() < 0.01);
+    assert!((draft[1] - 72.).abs() < 0.01);
+    assert!(Arc::ptr_eq(&inserted, t.studio.current().history.current()));
+    t.tool("Applica immagine");
+    t.ok();
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(((r - l) - 144.).abs() < 0.01);
+    assert!(((top - b) - 72.).abs() < 0.01);
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[object]);
+    assert_eq!(
+        t.studio.ui.image_edit.as_ref().unwrap().units,
+        Unit::Centimetres
+    );
+    let centimetres = t.studio.current().history.current().clone();
+
+    t.tool("Unità immagine");
+    t.tool("Pixel (px)");
+    assert_eq!(t.studio.ui.image_edit.as_ref().unwrap().units, Unit::Pixels);
+    assert!(Arc::ptr_eq(
+        &centimetres,
+        t.studio.current().history.current()
+    ));
+    t.tool("Altezza immagine");
+    t.shortcut(Key::A, Modifiers::COMMAND);
+    t.frame(vec![Event::Text("40".into())]);
+    t.frame(vec![]);
+    t.tool("Applica immagine");
+    t.ok();
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(((r - l) - 80.).abs() < 0.01);
+    assert!(((top - b) - 40.).abs() < 0.01);
+    assert_eq!(
+        t.studio
+            .engine
+            .images(t.studio.current().history.current(), 0)?[0]
+            .to_rgb8(),
+        pixels
+    );
+
+    let before_invalid_size = t.studio.current().history.current().clone();
+    let page = t.studio.view.as_ref().unwrap().points;
+    assert!(t
+        .studio
+        .action(&t.ctx, Action::ImageResize([page.x + 10., 40.]))
+        .is_err());
+    assert!(Arc::ptr_eq(
+        &before_invalid_size,
+        t.studio.current().history.current()
+    ));
+    assert_eq!(t.studio.selected.as_ref().unwrap().indices(), &[object]);
+
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(
+        &centimetres,
+        t.studio.current().history.current()
+    ));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&inserted, t.studio.current().history.current()));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&blank, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+    assert!(t
+        .studio
+        .engine
+        .images(t.studio.current().history.current(), 0)?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn maniglie_immagine_conservano_proporzioni_e_blocco_dimensioni_consente_solo_spostamento(
+) -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    let pixels = image.to_rgb8();
+    t.studio
+        .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let start = selected_image_bounds(&t);
+    let corner = selected_image_screen(&t).expand(3.).right_bottom();
+    t.drag(corner, corner + vec2(65., 13.));
+    t.ok();
+    let after_corner = selected_image_bounds(&t);
+    assert!((after_corner[2] - after_corner[0]) > (start[2] - start[0]) + 1.);
+    assert!(
+        ((after_corner[2] - after_corner[0]) / (after_corner[3] - after_corner[1]) - 2.).abs()
+            < 0.001
+    );
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().open);
+
+    let edge = selected_image_screen(&t).expand(3.).right_center();
+    t.drag(edge, edge + vec2(36., 24.));
+    t.ok();
+    let after_edge = selected_image_bounds(&t);
+    assert!((after_edge[2] - after_edge[0]) > (after_corner[2] - after_corner[0]) + 1.);
+    assert!(((after_edge[2] - after_edge[0]) / (after_edge[3] - after_edge[1]) - 2.).abs() < 0.001);
+    assert!((after_edge[0] - after_corner[0]).abs() < 0.01);
+    assert!(((after_edge[1] + after_edge[3]) - (after_corner[1] + after_corner[3])).abs() < 0.01);
+
+    // Oltrepassare l'angolo opposto non deve capovolgere l'immagine o avviare
+    // un riquadro di selezione al posto del ridimensionamento.
+    let before_crossing = t.studio.current().history.current().clone();
+    let previous_status = t.studio.status.clone();
+    let screen = selected_image_screen(&t);
+    t.drag(
+        screen.expand(3.).right_bottom(),
+        screen.left_top() - vec2(20., 20.),
+    );
+    t.ok();
+    assert!(Arc::ptr_eq(
+        &before_crossing,
+        t.studio.current().history.current()
+    ));
+    assert_eq!(selected_image_bounds(&t), after_edge);
+    assert_eq!(t.studio.status, previous_status);
+
+    let before_lock = t.studio.current().history.current().clone();
+    t.tool("Blocca dimensioni");
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().locked);
+    assert!(Arc::ptr_eq(
+        &before_lock,
+        t.studio.current().history.current()
+    ));
+    let edge = selected_image_screen(&t).expand(3.).right_center();
+    t.drag(edge, edge + vec2(46., 0.));
+    t.ok();
+    assert!(
+        Arc::ptr_eq(&before_lock, t.studio.current().history.current()),
+        "Una maniglia bloccata non deve creare revisioni"
+    );
+    assert_eq!(selected_image_bounds(&t), after_edge);
+    t.studio.action(&t.ctx, Action::ImageResize([60., 30.]))?;
+    assert!(Arc::ptr_eq(
+        &before_lock,
+        t.studio.current().history.current()
+    ));
+
+    let center = selected_image_screen(&t).center();
+    t.drag(center, center + vec2(32., -14.));
+    t.ok();
+    let moved = selected_image_bounds(&t);
+    assert!((moved[0] - after_edge[0]) > 1.);
+    assert!((moved[1] - after_edge[1]) > 1.);
+    assert!(((moved[2] - moved[0]) - (after_edge[2] - after_edge[0])).abs() < 0.01);
+    assert!(((moved[3] - moved[1]) - (after_edge[3] - after_edge[1])).abs() < 0.01);
+    assert!(t.studio.ui.image_edit.as_ref().unwrap().locked);
+    assert_eq!(
+        t.studio
+            .engine
+            .images(t.studio.current().history.current(), 0)?[0]
+            .to_rgb8(),
+        pixels
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(
+        &before_lock,
+        t.studio.current().history.current()
+    ));
+
+    // Una misura valida vicino ai bordi viene riposizionata interamente nella
+    // pagina senza tagliare l'immagine o modificarne il rapporto.
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.frame(vec![]);
+    let from = selected_image_bounds(&t);
+    let (width, height) = (from[2] - from[0], from[3] - from[1]);
+    let page = t.studio.view.as_ref().unwrap().points;
+    t.studio.action(
+        &t.ctx,
+        Action::Transform(from, [page.x - width - 1., 2., page.x - 1., 2. + height]),
+    )?;
+    t.studio
+        .action(&t.ctx, Action::ImageResize([width * 1.35, height * 1.35]))?;
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(l >= -0.01 && b >= -0.01 && r <= page.x + 0.01 && top <= page.y + 0.01);
+    assert!(b.abs() < 0.01);
+    assert!((r - page.x).abs() < 0.01);
+    assert!(((r - l) - width * 1.35).abs() < 0.01);
+    assert!(((top - b) - height * 1.35).abs() < 0.01);
+    assert!(((r - l) / (top - b) - 2.).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_immagine_completo_in_un_fotogramma_non_perde_il_rilascio() -> Result<()> {
+    coalesced_image_drag(false)
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_immagine_con_movimento_e_rilascio_coalescenti_non_perde_il_rilascio() -> Result<()>
+{
+    coalesced_image_drag(true)
+}
+
+fn coalesced_image_drag(separate_press_frame: bool) -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    t.studio
+        .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let inserted = t.studio.current().history.current().clone();
+    let old = selected_image_bounds(&t);
+    let corner = selected_image_screen(&t).expand(3.).right_bottom();
+    let end = corner + vec2(48., 12.);
+    let press = Event::PointerButton {
+        pos: corner,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    let release = Event::PointerButton {
+        pos: end,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    };
+    if separate_press_frame {
+        t.frame(vec![Event::PointerMoved(corner), press]);
+        // Native input can already contain a subsequent hover position after
+        // mouse-up. The release location remains the resize destination.
+        t.frame(vec![
+            Event::PointerMoved(end),
+            release,
+            Event::PointerMoved(corner),
+        ]);
+    } else {
+        t.frame(vec![
+            Event::PointerMoved(corner),
+            press,
+            Event::PointerMoved(end),
+            release,
+        ]);
+    }
+    t.ok();
+    let resized = selected_image_bounds(&t);
+    assert!(
+        resized[2] - resized[0] > old[2] - old[0] + 1.,
+        "La sequenza rapida press/move/release deve applicare il ridimensionamento al rilascio, senza attendere un altro clic"
+    );
+    assert!(((resized[2] - resized[0]) / (resized[3] - resized[1]) - 2.).abs() < 0.001);
+    let committed = t.studio.current().history.current().clone();
+    assert!(!Arc::ptr_eq(&inserted, &committed));
+    t.frame(vec![]);
+    assert!(Arc::ptr_eq(
+        &committed,
+        t.studio.current().history.current()
+    ));
+    let center = selected_image_screen(&t).center();
+    t.click(center.x, center.y);
+    t.ok();
+    assert!(
+        Arc::ptr_eq(&committed, t.studio.current().history.current()),
+        "Un clic successivo non deve applicare un ridimensionamento rimasto in sospeso"
+    );
+    assert_eq!(
+        t.studio
+            .engine
+            .images(t.studio.current().history.current(), 0)?[0]
+            .to_rgb8(),
+        image.to_rgb8()
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&inserted, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascinamento_rapido_non_usa_pressioni_di_pannelli_menu_o_gesti_annullati() -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    for case in [
+        "campo",
+        "fuori",
+        "secondario",
+        "ctrl",
+        "annullato",
+        "pagina",
+        "bloccata",
+        "clic",
+    ] {
+        if case == "ctrl" && !cfg!(target_os = "macos") {
+            continue;
+        }
+        let mut t = image_test_pilot()?;
+        let image = image_test_picture();
+        t.studio
+            .insert_image(&t.ctx, &image, ImageInfo::from_image(&image))?;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        if case == "bloccata" {
+            t.tool("Blocca dimensioni");
+        }
+        let unchanged = t.studio.current().history.current().clone();
+        let screen = selected_image_screen(&t);
+        let corner = screen.expand(3.).right_bottom();
+        let start = match case {
+            "campo" => t
+                .ctx
+                .data(|data| {
+                    data.get_temp::<Pos2>(Id::new(("comando-testo", "Larghezza immagine")))
+                })
+                .unwrap(),
+            "fuori" => pos2(
+                t.studio.ui.sheet_rect.unwrap().left() - 15.,
+                screen.center().y,
+            ),
+            _ => corner,
+        };
+        let end = if case == "clic" {
+            start
+        } else {
+            corner + vec2(48., 12.)
+        };
+        let button = if case == "secondario" {
+            PointerButton::Secondary
+        } else {
+            PointerButton::Primary
+        };
+        let modifiers = Modifiers {
+            ctrl: case == "ctrl",
+            ..Modifiers::NONE
+        };
+        let press = Event::PointerButton {
+            pos: start,
+            button,
+            pressed: true,
+            modifiers,
+        };
+        let release = Event::PointerButton {
+            pos: end,
+            button,
+            pressed: false,
+            modifiers,
+        };
+        if matches!(case, "annullato" | "pagina") {
+            t.frame(vec![Event::PointerMoved(start), press]);
+            if case == "annullato" {
+                t.frame(vec![Event::PointerGone]);
+            } else {
+                t.studio.action(&t.ctx, Action::Page(0))?;
+            }
+            t.frame(vec![Event::PointerMoved(end), release]);
+        } else {
+            t.frame(vec![
+                Event::PointerMoved(start),
+                press,
+                Event::PointerMoved(end),
+                release,
+            ]);
+        }
+        t.ok();
+        assert!(
+            Arc::ptr_eq(&unchanged, t.studio.current().history.current()),
+            "Input {case} non deve ridimensionare il PDF"
+        );
+        assert!(
+            t.studio.drag_start.is_none(),
+            "Input {case} non deve lasciare una pressione pendente"
+        );
+        t.frame(vec![]);
+        t.click(screen.center().x, screen.center().y);
+        t.ok();
+        assert!(
+            Arc::ptr_eq(&unchanged, t.studio.current().history.current()),
+            "Input {case} non deve applicarsi al clic successivo"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn misure_immagine_a_300_ppi_restano_stabili_cambiando_selezione_e_pagina() -> Result<()> {
+    use studio_pdf::image_layout::{ImageInfo, Unit};
+    let mut t = image_test_pilot()?;
+    let text = t.studio.engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [40., 720.],
+        "Riga campione",
+        TextStylePdf::default(),
+    )?;
+    let other =
+        t.studio
+            .engine
+            .add_image(&text, 0, [40., 660., 56., 668.], &image_test_picture())?;
+    let base = t
+        .studio
+        .engine
+        .page_op(&other, 0, studio_pdf::PageOp::Blank)?;
+    t.studio.open_doc(&t.ctx, "Selezioni sintetiche", base)?;
+    let image = DynamicImage::ImageRgb8(::image::RgbImage::from_pixel(
+        600,
+        300,
+        ::image::Rgb([30, 120, 210]),
+    ));
+    t.studio.insert_image(
+        &t.ctx,
+        &image,
+        ImageInfo {
+            pixels: [600, 300],
+            dpi: 300.,
+            dpi_from_file: true,
+        },
+    )?;
+    let object = t.studio.selected.as_ref().unwrap().indices()[0];
+    let initial = selected_image_bounds(&t);
+    assert!(((initial[2] - initial[0]) - 144.).abs() < 0.01);
+    assert!(((initial[3] - initial[1]) - 72.).abs() < 0.01);
+    t.studio.action(&t.ctx, Action::ImageResize([72., 36.]))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.tool("Unità immagine");
+    t.tool("Pixel (px)");
+    t.tool("Mantieni proporzioni");
+    t.tool("Blocca dimensioni");
+    let check = |t: &Pilot| {
+        let state = t.studio.ui.image_edit.as_ref().unwrap();
+        assert_eq!(state.object, object);
+        assert_eq!(state.dpi, 300.);
+        assert_eq!(state.units, Unit::Pixels);
+        assert_eq!(state.original, initial);
+        assert!(state.locked && !state.proportions && state.open);
+        assert!((state.width.parse::<f32>().unwrap() - 300.).abs() < 0.01);
+        assert!((state.height.parse::<f32>().unwrap() - 150.).abs() < 0.01);
+    };
+    check(&t);
+    let unchanged = t.studio.current().history.current().clone();
+    let text_index = t
+        .studio
+        .view
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .position(|item| matches!(item.kind, Kind::Text(_)))
+        .unwrap();
+    let other_index = t
+        .studio
+        .view
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .enumerate()
+        .find(|(index, item)| *index != object && matches!(item.kind, Kind::Image))
+        .unwrap()
+        .0;
+    for action in [
+        Action::Clear,
+        Action::Pick(text_index, false),
+        Action::Pick(other_index, false),
+        Action::Page(1),
+    ] {
+        t.studio.action(&t.ctx, action)?;
+        t.frame(vec![]);
+        if t.studio.current().page != 0 {
+            t.studio.action(&t.ctx, Action::Page(0))?;
+        }
+        t.studio.action(&t.ctx, Action::Pick(object, false))?;
+        t.frame(vec![]);
+        check(&t);
+        assert!(Arc::ptr_eq(
+            &unchanged,
+            t.studio.current().history.current()
+        ));
+    }
+
+    // Undo/Redo ripristinano una diversa revisione: i vecchi indici e blocchi
+    // vengono abbandonati e le misure sono ricavate dall'immagine ripristinata.
+    t.studio.action(&t.ctx, Action::Undo)?;
+    t.studio.action(&t.ctx, Action::Pick(object, false))?;
+    t.frame(vec![]);
+    let restored = t.studio.ui.image_edit.as_ref().unwrap();
+    assert!(!restored.locked && restored.proportions);
+    assert_eq!(restored.units, Unit::Points);
+    assert_eq!(restored.dpi, 300.);
+    t.studio.action(&t.ctx, Action::Redo)?;
+    t.studio.action(&t.ctx, Action::Pick(object, false))?;
+    t.frame(vec![]);
+    let restored = t.studio.ui.image_edit.as_ref().unwrap();
+    assert!(!restored.locked && restored.proportions);
+    assert_eq!(restored.units, Unit::Points);
+    assert_eq!(restored.dpi, 600.);
+    t.tool("Unità immagine");
+    t.tool("Pixel (px)");
+    t.tool("Blocca dimensioni");
+    let changed = t.studio.engine.insert_text(
+        t.studio.current().history.current(),
+        0,
+        [40., 690.],
+        "Altra riga",
+        TextStylePdf::default(),
+    )?;
+    t.studio.change(&t.ctx, changed, "Modifica sintetica")?;
+    t.studio.action(&t.ctx, Action::Pick(object, false))?;
+    t.frame(vec![]);
+    let refreshed = t.studio.ui.image_edit.as_ref().unwrap();
+    assert!(!refreshed.locked && refreshed.proportions);
+    assert_eq!(refreshed.units, Unit::Points);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn interazione_fra_schede_e_modifica() -> Result<()> {
+    let ctx = Context::default();
+    let engine = Engine::load(&library()?)?;
+    let mut t = Pilot {
+        ctx,
+        studio: Studio::new(engine, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let xy = rect.left_top() + vec2(95., 175.);
+    t.click(xy.x, xy.y);
+    t.click(xy.x, xy.y);
+    assert!(t.studio.edit.is_some(), "Il doppio clic non apre la riga.");
+    t.frame(vec![Event::Text("Città di Forlì".into())]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert_eq!(
+        t.studio
+            .engine
+            .find(t.studio.current().history.current(), "Forlì")?
+            .len(),
+        1
+    );
+    t.click(65., 157.);
+    assert_eq!(t.studio.active, 0);
+    t.drag(
+        rect.left_top() + vec2(46., 272.),
+        rect.left_top() + vec2(712., 461.),
+    );
+    t.ok();
+    assert_eq!(t.studio.selected.as_ref().map(Selection::count), Some(5));
+    t.frame(vec![Event::Copy]);
+    t.frame(vec![]);
+    t.ok();
+    t.shortcut(Key::W, Modifiers::COMMAND);
+    assert_eq!(t.studio.docs.len(), 1);
+    t.shortcut(Key::V, Modifiers::COMMAND);
+    t.ok();
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 15);
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    t.ok();
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 10);
+    t.shortcut(Key::Y, Modifiers::COMMAND);
+    t.ok();
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 15);
+    t.click(520., 67.);
+    assert_eq!(t.studio.ui.tab, 4);
+    assert!(t.studio.ui.sidebar);
+    t.click(50., 102.);
+    assert_eq!(t.studio.ui.dialog.as_ref().map(|d| d.cmd), Some("insert"));
+    t.studio.ui.dialog = None;
+    t.frame(vec![]);
+    t.studio.command(&t.ctx, "addblank")?;
+    t.frame(vec![]);
+    assert_eq!(t.studio.current().page, 1);
+    assert_eq!(t.studio.view.as_ref().unwrap().pages, 3);
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert_eq!(t.studio.view.as_ref().unwrap().pages, 2);
+    t.studio.action(&t.ctx, Action::Page(0))?;
+    t.studio.action(&t.ctx, Action::Tab(7))?;
+    t.studio.action(&t.ctx, Action::Form(0))?;
+    t.studio.ui.dialog.as_mut().unwrap().text = "IT-872".into();
+    t.studio.action(&t.ctx, Action::Submit)?;
+    assert_eq!(t.studio.view.as_ref().unwrap().fields[0].value, "IT-872");
+    t.studio.ui.query = "percorso".into();
+    t.studio.search(&t.ctx)?;
+    assert_eq!(t.studio.ui.hits.len(), 1);
+    t.studio.action(&t.ctx, Action::Tab(7))?;
+    t.studio.command(&t.ctx, "combo")?;
+    t.studio.paint(&t.ctx, "combo", [280., 245., 444., 270.])?;
+    t.studio.ui.dialog.as_mut().unwrap().text2 = "Torino | Padova".into();
+    t.studio.action(&t.ctx, Action::Submit)?;
+    t.studio.action(&t.ctx, Action::Form(1))?;
+    t.studio.ui.dialog.as_mut().unwrap().text = "Padova".to_owned();
+    t.studio.action(&t.ctx, Action::Submit)?;
+    assert_eq!(t.studio.view.as_ref().unwrap().fields[1].value, "Padova");
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(6, true))?;
+    t.studio.edit.as_mut().unwrap().marks[0] = true;
+    t.studio.action(&t.ctx, Action::Replace)?;
+    assert!(t
+        .studio
+        .engine
+        .export_entries(t.studio.current().history.current(), false)?
+        .contains("Highlight"));
+    Ok(())
+}
+#[test]
+fn catalogo_completo() {
+    assert_eq!(catalog::BARS.len(), MODULES.len());
+    assert_eq!(catalog::BARS.iter().map(|bar| bar.len()).sum::<usize>(), 89);
+    assert_eq!(
+        catalog::BARS
+            .iter()
+            .flat_map(|bar| bar.iter())
+            .filter(|item| !item.command.is_empty())
+            .count(),
+        89
+    );
+    for bar in catalog::BARS {
+        assert!(bar.windows(2).all(|pair| pair[0].center < pair[1].center));
+    }
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn modifica_live_senza_applica() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let original = t.studio.current().history.current().clone();
+    let xy = rect.left_top() + vec2(95., 175.);
+    t.click(xy.x, xy.y);
+    t.click(xy.x, xy.y);
+    t.frame(vec![Event::Text("Torino".into())]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert_eq!(edit.new, "Torino");
+    assert!(edit.texture().is_some(), "{:?}", edit.problem());
+    let first = edit.texture().unwrap().id();
+    assert!(!t.studio.current().history.can_undo());
+    let bytes = edit
+        .finish(&t.studio.engine, t.studio.current(), t.studio.ui.style)?
+        .unwrap();
+    assert!(t.studio.engine.readable_text(&bytes, 0)?.contains("Torino"));
+    t.frame(vec![]);
+    assert_eq!(
+        t.studio.edit.as_ref().unwrap().texture().unwrap().id(),
+        first
+    );
+    t.tool("B");
+    t.ok();
+    assert!(
+        t.studio.edit.is_some(),
+        "Il clic sulla barra ha chiuso l’editor."
+    );
+    assert_eq!(t.studio.ui.style.face, Typeface::Bold);
+    t.tool("I");
+    assert_eq!(t.studio.ui.style.face, Typeface::BoldItalic);
+    t.frame(vec![Event::Text("!".into())]);
+    assert_eq!(t.studio.edit.as_ref().unwrap().new, "Torino!");
+    t.tool("marker");
+    assert_eq!(t.studio.edit.as_ref().unwrap().marks, [true, false, false]);
+    t.studio.ui.style.size = 35.;
+    t.studio.ui.style.rgb = [95, 30, 160];
+    t.studio.edit.as_mut().unwrap().marks = [true, true, true];
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    assert_ne!(edit.texture().unwrap().id(), first);
+    let bytes = edit
+        .finish(&t.studio.engine, t.studio.current(), t.studio.ui.style)?
+        .unwrap();
+    let last = t.studio.engine.object_count(&bytes, 0)? - 1;
+    let style = t.studio.engine.style_at(&bytes, 0, last)?;
+    assert_eq!(style.face, Typeface::BoldItalic);
+    assert!((style.size - 35.).abs() < 0.01);
+    assert_eq!(style.rgb, [95, 30, 160]);
+    let annotations = t.studio.engine.export_entries(&bytes, false)?;
+    for kind in ["Highlight", "StrikeOut", "Underline"] {
+        assert!(annotations.contains(kind));
+    }
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    let outside = rect.center();
+    t.click(outside.x, outside.y);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    assert!(
+        Arc::ptr_eq(&bytes, t.studio.current().history.current()),
+        "La conferma deve riusare i byte dell’anteprima"
+    );
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+    t.studio.action(&t.ctx, Action::AddText([65., 210.]))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("Una riga nuova".into())]);
+    assert!(t.studio.edit.as_ref().unwrap().texture().is_some());
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert!(t.studio.edit.is_none());
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(t.studio.current().history.can_redo());
+    t.studio.action(&t.ctx, Action::Pick(6, true))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("漢字".into())]);
+    assert!(t.studio.edit.as_ref().unwrap().problem().is_some());
+    t.click(outside.x, outside.y);
+    assert!(t.studio.edit.is_some());
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let row = |studio: &Studio| {
+        let v = studio.view.as_ref().unwrap();
+        let bounds = v
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind,Kind::Text(s) if s=="Roma"))
+            .unwrap()
+            .bounds;
+        let sheet = studio.ui.sheet_rect.unwrap();
+        let canvas = Canvas {
+            rect: sheet,
+            scale: sheet.width() / v.points.x,
+        };
+        (bounds, canvas.screen(bounds).center())
+    };
+    let (old, at) = row(&t.studio);
+    t.click(at.x, at.y);
+    t.click(at.x, at.y);
+    t.tool("underline");
+    t.tool("strike");
+    assert_eq!(t.studio.edit.as_ref().unwrap().marks, [false, true, true]);
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    let before = t.studio.current().history.current().clone();
+    verify_marks(&before, old)?;
+    t.time += 0.7;
+    t.click(at.x, at.y);
+    assert_eq!(t.studio.selected.as_ref().unwrap().count(), 1);
+    t.drag(at, at + vec2(180., 156.));
+    t.ok();
+    let (moved, there) = row(&t.studio);
+    assert!(
+        (moved[0] - old[0] - 135.).abs() < 0.1 && (moved[1] - old[1] + 117.).abs() < 0.1,
+        "{old:?} -> {moved:?}"
+    );
+    let after = t.studio.current().history.current().clone();
+    verify_marks(&after, moved)?;
+    t.shortcut(Key::Z, Modifiers::COMMAND);
+    t.ok();
+    assert!(Arc::ptr_eq(&before, t.studio.current().history.current()));
+    verify_marks(t.studio.current().history.current(), old)?;
+    t.shortcut(Key::Y, Modifiers::COMMAND);
+    t.ok();
+    assert!(Arc::ptr_eq(&after, t.studio.current().history.current()));
+    verify_marks(t.studio.current().history.current(), moved)?;
+    t.time += 0.7;
+    t.click(there.x, there.y);
+    let view = t.studio.view.as_ref().unwrap();
+    let sheet = t.studio.ui.sheet_rect.unwrap();
+    let canvas = Canvas {
+        rect: sheet,
+        scale: sheet.width() / view.points.x,
+    };
+    let grip = canvas.screen(moved).expand(3.).right_bottom();
+    t.drag(grip, grip + vec2(92., 46.));
+    t.ok();
+    let (resized, there) = row(&t.studio);
+    assert!(
+        resized[2] - resized[0] > moved[2] - moved[0] + 60.
+            && resized[3] - resized[1] > moved[3] - moved[1] + 30.,
+        "La maniglia deve ridimensionare la riga: {moved:?} -> {resized:?}"
+    );
+    verify_marks(t.studio.current().history.current(), resized)?;
+    t.time += 0.7;
+    t.click(there.x, there.y);
+    t.click(there.x, there.y);
+    assert_eq!(t.studio.edit.as_ref().unwrap().marks, [false, true, true]);
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    if let Some(path) = std::env::var_os("STUDIO_TEST_MOVED") {
+        t.studio.current().history.save_copy(Path::new(&path))?;
+        t.studio.open_path(&t.ctx, path.into())?;
+        t.frame(vec![]);
+        verify_marks(t.studio.current().history.current(), row(&t.studio).0)?;
+    }
+    Ok(())
+}
+
+fn verify_marks(bytes: &[u8], bounds: [f32; 4]) -> Result<()> {
+    let pdf = lopdf::Document::load_mem(bytes)?;
+    let annots = pdf.get_page_annotations(pdf.get_pages()[&1])?;
+    let [l, b, r, t] = bounds;
+    for kind in ["Underline", "StrikeOut"] {
+        let matching: Vec<_> = annots
+            .iter()
+            .filter(|a| {
+                a.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(kind.as_bytes())
+            })
+            .collect();
+        assert_eq!(matching.len(), 1, "{kind}");
+        for (key, expected) in [
+            ("Rect", bounds.to_vec()),
+            ("QuadPoints", vec![l, t, r, t, l, b, r, b]),
+        ] {
+            let coords = matching[0].get(key.as_bytes())?.as_array()?;
+            assert_eq!(coords.len(), expected.len());
+            for (v, w) in coords.iter().zip(&expected) {
+                assert!(
+                    (v.as_float()? - w).abs() < 0.05,
+                    "{kind} {key} {coords:?}, atteso {expected:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn nuovi_comandi_dialoghi_redazioni_e_misure() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    let folder = std::env::temp_dir().join(format!("studio-ui-firme-{}", std::process::id()));
+    t.studio.ui.esign_directory = Some(folder);
+    t.frame(vec![]);
+    t.frame(vec![]);
+    for command in [
+        "permissions",
+        "digital",
+        "redapply",
+        "redsearch",
+        "sanitize",
+        "my_signature",
+        "signers",
+        "esignrequest",
+        "inbox",
+        "esignsign",
+        "advanced_convert",
+        "advanced_comment",
+        "measure_settings",
+    ] {
+        t.studio.command(&t.ctx, command)?;
+        t.frame(vec![]);
+        t.ok();
+        assert_eq!(t.studio.ui.dialog.as_ref().map(|d| d.cmd), Some(command));
+        t.studio.ui.dialog = None;
+    }
+    let original = t.studio.current().history.current().clone();
+    t.studio.command(&t.ctx, "redsearch")?;
+    t.studio.ui.dialog.as_mut().unwrap().text = "Roma".into();
+    assert!(t.studio.submit(&t.ctx).is_err());
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.studio.ui.dialog.as_mut().unwrap().text = "Spazio per gli elementi del documento A".into();
+    t.studio.submit(&t.ctx)?;
+    t.frame(vec![]);
+    assert_eq!(
+        t.studio
+            .engine
+            .redactions(t.studio.current().history.current())?
+            .len(),
+        1
+    );
+    t.studio.command(&t.ctx, "redapply")?;
+    assert!(!t.studio.ui.dialog.as_ref().unwrap().extra.flags[7]);
+    t.studio.submit(&t.ctx)?;
+    t.frame(vec![]);
+    assert!(t
+        .studio
+        .engine
+        .find(
+            t.studio.current().history.current(),
+            "Spazio per gli elementi del documento A"
+        )?
+        .is_empty());
+    t.studio.action(&t.ctx, Action::Undo)?;
+    t.frame(vec![]);
+    assert_eq!(
+        t.studio
+            .engine
+            .redactions(t.studio.current().history.current())?
+            .len(),
+        1
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    t.frame(vec![]);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.studio.ui.points = vec![[50., 100.], [122., 100.], [80., 120.]];
+    t.studio
+        .special_paint(&t.ctx, "measure_distance", [0.; 4])?;
+    assert!(t
+        .studio
+        .engine
+        .export_entries(t.studio.current().history.current(), false)?
+        .contains("25.40 mm"));
+    Ok(())
+}
+
+/// Parte da una pagina più grande del riquadro in entrambi gli assi: il punto
+/// sotto il cursore può restare fermo senza urtare i limiti dello scorrimento.
+fn gesture_pilot() -> Result<Pilot> {
+    let ctx = Context::default();
+    ctx.options_mut(|options| {
+        options.zoom_with_keyboard = false;
+        options.input_options.zoom_modifier = Modifiers::COMMAND | Modifiers::CTRL;
+    });
+    let mut t = Pilot {
+        ctx,
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.studio.set_document_zoom(1.8, None);
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.ok();
+    Ok(t)
+}
+
+/// Coordinate relative della pagina, indipendenti dalla scala e dallo scroll.
+fn page_point(studio: &Studio, pointer: Pos2) -> Vec2 {
+    let page = studio.ui.sheet_rect.unwrap();
+    (pointer - page.min) / page.size()
+}
+
+fn assert_anchored(studio: &Studio, point: Vec2, pointer: Pos2) {
+    let page = studio.ui.sheet_rect.unwrap();
+    let after = page.min + point * page.size();
+    // egui arrotonda l'origine dello ScrollArea ai pixel fisici: a scala 1×
+    // l'ancora può quindi distare al massimo mezzo punto per ciascun asse.
+    assert!(
+        after.distance(pointer) < 0.75,
+        "Il punto della pagina deve restare sotto il cursore: {pointer:?} -> {after:?}"
+    );
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pinch_ingrandisce_la_pagina_e_conserva_il_punto_sotto_il_cursore() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    let pointer = t.studio.ui.canvas_viewport.unwrap().center() + vec2(75., -45.);
+    let point = page_point(&t.studio, pointer);
+    let zoom = t.studio.document_zoom();
+    let ui_zoom = t.ctx.zoom_factor();
+    let texture = t.studio.view.as_ref().unwrap().texture.id();
+    let bytes = t.studio.current().history.current().clone();
+    t.frame(vec![Event::PointerMoved(pointer), Event::Zoom(1.4)]);
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.ok();
+    assert!((t.studio.document_zoom() - zoom * 1.4).abs() < 0.001);
+    assert_anchored(&t.studio, point, pointer);
+    assert_eq!(
+        t.ctx.zoom_factor(),
+        ui_zoom,
+        "I comandi non devono ingrandirsi."
+    );
+    assert_eq!(t.studio.view.as_ref().unwrap().texture.id(), texture);
+    assert!(Arc::ptr_eq(&bytes, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+
+    // Anche il gesto inverso deve tornare sullo stesso contenuto senza deriva.
+    t.frame(vec![Event::Zoom(1. / 1.4)]);
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert!((t.studio.document_zoom() - zoom).abs() < 0.001);
+    assert_anchored(&t.studio, point, pointer);
+    assert_eq!(t.studio.view.as_ref().unwrap().texture.id(), texture);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn rotellina_cmd_ctrl_e_pinch_conservano_lo_stesso_contenuto() -> Result<()> {
+    let mut results = Vec::new();
+    // Un delta piccolo è un gesto liscio del trackpad, privo di inerzia residua.
+    // Secondo la scala predefinita egui, quattro punti corrispondono a exp(0,02).
+    let ratio = 0.02_f32.exp();
+    for modifier in [None, Some(Modifiers::MAC_CMD), Some(Modifiers::CTRL)] {
+        let mut t = gesture_pilot()?;
+        let pointer = t.studio.ui.canvas_viewport.unwrap().center() + vec2(-80., 65.);
+        let point = page_point(&t.studio, pointer);
+        let ui_zoom = t.ctx.zoom_factor();
+        let texture = t.studio.view.as_ref().unwrap().texture.id();
+        let event = modifier.map_or(Event::Zoom(ratio), |modifiers| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 4.),
+            modifiers,
+        });
+        t.frame(vec![Event::PointerMoved(pointer), event]);
+        t.frame(vec![]);
+        t.frame(vec![]);
+        t.ok();
+        assert!(
+            t.studio.document_zoom() > 1.8,
+            "Gesto ignorato: {modifier:?}"
+        );
+        assert_anchored(&t.studio, point, pointer);
+        assert_eq!(t.ctx.zoom_factor(), ui_zoom);
+        assert_eq!(t.studio.view.as_ref().unwrap().texture.id(), texture);
+        results.push((t.studio.document_zoom(), t.studio.ui.sheet_rect.unwrap()));
+    }
+    for (zoom, page) in &results[1..] {
+        assert!((zoom - results[0].0).abs() < 0.001);
+        assert!(page.min.distance(results[0].1.min) < 0.3);
+        assert!(page.max.distance(results[0].1.max) < 0.3);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn due_dita_scorrono_senza_modificare_lo_zoom() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    let pointer = t.studio.ui.canvas_viewport.unwrap().center();
+    let before = t.studio.ui.sheet_rect.unwrap();
+    let zoom = t.studio.document_zoom();
+    let texture = t.studio.view.as_ref().unwrap().texture.id();
+    t.frame(vec![
+        Event::PointerMoved(pointer),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(2., -5.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    t.frame(vec![]);
+    t.ok();
+    let after = t.studio.ui.sheet_rect.unwrap();
+    assert!((after.min - before.min - vec2(2., -5.)).length() < 0.3);
+    assert!((t.studio.document_zoom() - zoom).abs() < 0.001);
+    assert_eq!(after.size(), before.size());
+    assert_eq!(t.studio.view.as_ref().unwrap().texture.id(), texture);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pinch_su_barre_e_dialoghi_non_muove_la_pagina() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    let before = t.studio.ui.sheet_rect.unwrap();
+    let zoom = t.studio.document_zoom();
+    let ui_zoom = t.ctx.zoom_factor();
+    let toolbar = pos2(420., 66.);
+    assert!(!t.studio.ui.canvas_viewport.unwrap().contains(toolbar));
+    t.frame(vec![Event::PointerMoved(toolbar), Event::Zoom(1.5)]);
+    t.frame(vec![]);
+    assert!((t.studio.document_zoom() - zoom).abs() < 0.001);
+    assert_eq!(t.studio.ui.sheet_rect.unwrap(), before);
+
+    t.studio.command(&t.ctx, "help")?;
+    t.frame(vec![]);
+    assert!(t.studio.ui.dialog.is_some());
+    let pointer = t.studio.ui.canvas_viewport.unwrap().center();
+    t.frame(vec![Event::PointerMoved(pointer), Event::Zoom(1.5)]);
+    t.frame(vec![]);
+    t.ok();
+    assert!((t.studio.document_zoom() - zoom).abs() < 0.001);
+    assert_eq!(t.studio.ui.sheet_rect.unwrap(), before);
+    assert_eq!(t.ctx.zoom_factor(), ui_zoom);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn incolla_nativo_non_duplica_il_gruppo_al_rilascio_di_cmd_v() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.studio.action(&t.ctx, Action::Switch(0))?;
+    t.studio
+        .action(&t.ctx, Action::Box([35., 134., 532., 276.]))?;
+    assert_eq!(t.studio.selected.as_ref().map(Selection::count), Some(5));
+    t.studio.action(&t.ctx, Action::Copy)?;
+    t.studio.action(&t.ctx, Action::Switch(1))?;
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 10);
+    let original = t.studio.current().history.current().clone();
+
+    // Il menu nativo consegna Incolla al key-down. Il key-up arriva poi anche
+    // a egui: deve completare lo stesso gesto senza incollare altri 5 oggetti.
+    // La sola costante MAC_CMD non basta: winit imposta anche command=true.
+    let release = Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::MAC_CMD | Modifiers::COMMAND,
+    };
+    t.studio.ui.native_ready = true;
+    t.studio.action(&t.ctx, Action::Paste)?;
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 15);
+    let pasted = t.studio.current().history.current().clone();
+    t.frame(vec![release.clone()]);
+    t.frame(vec![]);
+    t.ok();
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 15);
+    assert!(Arc::ptr_eq(&pasted, t.studio.current().history.current()));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 10);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+
+    // Senza menu nativo, lo stesso key-up deve ancora attivare il percorso
+    // di riserva: questo controllo evita un falso verde con eventi ignorati.
+    t.studio.ui.native_ready = false;
+    t.frame(vec![release]);
+    t.frame(vec![]);
+    t.ok();
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 15);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "richiede PDFIUM_LIB e font di macOS"]
+fn scegli_font_con_mouse_ricerca_e_conferma_pdf() -> Result<()> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.ctx.style_mut(|s| {
+        s.text_styles
+            .insert(TextStyle::Small, FontId::proportional(12.));
+    });
+    t.frame(vec![]);
+    t.frame(vec![]);
+    t.studio.action(&t.ctx, Action::Pick(6, true))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let original = t.studio.current().history.current().clone();
+    let text = t.studio.edit.as_ref().unwrap().new.clone();
+    let initial_face = t.studio.ui.style.face;
+    let popup = |t: &Pilot| {
+        t.ctx
+            .data(|d| d.get_temp::<Id>(Id::new("font-popup-widget")))
+            .unwrap()
+    };
+    t.tool("font");
+    assert!(
+        Popup::is_id_open(&t.ctx, popup(&t)),
+        "Il clic non apre il selettore"
+    );
+    t.tool("font-search");
+    assert!(
+        Popup::is_id_open(&t.ctx, popup(&t)),
+        "Il clic sulla ricerca chiude il selettore"
+    );
+    t.frame(vec![Event::Text("Arial".into())]);
+    t.frame(vec![]);
+    assert_eq!(
+        t.ctx
+            .data(|d| d.get_temp::<String>(Id::new("ricerca-font")))
+            .as_deref(),
+        Some("Arial")
+    );
+    let (preview, clip) = t
+        .ctx
+        .data(|d| d.get_temp::<(Rect, Rect)>(Id::new("font-preview-layout")))
+        .expect("Anteprima assente dal selettore");
+    assert!(
+        clip.contains_rect(preview),
+        "Anteprima tagliata: {preview:?} fuori da {clip:?}"
+    );
+    let search = t
+        .ctx
+        .data(|d| d.get_temp::<Id>(Id::new("font-search-widget")))
+        .unwrap();
+    for _ in 0..3 {
+        t.frame(vec![]);
+        assert!(t.ctx.memory(|m| m.has_focus(search)));
+    }
+    assert_eq!(
+        t.studio.edit.as_ref().unwrap().new,
+        text,
+        "La ricerca è stata scritta nel PDF"
+    );
+    assert!(Popup::is_id_open(&t.ctx, popup(&t)));
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert!(!Popup::is_id_open(&t.ctx, popup(&t)));
+    assert!(
+        t.studio.edit.is_some(),
+        "Esc dal selettore ha annullato la riga"
+    );
+    t.tool("font");
+    assert!(Popup::is_id_open(&t.ctx, popup(&t)));
+    let font = studio_pdf::fonts::installed()
+        .iter()
+        .find(|f| f.postscript == "ArialMT" && f.unavailable.is_none())
+        .ok_or("Arial di macOS non disponibile")?;
+    let row = format!("font-{}", font.postscript);
+    let at = t
+        .ctx
+        .data(|d| d.get_temp::<Pos2>(Id::new(("comando-testo", row.as_str()))))
+        .expect("Riga Arial assente dai risultati");
+    for _ in 0..7 {
+        t.frame(vec![Event::PointerMoved(at)]);
+    }
+    assert_eq!(
+        t.studio.ui.style.face, initial_face,
+        "Il passaggio sull'anteprima ha cambiato il font"
+    );
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.tool(&row);
+    t.ok();
+    assert_eq!(t.studio.ui.style.face, Typeface::System(font.id));
+    assert!(!Popup::is_id_open(&t.ctx, popup(&t)));
+    assert!(t.studio.edit.is_some());
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    let doc = t.studio.current().history.current();
+    let index = t.studio.engine.object_count(doc, 0)? - 1;
+    assert_eq!(
+        t.studio.engine.style_at(doc, 0, index)?.face.label(),
+        font.label
+    );
+    assert!(t.studio.engine.readable_text(doc, 0)?.contains(&text));
+    assert!(!Arc::ptr_eq(&original, doc));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn zoom_da_tastiera_conserva_la_riga_in_modifica() -> Result<()> {
+    let mut t = gesture_pilot()?;
+    t.studio.action(&t.ctx, Action::Pick(6, true))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("Città di Forlì".into())]);
+    let snapshot = t.studio.current().history.current().clone();
+    let zoom = t.studio.document_zoom();
+    t.shortcut(Key::Plus, Modifiers::COMMAND);
+    assert!(
+        t.studio.edit.is_some(),
+        "Lo zoom ha confermato il testo in anticipo"
+    );
+    assert!(t.studio.document_zoom() > zoom);
+    assert!(Arc::ptr_eq(&snapshot, t.studio.current().history.current()));
+    assert_eq!(t.studio.edit.as_ref().unwrap().new, "Città di Forlì");
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    assert_eq!(
+        t.studio
+            .engine
+            .find(t.studio.current().history.current(), "Città di Forlì")?
+            .len(),
+        1
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(
+        t.studio
+            .engine
+            .find(t.studio.current().history.current(), "Città di Forlì")?
+            .len(),
+        0
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn acquisition_pilot() -> Result<Pilot> {
+    let ctx = Context::default();
+    let mut studio = Studio::new(Engine::load(&library()?)?, true, None);
+    studio.refresh(&ctx, 1, 0)?;
+    Ok(Pilot {
+        ctx,
+        studio,
+        time: 1.,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn acquisition_scan(engine: &Engine) -> Result<Snapshot> {
+    let blank = engine.blank()?;
+    let first = engine.insert_text(&blank, 0, [48., 720.], "SCAN-UNO", TextStylePdf::default())?;
+    let second = engine.page_op(&first, 0, studio_pdf::PageOp::Blank)?;
+    let scan = engine.insert_text(&second, 1, [48., 720.], "SCAN-DUE", TextStylePdf::default())?;
+    assert_eq!(engine.page_count(&scan)?, 2);
+    Ok(scan)
+}
+
+#[cfg(target_os = "macos")]
+fn acquisition_image() -> DynamicImage {
+    DynamicImage::ImageRgb8(::image::RgbImage::from_fn(8, 6, |x, y| {
+        ::image::Rgb([(x * 29) as u8, (y * 41) as u8, 170])
+    }))
+}
+
+#[cfg(target_os = "macos")]
+fn pdf_page_rotation(bytes: &[u8], page: u32) -> Result<i64> {
+    let pdf = lopdf::Document::load_mem(bytes)?;
+    let mut id = *pdf
+        .get_pages()
+        .get(&page)
+        .ok_or("Pagina campione assente")?;
+    // Rotate può essere ereditato dal nodo Pages: non dipendere dal posto
+    // in cui PDFium serializza la proprietà dopo l'inserimento delle scansioni.
+    for _ in 0..64 {
+        let dict = pdf.get_object(id)?.as_dict()?;
+        if let Ok(rotation) = dict.get(b"Rotate") {
+            return Ok(rotation.as_i64()?);
+        }
+        let Ok(parent) = dict.get(b"Parent") else {
+            return Ok(0);
+        };
+        id = parent.as_reference()?;
+    }
+    Err("Gerarchia pagine campione non valida".into())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn acquisizione_pdf_raggiunge_la_scheda_originale_e_preserva_campi_e_rotazione() -> Result<()> {
+    use continuity::{Delivery, Payload, Target};
+    let mut t = acquisition_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    let original_id = t.studio.current().id;
+    let target = Target {
+        document: original_id,
+        page: 0,
+        revision: t.studio.current().revision,
+    };
+    let scan = acquisition_scan(&t.studio.engine)?;
+    let other = t.studio.docs[0].history.current().clone();
+    assert_eq!(pdf_page_rotation(&original, 2)?, 90);
+    t.studio.action(&t.ctx, Action::Switch(0))?;
+    assert_ne!(t.studio.current().id, target.document);
+
+    t.studio.apply_acquisition(
+        &t.ctx,
+        Delivery {
+            target,
+            result: Ok(Payload::Pdf(scan.to_vec())),
+        },
+    )?;
+    t.ok();
+    assert_eq!(t.studio.current().id, original_id);
+    assert_eq!(t.studio.current().page, 1);
+    assert!(Arc::ptr_eq(&other, t.studio.docs[0].history.current()));
+    let received = t.studio.current().history.current();
+    assert_eq!(t.studio.engine.page_count(received)?, 4);
+    let first = t.studio.engine.find(received, "SCAN-UNO")?;
+    let second = t.studio.engine.find(received, "SCAN-DUE")?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_eq!(first[0].page, 1);
+    assert_eq!(second[0].page, 2);
+    assert!(t
+        .studio
+        .engine
+        .fields(received, 0)?
+        .iter()
+        .any(|field| field.name == "codice" && field.value == "IT-042"));
+    assert_eq!(pdf_page_rotation(received, 4)?, 90);
+    assert!(t.studio.current().history.can_undo());
+
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert_eq!(
+        t.studio
+            .engine
+            .page_count(t.studio.current().history.current())?,
+        2
+    );
+    assert!(
+        !t.studio.current().history.can_undo(),
+        "L'acquisizione deve essere un unico passaggio della cronologia"
+    );
+    assert!(Arc::ptr_eq(&other, t.studio.docs[0].history.current()));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn acquisizione_foto_multiple_diventano_oggetti_modificabili_senza_sovrascriversi() -> Result<()> {
+    use continuity::{Delivery, Payload, Target};
+    let mut t = acquisition_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    let target = Target {
+        document: t.studio.current().id,
+        page: 0,
+        revision: t.studio.current().revision,
+    };
+    let other = t.studio.docs[0].history.current().clone();
+    let image = acquisition_image();
+    let first_pixels = image.to_rgb8();
+    let initial_objects = t.studio.engine.object_count(&original, 0)?;
+    t.studio.action(&t.ctx, Action::Switch(0))?;
+
+    t.studio.apply_acquisition(
+        &t.ctx,
+        Delivery {
+            target,
+            result: Ok(Payload::Image(image)),
+        },
+    )?;
+    t.ok();
+    assert_eq!(t.studio.current().id, target.document);
+    assert_eq!(t.studio.current().page, target.page);
+    assert_eq!(t.studio.docs.len(), 2);
+    assert!(
+        t.studio.ui.draw.is_empty(),
+        "La foto deve essere già nel PDF, non soltanto in attesa di posizionamento"
+    );
+    assert!(t.studio.current().dirty());
+    let first_snapshot = t.studio.current().history.current().clone();
+    assert!(!Arc::ptr_eq(&original, &first_snapshot));
+    assert_eq!(
+        t.studio.engine.object_count(&first_snapshot, 0)?,
+        initial_objects + 1
+    );
+    let first_images = t.studio.engine.images(&first_snapshot, 0)?;
+    assert_eq!(first_images.len(), 1);
+    assert_eq!(first_images[0].to_rgb8(), first_pixels);
+    let selected = t
+        .studio
+        .selected
+        .as_ref()
+        .ok_or("La foto acquisita deve essere selezionata e spostabile")?;
+    assert_eq!(selected.count(), 1);
+    let preview = t.studio.engine.preview(&first_snapshot, 0)?;
+    assert!(!preview.read_only);
+    let item = &preview.items[selected.indices()[0]];
+    assert!(matches!(item.kind, Kind::Image));
+    let [left, bottom, right, top] = item.bounds;
+    assert!(((right - left) - 8.).abs() < 0.01);
+    assert!(((top - bottom) - 6.).abs() < 0.01);
+    assert!(((left + right) * 0.5 - preview.points[0] * 0.5).abs() < 0.01);
+    assert!(((bottom + top) * 0.5 - preview.points[1] * 0.5).abs() < 0.01);
+    assert!(Arc::ptr_eq(&other, t.studio.docs[0].history.current()));
+
+    // Una seconda acquisizione può arrivare prima di spostare la prima foto.
+    // La nuova richiesta fotografa la revisione aggiornata dello stesso PDF.
+    let second_target = Target {
+        document: t.studio.current().id,
+        page: t.studio.current().page,
+        revision: t.studio.current().revision,
+    };
+    assert_ne!(second_target.revision, target.revision);
+    let second_image = DynamicImage::ImageRgb8(::image::RgbImage::from_pixel(
+        5,
+        11,
+        ::image::Rgb([14, 150, 210]),
+    ));
+    let second_pixels = second_image.to_rgb8();
+    t.studio.action(&t.ctx, Action::Switch(0))?;
+    t.studio.apply_acquisition(
+        &t.ctx,
+        Delivery {
+            target: second_target,
+            result: Ok(Payload::Image(second_image)),
+        },
+    )?;
+    t.ok();
+    assert_eq!(t.studio.current().id, target.document);
+    assert_eq!(t.studio.docs.len(), 2);
+    let document = t.studio.current().history.current();
+    assert_eq!(
+        t.studio.engine.object_count(document, 0)?,
+        initial_objects + 2
+    );
+    let images = t.studio.engine.images(document, 0)?;
+    assert_eq!(images.len(), 2);
+    assert!(
+        images.iter().any(|image| image.to_rgb8() == first_pixels),
+        "La prima acquisizione è stata sovrascritta"
+    );
+    assert!(images.iter().any(|image| image.to_rgb8() == second_pixels));
+    let selected = t
+        .studio
+        .selected
+        .as_ref()
+        .ok_or("La seconda foto acquisita deve essere selezionata")?;
+    assert_eq!(selected.count(), 1);
+    assert!(matches!(
+        t.studio.view.as_ref().unwrap().items[selected.indices()[0]].kind,
+        Kind::Image
+    ));
+    assert!(Arc::ptr_eq(&other, t.studio.docs[0].history.current()));
+
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(
+        &first_snapshot,
+        t.studio.current().history.current()
+    ));
+    assert_eq!(
+        t.studio
+            .engine
+            .images(t.studio.current().history.current(), 0)?
+            .len(),
+        1
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+    assert!(Arc::ptr_eq(&other, t.studio.docs[0].history.current()));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn acquisizione_tardiva_si_conserva_in_un_nuovo_pdf_se_la_destinazione_non_e_piu_valida(
+) -> Result<()> {
+    use continuity::{Delivery, Payload, Target};
+    for closed in [true, false] {
+        let mut t = acquisition_pilot()?;
+        let target = Target {
+            document: t.studio.current().id,
+            page: 0,
+            revision: t.studio.current().revision,
+        };
+        let scan = acquisition_scan(&t.studio.engine)?;
+        let image = acquisition_image();
+        let pixels = image.to_rgb8();
+        if closed {
+            // La fixture elimina la scheda senza aprire una conferma di chiusura.
+            t.studio.docs.remove(1);
+            t.studio.refresh(&t.ctx, 0, 0)?;
+        } else {
+            let changed = t.studio.engine.replace_text(
+                t.studio.current().history.current(),
+                0,
+                "Roma",
+                "Genova",
+            )?;
+            t.studio
+                .change(&t.ctx, changed, "Modifica avvenuta durante l'acquisizione")?;
+            assert_ne!(t.studio.current().revision, target.revision);
+            t.studio.action(&t.ctx, Action::Switch(0))?;
+        }
+        let survivors: Vec<_> = t
+            .studio
+            .docs
+            .iter()
+            .map(|doc| (doc.id, doc.history.current().clone()))
+            .collect();
+        let count = t.studio.docs.len();
+        let payload = if closed {
+            Payload::Image(image)
+        } else {
+            Payload::Pdf(scan.to_vec())
+        };
+        t.studio.apply_acquisition(
+            &t.ctx,
+            Delivery {
+                target,
+                result: Ok(payload),
+            },
+        )?;
+        t.ok();
+        assert_eq!(t.studio.docs.len(), count + 1);
+        assert_ne!(t.studio.current().id, target.document);
+        assert!(t.studio.current().needs_save);
+        assert!(
+            t.studio.current().dirty(),
+            "L'acquisizione va segnalata da salvare anche senza modifica successiva"
+        );
+        assert!(!t.studio.current().history.can_undo());
+        for (id, before) in survivors {
+            let doc = t
+                .studio
+                .docs
+                .iter()
+                .find(|doc| doc.id == id)
+                .ok_or("Scheda precedente persa")?;
+            assert!(
+                Arc::ptr_eq(&before, doc.history.current()),
+                "Una risposta tardiva non deve alterare altri documenti"
+            );
+        }
+        let captured = t.studio.current().history.current();
+        if closed {
+            assert_eq!(t.studio.engine.page_count(captured)?, 1);
+            let images = t.studio.engine.images(captured, 0)?;
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0].to_rgb8(), pixels);
+        } else {
+            assert_eq!(captured.as_ref(), scan.as_ref());
+            assert_eq!(t.studio.engine.find(captured, "SCAN-UNO")?.len(), 1);
+            assert_eq!(t.studio.engine.find(captured, "SCAN-DUE")?.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+fn word_bar_pilot() -> Result<Pilot> {
+    let mut t = Pilot {
+        ctx: Context::default(),
+        studio: Studio::new(Engine::load(&library()?)?, true, None),
+        time: 1.,
+    };
+    t.frame(vec![]);
+    t.frame(vec![]);
+    assert_eq!(t.studio.active, 1);
+    assert_eq!(t.studio.ui.tab, 3);
+    assert!(
+        t.ctx
+            .data(|d| d.get_temp::<Pos2>(Id::new(("comando-testo", "B"))))
+            .is_some(),
+        "La barra Carattere deve essere disponibile anche prima di aprire un editor"
+    );
+    Ok(t)
+}
+
+fn word_text_index(t: &Pilot, text: &str) -> Result<usize> {
+    let page = t
+        .studio
+        .engine
+        .preview(t.studio.current().history.current(), 0)?;
+    page.items
+        .iter()
+        .position(|item| matches!(&item.kind, Kind::Text(value) if value == text))
+        .ok_or_else(|| format!("Riga {text:?} assente dal PDF").into())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn barra_word_formatta_la_riga_selezionata_in_un_solo_annulla() -> Result<()> {
+    let mut t = word_bar_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    let original_style = t.studio.engine.style_at(&original, 0, 6)?;
+    assert_eq!(original_style.size, 21.);
+    assert!(!original_style.face.bold());
+    t.studio.action(&t.ctx, Action::Pick(6, false))?;
+    t.frame(vec![]);
+    assert!(t.studio.selected.is_some());
+    assert!(
+        t.studio.edit.is_none(),
+        "Il clic semplice non deve aprire l’editor"
+    );
+
+    t.tool("B");
+    t.ok();
+    assert!(
+        t.studio.edit.is_some(),
+        "Il comando B deve aprire la modifica della riga selezionata"
+    );
+    assert!(t.studio.ui.style.face.bold());
+    t.tool("underline");
+    t.tool("font-grow");
+    t.ok();
+    assert!(t.studio.edit.as_ref().unwrap().marks[2]);
+    assert_eq!(t.studio.ui.style.size, 22.);
+    assert!(
+        Arc::ptr_eq(&original, t.studio.current().history.current()),
+        "Le scelte della barra non devono creare revisioni prima della conferma"
+    );
+    assert!(!t.studio.current().history.can_undo());
+
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    let index = word_text_index(&t, "Roma")?;
+    let styled = t.studio.current().history.current();
+    let style = t.studio.engine.style_at(styled, 0, index)?;
+    assert!(style.face.bold());
+    assert_eq!(style.size, 22.);
+    assert_eq!(
+        t.studio.engine.line_geometry(styled, 0, index)?.marks,
+        [false, false, true]
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(
+        !t.studio.current().history.can_undo(),
+        "La formattazione deve essere un’unica operazione"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn barra_word_prepara_lo_stile_per_una_nuova_riga() -> Result<()> {
+    let mut t = word_bar_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    let other_document = t.studio.docs[0].history.current().clone();
+    let original_count = t.studio.engine.object_count(&original, 0)?;
+    assert!(t.studio.selected.is_none());
+    assert!(t.studio.edit.is_none());
+    t.tool("B");
+    t.tool("underline");
+    t.ok();
+    let prepared = t.studio.ui.style;
+    assert!(prepared.face.bold());
+    assert_eq!(t.studio.ui.next_marks, [false, false, true]);
+    assert!(
+        t.studio.edit.is_none(),
+        "Preparare uno stile non deve creare una riga"
+    );
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+
+    t.studio.action(&t.ctx, Action::AddText([60., 160.]))?;
+    t.frame(vec![]);
+    t.frame(vec![Event::Text("Nuova città di Forlì".into())]);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.shortcut(Key::Enter, Modifiers::NONE);
+    t.ok();
+    assert!(t.studio.edit.is_none());
+    let index = word_text_index(&t, "Nuova città di Forlì")?;
+    let current = t.studio.current().history.current();
+    assert_eq!(
+        t.studio.engine.object_count(current, 0)?,
+        original_count + 1
+    );
+    let applied = t.studio.engine.style_at(current, 0, index)?;
+    assert!(applied.face.bold());
+    assert_eq!(applied.size, prepared.size);
+    assert_eq!(
+        t.studio.engine.line_geometry(current, 0, index)?.marks,
+        [false, false, true]
+    );
+    assert!(Arc::ptr_eq(
+        &other_document,
+        t.studio.docs[0].history.current()
+    ));
+
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    assert!(!t.studio.current().history.can_undo());
+    assert!(t
+        .studio
+        .engine
+        .find(t.studio.current().history.current(), "Nuova città di Forlì")?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn classico_e_vetro_conservano_tutte_le_barre_e_i_controlli() -> Result<()> {
+    fn frame_at(pilot: &mut Pilot, width: f32) {
+        pilot.time += 0.035;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 930.))),
+            time: Some(pilot.time),
+            ..Default::default()
+        };
+        let _ = pilot.ctx.run(input, |ctx| pilot.studio.draw(ctx));
+    }
+    fn snapshot(pilot: &mut Pilot, mode: appearance::ThemeMode, width: f32) -> Vec<(String, Rect)> {
+        pilot.studio.ui.appearance.set_mode(mode).unwrap();
+        for _ in 0..3 {
+            frame_at(pilot, width);
+        }
+        pilot.ok();
+        appearance::layout(&pilot.ctx)
+    }
+    let mut pilot = gesture_pilot()?;
+    for width in [1440., 1100., 2560.] {
+        for (tab, module) in MODULES.iter().enumerate() {
+            pilot.studio.action(&pilot.ctx, Action::Tab(tab))?;
+            let original = pilot.studio.current().history.current().clone();
+            let classic = snapshot(&mut pilot, appearance::ThemeMode::Classic, width);
+            let glass = snapshot(&mut pilot, appearance::ThemeMode::Glass, width);
+            assert!(
+                classic.len() > 25,
+                "Copertura incompleta della scheda {}",
+                module
+            );
+            assert_eq!(
+                classic, glass,
+                "Nomi, ordine o riquadri modificati: {} a {width}px",
+                module
+            );
+            assert!(Arc::ptr_eq(
+                &original,
+                pilot.studio.current().history.current()
+            ));
+        }
+    }
+    // Anche i campi del pannello immagine e la barra contestuale restano fermi.
+    let mut picture = image_test_pilot()?;
+    let image = image_test_picture();
+    picture.studio.insert_image(
+        &picture.ctx,
+        &image,
+        studio_pdf::image_layout::ImageInfo::from_image(&image),
+    )?;
+    for width in [1440., 1100., 2560.] {
+        let classic = snapshot(&mut picture, appearance::ThemeMode::Classic, width);
+        assert!(classic.iter().any(|(name, _)| name == "Larghezza immagine"));
+        let glass = snapshot(&mut picture, appearance::ThemeMode::Glass, width);
+        assert_eq!(classic, glass, "Pannello immagine modificato a {width}px");
+    }
+    Ok(())
+}

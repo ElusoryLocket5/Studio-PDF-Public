@@ -1,0 +1,478 @@
+//! Nucleo del prototipo. Tutte le modifiche sono eseguite su copie in memoria.
+use pdfium_render::prelude::*;
+mod arrange;
+mod font_resources;
+pub mod fonts;
+pub mod image_layout;
+mod office;
+mod operations;
+pub mod photo;
+pub use arrange::Arrangement;
+mod overlays;
+pub use office::Office;
+pub mod crypto;
+pub mod esign;
+pub mod measure;
+pub mod security;
+mod signatures;
+mod structure;
+pub use operations::*;
+use std::{error::Error, fs, io::Write, path::Path, sync::Arc};
+use structure::line_marks::Lines;
+
+pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub type Snapshot = Arc<[u8]>;
+
+pub struct Engine(
+    Pdfium,
+    std::cell::RefCell<std::collections::HashMap<[u8; 32], String>>,
+);
+
+/// Selezione di oggetti interi, in punti PDF con origine in basso a sinistra.
+/// Gli indici appartengono solo alla versione immutabile che li ha prodotti.
+/// Il contenuto completo resta privato al processo, mai negli appunti di sistema.
+#[derive(Clone)]
+pub struct Selection {
+    snapshot: Snapshot,
+    page: i32,
+    indices: Vec<usize>,
+}
+
+impl Selection {
+    pub fn count(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+}
+
+#[derive(Debug)]
+pub enum Kind {
+    Text(String),
+    Image,
+    Path,
+    Other,
+}
+
+pub struct Item {
+    pub kind: Kind,
+    pub bounds: [f32; 4],
+    pub font: Option<(String, f32)>,
+}
+
+pub struct Preview {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+    pub points: [f32; 2],
+    pub pages: i32,
+    pub items: Vec<Item>,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Offset {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Engine {
+    pub fn load(library: &Path) -> Result<Self> {
+        let path = library.canonicalize()?;
+        let pdfium = match Pdfium::bind_to_library(path) {
+            Ok(bindings) => Pdfium::new(bindings),
+            Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Pdfium::default(),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self(pdfium, Default::default()))
+    }
+
+    fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
+        use sha2::{Digest, Sha256};
+        let key: [u8; 32] = Sha256::digest(bytes).into();
+        let password = self.1.borrow().get(&key).cloned();
+        Ok(self
+            .0
+            .load_pdf_from_byte_slice(bytes, password.as_deref())?)
+    }
+
+    pub fn authenticate(&self, bytes: &[u8], password: &str) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        self.0.load_pdf_from_byte_slice(bytes, Some(password))?;
+        self.1
+            .borrow_mut()
+            .insert(Sha256::digest(bytes).into(), password.into());
+        Ok(())
+    }
+
+    pub fn forget_password(&self, bytes: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let key: [u8; 32] = Sha256::digest(bytes).into();
+        self.1.borrow_mut().remove(&key);
+    }
+
+    fn editable<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
+        let doc = self.open(bytes)?;
+        if !doc.signatures().is_empty()
+            || doc
+                .permissions()
+                .security_handler_revision()
+                .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected)
+        {
+            return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
+        }
+        if let Some(prepared) = font_resources::prepare(bytes)? {
+            drop(doc);
+            Ok(self.0.load_pdf_from_byte_vec(prepared, None)?)
+        } else {
+            Ok(doc)
+        }
+    }
+
+    pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
+        let doc = self.open(bytes)?;
+        let pages = doc.pages().len();
+        if !(0..pages).contains(&page) {
+            return Err("Pagina assente.".into());
+        }
+        let p = doc.pages().get(page)?;
+        let points = [p.width().value, p.height().value];
+        if !points.iter().all(|v| v.is_finite() && *v > 0.) {
+            return Err("Dimensioni di pagina non valide.".into());
+        }
+        // Per ora la finestra gestisce interazioni solo con origine (0, 0) e assi normali.
+        let simple_box = |b: PdfPageBoundaryBox| {
+            b.bounds.left().value == 0.
+                && b.bounds.bottom().value == 0.
+                && b.bounds.right().value == points[0]
+                && b.bounds.top().value == points[1]
+        };
+        let read_only = p.rotation()? != PdfPageRenderRotation::None
+            || !p.boundaries().media().is_ok_and(simple_box)
+            || p.boundaries().crop().is_ok_and(|b| !simple_box(b))
+            || !doc.signatures().is_empty()
+            || doc
+                .permissions()
+                .security_handler_revision()
+                .map_or(true, |r| r != PdfSecurityHandlerRevision::Unprotected);
+        let mut items = Vec::new();
+        if !read_only {
+            for o in p.objects().iter() {
+                let r = o.bounds()?.to_rect();
+                let kind = match o.object_type() {
+                    PdfPageObjectType::Image => Kind::Image,
+                    PdfPageObjectType::Text => Kind::Text(o.as_text_object().unwrap().text()),
+                    PdfPageObjectType::Path => Kind::Path,
+                    _ => Kind::Other,
+                };
+                items.push(Item {
+                    kind,
+                    font: o
+                        .as_text_object()
+                        .map(|t| (t.font().name(), t.scaled_font_size().value)),
+                    bounds: [
+                        r.left().value,
+                        r.bottom().value,
+                        r.right().value,
+                        r.top().value,
+                    ],
+                });
+            }
+        }
+        let (size, rgba) = Self::display_bitmap(&p)?;
+        Ok(Preview {
+            size,
+            rgba,
+            points,
+            pages,
+            items,
+            read_only,
+        })
+    }
+
+    fn display_bitmap(p: &PdfPage<'_>) -> Result<([usize; 2], Vec<u8>)> {
+        let bitmap = p.render_with_config(
+            &PdfRenderConfig::new()
+                .set_target_width(1654)
+                .set_maximum_height(2048)
+                .render_form_data(true),
+        )?;
+        Ok((
+            [bitmap.width() as usize, bitmap.height() as usize],
+            bitmap.as_rgba_bytes(),
+        ))
+    }
+
+    /// La bozza usa lo stesso renderer e la stessa risoluzione della pagina definitiva.
+    pub fn draft_bitmap(&self, bytes: &[u8], page: i32) -> Result<([usize; 2], Vec<u8>)> {
+        let doc = self.open(bytes)?;
+        let p = doc.pages().get(page)?;
+        Self::display_bitmap(&p)
+    }
+
+    pub fn select_item(&self, snapshot: &Snapshot, page: i32, index: usize) -> Result<Selection> {
+        if page < 0 {
+            return Err("Pagina non valida.".into());
+        }
+        let doc = self.open(snapshot)?;
+        if !doc.permissions().can_extract_text_and_graphics()? {
+            return Err("Il documento non consente la copia.".into());
+        }
+        let source = doc.pages().get(page)?;
+        let object = source.objects().get(index)?;
+        if !matches!(
+            object.object_type(),
+            PdfPageObjectType::Image | PdfPageObjectType::Text | PdfPageObjectType::Path
+        ) {
+            return Err("Tipo di oggetto non supportato.".into());
+        }
+        Ok(Selection {
+            snapshot: snapshot.clone(),
+            page,
+            indices: vec![index],
+        })
+    }
+
+    pub fn replace_text(&self, bytes: &[u8], page: i32, from: &str, to: &str) -> Result<Snapshot> {
+        if page < 0 || from.is_empty() || to.is_empty() || to.contains(['\n', '\r', '\0']) {
+            return Err("Pagina o testo non valido per la sostituzione su una riga.".into());
+        }
+        let doc = self.editable(bytes)?;
+        let mut target = doc.pages().get(page)?;
+        let mut matches = target
+            .objects()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.as_text_object().is_some_and(|text| text.text() == from));
+        let (index, mut object) = matches
+            .next()
+            .ok_or("Testo non trovato come singolo oggetto.")?;
+        if matches.next().is_some() {
+            return Err("Esistono più oggetti con lo stesso testo.".into());
+        }
+        let lines = Lines::capture(&target, &[index])?;
+        let text = object.as_text_object_mut().ok_or("Oggetto non testuale.")?;
+        // T1: con un sottoinsieme Vera la rilettura tramite PDFium restituiva
+        // gli accenti corretti, mentre Poppler mostrava due quadratini.
+        // Finché non si controlla la mappa dei glifi, ammettiamo soltanto
+        // caratteri ASCII già osservati nello stesso oggetto incorporato.
+        if text.font().is_embedded()? && to.chars().any(|c| !c.is_ascii() || !from.contains(c)) {
+            return Err(
+                "Caratteri non verificabili nel font incorporato. Modifica scartata.".into(),
+            );
+        }
+        let occurrences = |p: &PdfPage<'_>, s: &str| {
+            p.objects()
+                .iter()
+                .filter(|o| o.as_text_object().is_some_and(|t| t.text() == s))
+                .count()
+        };
+        let expected = occurrences(&target, to) + 1;
+        text.set_text(to)?;
+        drop(object);
+        target.regenerate_content()?;
+        let bytes = font_resources::restore(doc.save_to_bytes()?)?;
+        // Un font incorporato parzialmente potrebbe perdere caratteri in scrittura.
+        let check = self.open(&bytes)?;
+        let saved = check.pages().get(page)?;
+        if occurrences(&saved, to) != expected || occurrences(&saved, from) != 0 {
+            return Err(
+                "Il testo riletto è diverso da quello richiesto. Modifica scartata.".into(),
+            );
+        }
+        lines.follow(self, Arc::from(bytes.as_slice()), page)
+    }
+
+    pub fn select(&self, snapshot: &Snapshot, page: i32, rect: [f32; 4]) -> Result<Selection> {
+        let [left, bottom, right, top] = rect;
+        if page < 0 || !rect.iter().all(|v| v.is_finite()) || left >= right || bottom >= top {
+            return Err("Selezione non valida.".into());
+        }
+        let doc = self.open(snapshot)?;
+        if !doc.permissions().can_extract_text_and_graphics()? {
+            return Err("Il documento non consente la copia.".into());
+        }
+        let source = doc.pages().get(page)?;
+        let area = PdfRect::new_from_values(bottom, left, top, right);
+        let mut indices = vec![];
+        for (index, object) in source.objects().iter().enumerate() {
+            if object.bounds()?.to_rect().does_overlap(&area) {
+                match object.object_type() {
+                    PdfPageObjectType::Image
+                    | PdfPageObjectType::Text
+                    | PdfPageObjectType::Path => indices.push(index),
+                    _ => {
+                        return Err("La selezione include un tipo di oggetto non supportato.".into())
+                    }
+                }
+            }
+        }
+        if indices.is_empty() {
+            return Err("Nessun oggetto nella selezione.".into());
+        }
+        Ok(Selection {
+            snapshot: snapshot.clone(),
+            page,
+            indices,
+        })
+    }
+
+    /// Importa la pagina in coda, trasferisce gli oggetti nello stesso documento
+    /// e rimuove la pagina provvisoria. Evita un unico Form XObject per il gruppo.
+    pub fn paste(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        selection: &Selection,
+        offset: Offset,
+    ) -> Result<Snapshot> {
+        let source = self.open(&selection.snapshot)?;
+        if !source.permissions().can_extract_text_and_graphics()? {
+            return Err("Il documento non consente la copia.".into());
+        }
+        let mut copy = lopdf::Document::load_mem(&selection.snapshot)?;
+        let prepared = if copy.is_encrypted() {
+            use sha2::{Digest, Sha256};
+            let key: [u8; 32] = Sha256::digest(&selection.snapshot).into();
+            let password = self.1.borrow().get(&key).cloned().unwrap_or_default();
+            copy.decrypt(&password)?;
+            let mut plain = Vec::new();
+            copy.save_to(&mut plain)?;
+            font_resources::prepare(&plain)?
+        } else {
+            font_resources::prepare(&selection.snapshot)?
+        };
+        let source = if let Some(prepared) = prepared {
+            self.0.load_pdf_from_byte_vec(prepared, None)?
+        } else {
+            source
+        };
+        let mut doc = self.editable(bytes)?;
+        let n = doc.pages().len();
+        if !(0..n).contains(&page) || !offset.x.is_finite() || !offset.y.is_finite() {
+            return Err("Destinazione non valida.".into());
+        }
+        doc.pages_mut()
+            .copy_page_from_document(&source, selection.page, n)?;
+        let mut temp = doc.pages().get(n)?;
+        let mut dest = doc.pages().get(page)?;
+        let count = dest.objects().len();
+        temp.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        dest.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        // Conservare l'ordine di disegno anche quando si staccano più oggetti.
+        let mut objects = selection
+            .indices
+            .iter()
+            .map(|&i| temp.objects().get(i))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for object in &mut objects {
+            object.move_to_page(&mut dest)?;
+            object.translate(PdfPoints::new(offset.x), PdfPoints::new(offset.y))?;
+        }
+        drop(objects);
+        dest.regenerate_content()?;
+        drop(dest);
+        temp.delete()?;
+        let result = font_resources::restore(doc.save_to_bytes()?)?;
+        let check = self.open(&result)?;
+        if check.pages().len() != n
+            || check.pages().get(page)?.objects().len() != count + selection.count()
+        {
+            return Err(
+                "Gli oggetti non sono stati mantenuti distinti dopo il salvataggio.".into(),
+            );
+        }
+        self.copy_line_marks(selection, Arc::from(result.as_slice()), page, count)
+    }
+
+    pub fn move_image(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        index: usize,
+        delta: Offset,
+    ) -> Result<Snapshot> {
+        if page < 0 || !delta.x.is_finite() || !delta.y.is_finite() {
+            return Err("Spostamento non valido.".into());
+        }
+        let doc = self.editable(bytes)?;
+        let mut dest = doc.pages().get(page)?;
+        let mut image = dest.objects().get(index)?;
+        if image.object_type() != PdfPageObjectType::Image {
+            return Err("L'oggetto richiesto non è un'immagine.".into());
+        }
+        image.translate(PdfPoints::new(delta.x), PdfPoints::new(delta.y))?;
+        drop(image);
+        dest.regenerate_content()?;
+        self.checked(doc.save_to_bytes()?, doc.pages().len())
+    }
+
+    pub fn object_count(&self, bytes: &[u8], page: i32) -> Result<usize> {
+        if page < 0 {
+            return Err("Indice pagina negativo.".into());
+        }
+        let doc = self.open(bytes)?;
+        let p = doc.pages().get(page)?;
+        Ok(p.objects().len())
+    }
+}
+
+/// Cronologia separata per documento. Una modifica fallita non crea una revisione.
+pub struct History {
+    current: Snapshot,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+}
+
+impl History {
+    pub fn new(current: Snapshot) -> Self {
+        Self {
+            current,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    pub fn current(&self) -> &Snapshot {
+        &self.current
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn apply(&mut self, next: Snapshot) {
+        self.undo.push(std::mem::replace(&mut self.current, next));
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        self.redo
+            .push(std::mem::replace(&mut self.current, previous));
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.current, next));
+        true
+    }
+
+    pub fn save_copy(&self, path: &Path) -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)?;
+        file.write_all(&self.current)?;
+        file.sync_all()?;
+        Ok(())
+    }
+}

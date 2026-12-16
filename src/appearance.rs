@@ -1,0 +1,632 @@
+//! Aspetto della sola interfaccia: nessuna modifica a misure, ordine o contenuti PDF.
+use eframe::egui::{
+    self, epaint, pos2, Color32, Context, CornerRadius, Id, Painter, Rect, Stroke, StrokeKind,
+    Visuals,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use studio_pdf::Result;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ThemeMode {
+    #[default]
+    Classic,
+    Glass,
+}
+
+impl ThemeMode {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classico",
+            Self::Glass => "Liquid Glass",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    schema: u8,
+    theme: ThemeMode,
+}
+
+pub(super) struct Preferences {
+    mode: ThemeMode,
+    path: Option<PathBuf>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self::load(false, true)
+    }
+}
+
+fn regions_id() -> Id {
+    Id::new("studio-pdf-glass-regions")
+}
+
+pub(super) fn begin_frame(ctx: &Context) {
+    ctx.data_mut(|data| data.insert_temp(regions_id(), Vec::<super::glass::Region>::new()));
+    #[cfg(test)]
+    ctx.data_mut(|data| data.insert_temp(layout_id(), Vec::<(String, egui::Rect)>::new()));
+}
+
+pub(super) fn record_region(
+    ctx: &Context,
+    rect: egui::Rect,
+    radius: f32,
+    role: super::glass::Role,
+) {
+    if rect.is_positive() {
+        ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<Vec<super::glass::Region>>(regions_id())
+                .push(super::glass::Region { rect, radius, role });
+        });
+    }
+}
+
+pub(super) fn regions(ctx: &Context) -> Vec<super::glass::Region> {
+    ctx.data(|data| data.get_temp(regions_id()).unwrap_or_default())
+}
+
+#[cfg(test)]
+fn layout_id() -> Id {
+    Id::new("studio-pdf-layout-proof")
+}
+
+#[cfg(test)]
+pub(super) fn record_layout(ctx: &Context, label: &str, rect: egui::Rect) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(layout_id())
+            .push((label.to_owned(), rect));
+    });
+}
+
+#[cfg(test)]
+pub(super) fn layout(ctx: &Context) -> Vec<(String, egui::Rect)> {
+    ctx.data(|data| data.get_temp(layout_id()).unwrap_or_default())
+}
+
+impl Preferences {
+    /// La disponibilità del vero materiale è determinata dal livello AppKit.
+    /// Test e acquisizioni automatiche non leggono né scrivono le preferenze utente.
+    pub(super) fn load(glass_available: bool, isolated: bool) -> Self {
+        let default = if glass_available {
+            ThemeMode::Glass
+        } else {
+            ThemeMode::Classic
+        };
+        let path = if isolated || cfg!(test) || env::var_os("STUDIO_TEST_SCREENSHOTS").is_some() {
+            None
+        } else {
+            preference_path()
+        };
+        let mode = path.as_deref().and_then(read_mode).unwrap_or(default);
+        Self { mode, path }
+    }
+
+    pub(super) fn mode(&self) -> ThemeMode {
+        self.mode
+    }
+
+    /// Il cambio diventa corrente soltanto dopo un salvataggio riuscito.
+    pub(super) fn set_mode(&mut self, mode: ThemeMode) -> Result<()> {
+        if self.mode == mode {
+            return Ok(());
+        }
+        if let Some(path) = &self.path {
+            save_mode(path, mode)?;
+        }
+        self.mode = mode;
+        Ok(())
+    }
+}
+
+fn preference_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let directory =
+        PathBuf::from(env::var_os("HOME")?).join("Library/Application Support/Studio PDF");
+    #[cfg(target_os = "windows")]
+    let directory = PathBuf::from(env::var_os("APPDATA")?).join("Studio PDF");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let directory = PathBuf::from(env::var_os("HOME")?).join(".config/studio-pdf");
+    Some(directory.join("appearance.json"))
+}
+
+fn read_mode(path: &Path) -> Option<ThemeMode> {
+    if fs::metadata(path).ok()?.len() > 4096 {
+        return None;
+    }
+    let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (saved.schema == 1).then_some(saved.theme)
+}
+
+fn save_mode(path: &Path, mode: ThemeMode) -> Result<()> {
+    let directory = path.parent().ok_or("Cartella delle preferenze assente.")?;
+    fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let temporary = directory.join(format!(".appearance-{}-{stamp}.tmp", std::process::id()));
+    let write = || -> Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let saved = Saved {
+            schema: 1,
+            theme: mode,
+        };
+        file.write_all(&serde_json::to_vec_pretty(&saved)?)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub(super) toolbar: Color32,
+    pub(super) ribbon: Color32,
+    pub(super) panel: Color32,
+    pub(super) sidebar: Color32,
+    pub(super) status: Color32,
+    pub(super) input: Color32,
+    pub(super) hover: Color32,
+    pub(super) selected: Color32,
+    pub(super) text: Color32,
+    pub(super) secondary_text: Color32,
+    pub(super) edge: Color32,
+    pub(super) canvas: Color32,
+}
+
+impl Palette {
+    /// Le basi sono sempre opache. `opaque` riduce i riflessi per l'accessibilità
+    /// o in assenza del materiale nativo, senza mostrare il desktop in alcun caso.
+    pub(super) fn for_mode(mode: ThemeMode, opaque: bool) -> Self {
+        if mode == ThemeMode::Classic {
+            return Self {
+                toolbar: if cfg!(target_os = "macos") {
+                    Color32::from_rgb(245, 245, 247)
+                } else {
+                    Color32::from_rgb(10, 14, 19)
+                },
+                ribbon: Color32::WHITE,
+                panel: Color32::WHITE,
+                sidebar: Color32::WHITE,
+                status: Color32::WHITE,
+                input: Color32::WHITE,
+                hover: Color32::from_rgb(224, 233, 244),
+                selected: Color32::from_rgb(231, 239, 250),
+                text: Color32::from_rgb(27, 35, 43),
+                secondary_text: Color32::from_rgb(76, 86, 101),
+                edge: Color32::from_rgb(214, 218, 224),
+                canvas: Color32::from_rgb(239, 241, 244),
+            };
+        }
+        let material = if opaque {
+            Color32::from_rgb(243, 246, 250)
+        } else {
+            // Optical rims and highlights provide the Glass appearance. The
+            // solid cool base never reveals the desktop or other windows.
+            Color32::from_rgb(248, 252, 255)
+        };
+        Self {
+            toolbar: material,
+            ribbon: material,
+            panel: material,
+            sidebar: material,
+            status: material,
+            input: Color32::from_rgb(250, 253, 255),
+            hover: Color32::from_rgba_unmultiplied(195, 226, 251, if opaque { 255 } else { 142 }),
+            selected: Color32::from_rgba_unmultiplied(
+                157,
+                207,
+                249,
+                if opaque { 255 } else { 150 },
+            ),
+            text: Color32::from_rgb(12, 25, 40),
+            secondary_text: Color32::from_rgb(24, 31, 38),
+            edge: Color32::from_rgba_unmultiplied(255, 255, 255, if opaque { 255 } else { 204 }),
+            canvas: Color32::from_rgb(239, 242, 247),
+        }
+    }
+}
+
+fn state_id() -> Id {
+    Id::new("studio-pdf-appearance")
+}
+
+pub(super) fn current(ctx: &Context) -> ThemeMode {
+    ctx.data(|data| {
+        data.get_temp::<(ThemeMode, bool)>(state_id())
+            .unwrap_or((ThemeMode::Classic, true))
+            .0
+    })
+}
+
+pub(super) fn palette(ctx: &Context) -> Palette {
+    let (mode, opaque) = ctx.data(|data| {
+        data.get_temp::<(ThemeMode, bool)>(state_id())
+            .unwrap_or((ThemeMode::Classic, true))
+    });
+    Palette::for_mode(mode, opaque)
+}
+
+/// Il tema Classico conserva esattamente ogni colore originario del chiamante.
+pub(super) fn color(ctx: &Context, classic: Color32, glass: Color32) -> Color32 {
+    if current(ctx) == ThemeMode::Glass {
+        glass
+    } else {
+        classic
+    }
+}
+
+/// Paint-only optical edge. It never allocates space or creates a hit target.
+/// Classico emits no extra shapes; accessibility's opaque fallback has no sheen.
+pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
+    if current(p.ctx()) != ThemeMode::Glass || !rect.is_positive() {
+        return;
+    }
+    let opaque = p.ctx().data(|data| {
+        data.get_temp::<(ThemeMode, bool)>(state_id())
+            .is_none_or(|(_, opaque)| opaque)
+    });
+    let radius = radius
+        .min(rect.height() * 0.5)
+        .min(rect.width() * 0.5)
+        .max(0.);
+    let corner = CornerRadius::same(radius.round() as u8);
+    if opaque {
+        p.rect_stroke(
+            rect,
+            corner,
+            Stroke::new(1_f32, Color32::from_rgb(181, 197, 213)),
+            StrokeKind::Inside,
+        );
+        return;
+    }
+    // The lower refracted rim and bright inner lip stay inside the supplied
+    // rectangle, so the existing command geometry and neighbouring text stay put.
+    p.rect_stroke(
+        rect,
+        corner,
+        Stroke::new(1_f32, Color32::from_rgba_unmultiplied(44, 85, 121, 55)),
+        StrokeKind::Inside,
+    );
+    if rect.width() > 1.6 && rect.height() > 1.6 {
+        p.rect_stroke(
+            rect.shrink(0.8),
+            corner,
+            Stroke::new(0.9_f32, Color32::from_white_alpha(192)),
+            StrokeKind::Inside,
+        );
+    }
+    let inset = radius.max(3.).min(rect.width() * 0.5);
+    if rect.width() > inset * 2. + 2. {
+        p.line_segment(
+            [
+                pos2(rect.left() + inset, rect.top() + 1.3),
+                pos2(rect.right() - inset, rect.top() + 1.3),
+            ],
+            Stroke::new(1.1_f32, Color32::from_white_alpha(230)),
+        );
+        p.line_segment(
+            [
+                pos2(rect.left() + inset, rect.bottom() - 1.2),
+                pos2(rect.right() - inset, rect.bottom() - 1.2),
+            ],
+            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(106, 188, 239, 97)),
+        );
+    }
+}
+
+/// A lens inside an existing control rectangle, without layout/style mutations.
+pub(super) fn glass_surface(p: &Painter, rect: Rect, radius: f32, fill: Color32) -> bool {
+    if current(p.ctx()) != ThemeMode::Glass {
+        return false;
+    }
+    if !rect.is_positive() {
+        return true;
+    }
+    let radius = radius
+        .min(rect.height() * 0.5)
+        .min(rect.width() * 0.5)
+        .max(0.);
+    p.rect_filled(rect, CornerRadius::same(radius.round() as u8), fill);
+    glass_edge(p, rect, radius);
+    true
+}
+
+pub(super) fn apply(ctx: &Context, mode: ThemeMode, classic: &Visuals, opaque: bool) {
+    let mut visuals = classic.clone();
+    if mode == ThemeMode::Glass {
+        let colors = Palette::for_mode(mode, opaque);
+        // Optical white rims belong to the decorative glass, not to form
+        // controls: on a light opaque surface they hide fields and checkboxes.
+        let control_edge = Color32::from_rgb(128, 142, 158);
+        let hover_edge = Color32::from_rgb(78, 110, 146);
+        let focus = Color32::from_rgb(0, 83, 166);
+        visuals.panel_fill = colors.panel;
+        // Finestre e menu mantengono un fondo leggibile anche fuori dalle regioni native.
+        visuals.window_fill = colors.panel;
+        visuals.extreme_bg_color = colors.input;
+        visuals.text_edit_bg_color = Some(colors.input);
+        visuals.faint_bg_color = Color32::from_rgb(235, 241, 248);
+        visuals.weak_text_color = Some(colors.secondary_text);
+        visuals.disabled_alpha = 0.65;
+        // TextEdit uses selection.stroke for its focused border; the app's
+        // Classic selection has white ink, which disappears around a field.
+        visuals.selection.bg_fill = Color32::from_rgb(210, 230, 251);
+        visuals.selection.stroke.color = focus;
+        visuals.text_cursor.stroke.color = focus;
+        visuals.window_corner_radius = CornerRadius::same(18);
+        visuals.menu_corner_radius = CornerRadius::same(15);
+        visuals.hyperlink_color = Color32::from_rgb(0, 30, 64);
+        visuals.window_stroke.color = colors.edge;
+        visuals.window_shadow = epaint::Shadow {
+            offset: [0, 8],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(24, 42, 64, 52),
+        };
+        visuals.popup_shadow = visuals.window_shadow;
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.fg_stroke.color = colors.text;
+            widget.bg_stroke.color = control_edge;
+            // egui's inactive light style has a zero-width frame. These frames
+            // are painted Inside and do not change widget allocation or hits.
+            widget.bg_stroke.width = widget.bg_stroke.width.max(1.);
+            // Compact controls, including checkbox boxes, retain distinct corners.
+            // The decorative toolbar capsules use glass_surface separately.
+            widget.corner_radius = CornerRadius::same(4);
+        }
+        visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(148, 160, 175);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(235, 240, 246);
+        visuals.widgets.hovered.bg_stroke.color = hover_edge;
+        visuals.widgets.active.bg_stroke.color = focus;
+        visuals.widgets.open.bg_stroke.color = focus;
+        visuals.widgets.inactive.bg_fill = colors.input;
+        visuals.widgets.inactive.weak_bg_fill = colors.input;
+        visuals.widgets.hovered.bg_fill = colors.hover;
+        visuals.widgets.hovered.weak_bg_fill = colors.hover;
+        visuals.widgets.active.bg_fill = colors.selected;
+        visuals.widgets.active.weak_bg_fill = colors.selected;
+        visuals.widgets.open.bg_fill = colors.selected;
+        visuals.widgets.open.weak_bg_fill = colors.selected;
+    }
+    // Non usare Style::default(): cambierebbe font, spaziature e dimensioni dei comandi.
+    ctx.style_mut(|style| style.visuals = visuals);
+    ctx.data_mut(|data| data.insert_temp(state_id(), (mode, opaque)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        [color.r(), color.g(), color.b()]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(channel, weight)| {
+                let value = f64::from(channel) / 255.;
+                weight
+                    * if value <= 0.04045 {
+                        value / 12.92
+                    } else {
+                        ((value + 0.055) / 1.055).powf(2.4)
+                    }
+            })
+            .sum()
+    }
+
+    fn contrast(first: Color32, second: Color32) -> f64 {
+        let (first, second) = (luminance(first), luminance(second));
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    fn over_opaque(foreground: Color32, background: Color32) -> Color32 {
+        assert_eq!(background.a(), 255);
+        // Color32 stores premultiplied sRGB: include the underlying opaque
+        // surface when testing hover/pressed fills and disabled controls.
+        let remaining = 255 - u16::from(foreground.a());
+        let channel =
+            |fg, bg| (u16::from(fg) + (u16::from(bg) * remaining + 127) / 255).min(255) as u8;
+        Color32::from_rgb(
+            channel(foreground.r(), background.r()),
+            channel(foreground.g(), background.g()),
+            channel(foreground.b(), background.b()),
+        )
+    }
+
+    #[test]
+    fn glass_form_boundaries_and_focus_are_visible_without_changing_classic() {
+        let ctx = Context::default();
+        let mut classic = Visuals::light();
+        // Match the real application: white selection ink and borderless idle
+        // egui widgets were the two independent causes of invisible fields.
+        classic.selection.stroke.color = Color32::WHITE;
+        classic.widgets.inactive.bg_stroke.width = 0.;
+        for opaque in [false, true] {
+            apply(&ctx, ThemeMode::Glass, &classic, opaque);
+            let style = ctx.style();
+            let visuals = &style.visuals;
+            let background = visuals.text_edit_bg_color.unwrap();
+            assert_eq!(background.a(), 255);
+            for widget in [
+                visuals.widgets.inactive,
+                visuals.widgets.hovered,
+                visuals.widgets.active,
+                visuals.widgets.open,
+            ] {
+                assert!(widget.bg_stroke.width >= 1.);
+                assert!(contrast(widget.bg_stroke.color, background) >= 3.);
+                assert!(contrast(widget.bg_stroke.color, visuals.panel_fill) >= 3.);
+                let checkbox_surface = over_opaque(widget.bg_fill, visuals.panel_fill);
+                assert!(contrast(widget.bg_stroke.color, checkbox_surface) >= 3.);
+                assert!(contrast(widget.fg_stroke.color, checkbox_surface) >= 4.5);
+            }
+            assert!(contrast(visuals.selection.stroke.color, background) >= 3.);
+            assert!(contrast(visuals.selection.stroke.color, visuals.selection.bg_fill) >= 4.5);
+            assert!(
+                contrast(
+                    visuals.widgets.noninteractive.bg_stroke.color,
+                    visuals.panel_fill
+                ) >= 2.
+            );
+            assert!(contrast(visuals.text_cursor.stroke.color, background) >= 3.);
+            assert!((0.65..1.).contains(&visuals.disabled_alpha));
+            let disabled = &visuals.widgets.noninteractive;
+            let disabled_ink = over_opaque(
+                visuals.disable(disabled.fg_stroke.color),
+                visuals.panel_fill,
+            );
+            let disabled_edge = over_opaque(
+                visuals.disable(disabled.bg_stroke.color),
+                visuals.panel_fill,
+            );
+            assert!(contrast(disabled_ink, visuals.panel_fill) >= 4.5);
+            assert!(contrast(disabled_edge, visuals.panel_fill) >= 1.5);
+        }
+        apply(&ctx, ThemeMode::Classic, &classic, true);
+        assert_eq!(ctx.style().visuals, classic);
+    }
+
+    #[test]
+    fn glass_surfaces_hide_the_desktop_and_classic_adds_no_glass() {
+        for opaque in [false, true] {
+            let colors = Palette::for_mode(ThemeMode::Glass, opaque);
+            for background in [
+                colors.toolbar,
+                colors.ribbon,
+                colors.panel,
+                colors.sidebar,
+                colors.status,
+                colors.input,
+                colors.canvas,
+            ] {
+                // Zero contribution from any wallpaper or window behind the app.
+                assert_eq!(background.a(), 255);
+                for ink in [colors.text, colors.secondary_text] {
+                    assert!((luminance(background) + 0.05) / (luminance(ink) + 0.05) >= 4.5);
+                }
+            }
+            let ctx = Context::default();
+            apply(&ctx, ThemeMode::Glass, &Visuals::light(), opaque);
+            let style = ctx.style();
+            let visuals = &style.visuals;
+            assert_eq!(visuals.panel_fill.a(), 255);
+            assert_eq!(visuals.window_fill.a(), 255);
+            assert_eq!(visuals.extreme_bg_color.a(), 255);
+            assert_eq!(visuals.text_edit_bg_color.unwrap().a(), 255);
+        }
+        let ctx = Context::default();
+        let output = ctx.run(Default::default(), |ctx| {
+            apply(ctx, ThemeMode::Classic, &Visuals::light(), true);
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let rect = Rect::from_min_size(pos2(0., 0.), egui::vec2(80., 32.));
+            assert!(!glass_surface(&painter, rect, 16., Color32::WHITE));
+            glass_edge(&painter, rect, 16.);
+        });
+        assert!(output.shapes.is_empty());
+    }
+
+    #[test]
+    fn preference_store_is_private_and_capture_is_isolated() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            env::temp_dir().join(format!("studio-appearance-{}-{stamp}", std::process::id()));
+        let path = directory.join("appearance.json");
+        save_mode(&path, ThemeMode::Glass).unwrap();
+        assert_eq!(read_mode(&path), Some(ThemeMode::Glass));
+        let mut preferences = Preferences {
+            mode: ThemeMode::Glass,
+            path: Some(path.clone()),
+        };
+        preferences.set_mode(ThemeMode::Classic).unwrap();
+        assert_eq!(read_mode(&path), Some(ThemeMode::Classic));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        fs::write(&path, br#"{"schema":99,"theme":"glass"}"#).unwrap();
+        assert_eq!(read_mode(&path), None);
+        fs::write(&path, b"corrotto").unwrap();
+        assert_eq!(read_mode(&path), None);
+        let mut isolated = Preferences::load(true, true);
+        assert_eq!(isolated.mode(), ThemeMode::Glass);
+        isolated.set_mode(ThemeMode::Classic).unwrap();
+        assert!(isolated.path.is_none());
+        assert_eq!(Preferences::load(false, true).mode(), ThemeMode::Classic);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn themes_keep_spacing_fonts_and_widget_geometry_exactly() {
+        let ctx = Context::default();
+        ctx.style_mut(|style| {
+            style.spacing.item_spacing = egui::vec2(13., 7.);
+            style.spacing.button_padding = egui::vec2(8., 5.);
+            style.visuals.widgets.hovered.expansion = 2.;
+            style.visuals.widgets.active.bg_stroke.width = 3.;
+        });
+        let before = ctx.style().as_ref().clone();
+        for opaque in [false, true] {
+            apply(&ctx, ThemeMode::Glass, &before.visuals, opaque);
+            let mut after = ctx.style().as_ref().clone();
+            assert_eq!(
+                after.visuals.resize_corner_size,
+                before.visuals.resize_corner_size
+            );
+            assert_eq!(
+                after.visuals.clip_rect_margin,
+                before.visuals.clip_rect_margin
+            );
+            assert_eq!(after.visuals.widgets.hovered.expansion, 2.);
+            assert_eq!(after.visuals.widgets.active.bg_stroke.width, 3.);
+            assert_eq!(palette(&ctx).canvas.a(), 255);
+            assert_eq!(palette(&ctx).panel.a(), 255);
+            after.visuals = before.visuals.clone();
+            assert_eq!(after, before);
+        }
+        apply(&ctx, ThemeMode::Classic, &before.visuals, true);
+        assert_eq!(ctx.style().as_ref(), &before);
+        assert_eq!(current(&ctx), ThemeMode::Classic);
+    }
+}
