@@ -19,6 +19,7 @@ struct Api {
     #[cfg_attr(test, allow(dead_code))]
     install_pending: unsafe extern "C" fn() -> bool,
     check: Command,
+    available: unsafe extern "C" fn() -> bool,
     settings: Command,
     sync: Sync,
     status: Status,
@@ -87,6 +88,9 @@ fn load() -> Result<Api> {
                     check: std::mem::transmute::<*mut c_void, Command>(symbol(
                         c"studio_updater_check",
                     )?),
+                    available: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> bool>(
+                        symbol(c"studio_updater_available")?,
+                    ),
                     settings: std::mem::transmute::<*mut c_void, Command>(symbol(
                         c"studio_updater_settings",
                     )?),
@@ -124,6 +128,17 @@ pub(super) fn check() -> Result<()> {
     // SAFETY: call() initializes/retains the ABI and enforces the main thread.
     call(|api| unsafe { (api.check)() })
 }
+/// Only read the last signed check's result. Drawing the header must never
+/// start Sparkle, run a network check or depend on localized status text.
+pub(super) fn available() -> bool {
+    if !STARTED.with(|started| started.get()) {
+        return false;
+    }
+    let api = API.with(|slot| *slot.borrow());
+    // SAFETY: STARTED and API are local to the initializing main thread.
+    api.is_some_and(|api| unsafe { (api.available)() })
+}
+
 pub(super) fn settings() -> Result<()> {
     // SAFETY: call() initializes/retains the ABI and enforces the main thread.
     call(|api| unsafe { (api.settings)() })

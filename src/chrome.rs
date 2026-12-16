@@ -341,6 +341,54 @@ fn control(ui: &mut Ui, r: Rect, name: &str, tip: &str, ok: bool, dark: bool) ->
     }
     clicked
 }
+/// Use the otherwise inactive account slot. The whole hit target remains
+/// clickable even though only its centre is painted as a badge.
+fn update_slot(ui: &mut Ui, rect: Rect, available: bool) -> Option<Action> {
+    if !available {
+        control(
+            ui,
+            rect,
+            "user",
+            "Account",
+            false,
+            !cfg!(target_os = "macos"),
+        );
+        return None;
+    }
+    const TITLE: &str = "Aggiornamento disponibile";
+    #[cfg(test)]
+    appearance::record_layout(ui.ctx(), TITLE, rect);
+    let response = ui.interact(rect, ui.id().with("update-available"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), TITLE));
+    let hover = appearance::hover(ui.ctx(), response.id, response.hovered());
+    let p = ui.painter_at(rect);
+    let centre = rect.center();
+    let radius = if response.is_pointer_button_down_on() {
+        11.
+    } else {
+        12. + hover
+    };
+    if response.has_focus() {
+        p.circle_stroke(centre, 16., (2., appearance::ui_color(ui.ctx(), BLUE)));
+    }
+    p.circle(
+        centre,
+        radius,
+        Color32::from_rgb(201, 34, 41),
+        (1.35, WHITE),
+    );
+    // Draw the mark as geometry so it never depends on the selected PDF font.
+    p.rect_filled(
+        Rect::from_center_size(centre - vec2(0., 2.5), vec2(2.8, 8.5)),
+        2,
+        WHITE,
+    );
+    p.circle_filled(centre + vec2(0., 5.), 1.6, WHITE);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("È disponibile una nuova versione di Studio PDF. Fai clic per vedere le novità e scegliere se installarla.");
+    response.clicked().then_some(Action::Cmd("updates"))
+}
+
 fn action_button(ui: &mut Ui, name: &str, cmd: Action, act: &mut Option<Action>) {
     let response = if appearance::current(ui.ctx()) == appearance::ThemeMode::Glass {
         let width = if name.ends_with('%') { 85. } else { 215. };
@@ -470,14 +518,13 @@ impl Studio {
                     13.,
                     appearance::color(ctx, if mac { INK } else { WHITE }, colors.text),
                 );
-                control(
-                    ui,
-                    box_at(right, 4., 42., 40.),
-                    "user",
-                    "Account",
-                    false,
-                    !mac,
-                );
+                #[cfg(target_os = "macos")]
+                let available = self.ui.capture.is_none() && updates::available();
+                #[cfg(not(target_os = "macos"))]
+                let available = false;
+                if let Some(check) = update_slot(ui, box_at(right, 4., 42., 40.), available) {
+                    *act = Some(check);
+                }
                 if custom {
                     if control(
                         ui,
@@ -2416,6 +2463,72 @@ impl Studio {
 #[cfg(test)]
 mod separate_capsule_tests {
     use super::*;
+
+    #[test]
+    fn update_badge_reuses_account_hit_without_opening_the_updater_while_drawing() {
+        for mode in [appearance::ThemeMode::Classic, appearance::ThemeMode::Glass] {
+            for dark in [false, true] {
+                let ctx = Context::default();
+                let slot = box_at(752., 4., 42., 40.);
+                let draw = |available: bool, events| {
+                    let mut action = None;
+                    let _ = ctx.run(
+                        RawInput {
+                            screen_rect: Some(box_at(0., 0., 800., 600.)),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            appearance::apply_theme(ctx, mode, &Visuals::light(), false, dark);
+                            appearance::begin_frame(ctx);
+                            TopBottomPanel::top("test-update")
+                                .exact_height(48.)
+                                .frame(Frame::NONE)
+                                .show(ctx, |ui| {
+                                    action = update_slot(ui, slot, available);
+                                });
+                        },
+                    );
+                    let label = if available {
+                        "Aggiornamento disponibile"
+                    } else {
+                        "Account"
+                    };
+                    assert!(appearance::layout(&ctx)
+                        .iter()
+                        .any(|(s, r)| s == label && *r == slot));
+                    action
+                };
+                for available in [false, true, false] {
+                    assert!(draw(available, vec![]).is_none());
+                    for (pos, inside) in [
+                        (slot.center(), true),
+                        (slot.left_center() + vec2(2., 0.), true),
+                        (slot.left_center() - vec2(6., 0.), false),
+                    ] {
+                        let events = |pressed| {
+                            vec![
+                                Event::PointerMoved(pos),
+                                Event::PointerButton {
+                                    pos,
+                                    button: PointerButton::Primary,
+                                    pressed,
+                                    modifiers: Modifiers::NONE,
+                                },
+                            ]
+                        };
+                        assert!(draw(available, events(true)).is_none());
+                        let action = draw(available, events(false));
+                        if available && inside {
+                            assert!(matches!(action, Some(Action::Cmd("updates"))));
+                        } else {
+                            assert!(action.is_none());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn document_tabs_leave_room_for_the_marker_and_the_close_button() {
