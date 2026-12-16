@@ -29,10 +29,65 @@ pub struct Protection {
     pub allow_assembly: bool,
 }
 
+/// Permessi dichiarati nel dizionario Encrypt, anche con una password proprietario.
+pub struct Restrictions {
+    pub flags: [bool; 6],
+    pub low_quality_print: bool,
+    pub revision: i64,
+}
+
+pub fn restrictions(bytes: &[u8]) -> Result<Option<Restrictions>> {
+    let doc = Document::load_mem(bytes)?;
+    let Ok(value) = doc.trailer.get(b"Encrypt") else {
+        return Ok(None);
+    };
+    let encryption = doc.dereference(value)?.1.as_dict()?;
+    if encryption.get(b"Filter")?.as_name()? != b"Standard" {
+        return Err("Tipo di protezione non supportato.".into());
+    }
+    let raw = encryption.get(b"P")?.as_i64()? as u32;
+    let revision = encryption.get(b"R")?.as_i64()?;
+    let has = |p: Permissions| raw & p.bits() as u32 != 0;
+    let printing = has(Permissions::PRINTABLE);
+    let editing = has(Permissions::MODIFIABLE);
+    let comments = has(Permissions::ANNOTABLE);
+    Ok(Some(Restrictions {
+        flags: [
+            printing,
+            has(Permissions::COPYABLE),
+            editing,
+            comments,
+            if revision < 3 {
+                comments
+            } else {
+                has(Permissions::FILLABLE) || comments
+            },
+            if revision < 3 {
+                editing
+            } else {
+                has(Permissions::ASSEMBLABLE) || editing
+            },
+        ],
+        low_quality_print: printing
+            && revision >= 3
+            && !has(Permissions::PRINTABLE_IN_HIGH_QUALITY),
+        revision,
+    }))
+}
+
 /// Nuovo PDF cifrato: il documento di partenza non viene modificato.
 pub fn protect(bytes: &[u8], options: &Protection) -> Result<Snapshot> {
-    if options.owner_password.is_empty() {
+    if options.owner_password.trim().is_empty() {
         return Err("Specifica una password per modificare i permessi.".into());
+    }
+    if (!options.opening_password.is_empty() && options.opening_password.trim().is_empty())
+        || options
+            .opening_password
+            .chars()
+            .chain(options.owner_password.chars())
+            .any(char::is_control)
+    {
+        return Err("Evita password di soli spazi o con caratteri di controllo.".into());
     }
     if options.opening_password == options.owner_password {
         return Err("La password di apertura deve differire da quella dei permessi.".into());
@@ -75,9 +130,35 @@ pub fn protect(bytes: &[u8], options: &Protection) -> Result<Snapshot> {
     doc.encrypt(&state)?;
     let mut output = Vec::new();
     doc.save_to(&mut output)?;
-    // Verifica con la password proprietario prima di consegnare l'uscita.
+    // Verifica entrambi gli accessi e i bit dei permessi prima di consegnare la copia.
     let check = Document::load_mem(&output)?;
     check.authenticate_owner_password(&options.owner_password)?;
+    check.authenticate_user_password(&options.opening_password)?;
+    if check
+        .authenticate_owner_password(&options.opening_password)
+        .is_ok()
+        || (!options.opening_password.is_empty() && check.authenticate_user_password("").is_ok())
+    {
+        return Err("Le password risultano equivalenti o vuote dopo la normalizzazione. Scegline due differenti.".into());
+    }
+    let dict = check.get_dictionary(check.trailer.get(b"Encrypt")?.as_reference()?)?;
+    let actual = dict.get(b"P")?.as_i64()? as u32;
+    const SETTINGS: u32 = 0x0f3c;
+    if dict.get(b"R")?.as_i64()? != 6
+        || actual & SETTINGS != permissions.bits() as u32 & SETTINGS
+        || dict
+            .get(b"CF")?
+            .as_dict()?
+            .get(b"StdCF")?
+            .as_dict()?
+            .get(b"CFM")?
+            .as_name()?
+            != b"AESV3"
+    {
+        return Err(
+            "La verifica di cifratura e permessi non è riuscita. Copia non salvata.".into(),
+        );
+    }
     Ok(output.into())
 }
 
@@ -105,7 +186,85 @@ pub struct SignatureVerification {
     /// None: la catena, la revoca e l'attendibilità del certificato non sono verificate.
     pub certificate_trusted: Option<bool>,
     pub signer: String,
+    pub reason: String,
+    pub location: String,
+    pub signed_bytes: usize,
     pub detail: String,
+}
+
+/// Riquadro utile della pagina PDF, senza convertire fra sistemi di coordinate.
+pub fn signing_area(bytes: &[u8], page: usize) -> Result<[f32; 4]> {
+    let doc = unsigned_document(bytes)?;
+    let id = doc
+        .get_pages()
+        .values()
+        .nth(page)
+        .copied()
+        .ok_or("Pagina della firma assente.")?;
+    visible_area(&doc, id)
+}
+
+fn visible_area(doc: &Document, page: lopdf::ObjectId) -> Result<[f32; 4]> {
+    fn inherited<'a>(
+        doc: &'a Document,
+        mut id: lopdf::ObjectId,
+        key: &[u8],
+    ) -> Result<Option<&'a Object>> {
+        for _ in 0..64 {
+            let item = doc.get_dictionary(id)?;
+            if let Ok(value) = item.get(key) {
+                return Ok(Some(doc.dereference(value)?.1));
+            }
+            let Ok(parent) = item.get(b"Parent") else {
+                return Ok(None);
+            };
+            id = parent.as_reference()?;
+        }
+        Err("Albero delle pagine non valido.".into())
+    }
+    fn rect(value: &Object) -> Result<[f32; 4]> {
+        let r = value.as_array()?;
+        if r.len() != 4 {
+            return Err("Dimensioni della pagina assenti.".into());
+        }
+        let mut out = [0.; 4];
+        for (i, v) in r.iter().enumerate() {
+            out[i] = v.as_float()?;
+        }
+        if !crate::operations::inside(out) {
+            return Err("Riquadro della pagina non valido.".into());
+        }
+        Ok(out)
+    }
+    if let Some(angle) = inherited(doc, page, b"Rotate")? {
+        if angle.as_i64()?.rem_euclid(360) != 0 {
+            return Err("Per una pagina ruotata usa la firma invisibile.".into());
+        }
+    }
+    let media =
+        rect(inherited(doc, page, b"MediaBox")?.ok_or("Dimensioni della pagina assenti.")?)?;
+    let crop = if let Some(value) = inherited(doc, page, b"CropBox")? {
+        rect(value)?
+    } else {
+        media
+    };
+    let visible = [
+        media[0].max(crop[0]),
+        media[1].max(crop[1]),
+        media[2].min(crop[2]),
+        media[3].min(crop[3]),
+    ];
+    if visible[2] - visible[0] < 80. || visible[3] - visible[1] < 30. {
+        return Err("Pagina troppo piccola per la firma visibile.".into());
+    }
+    Ok(visible)
+}
+
+struct Passphrase(Vec<u8>);
+impl Drop for Passphrase {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
 }
 
 /// Firma il primo PDF non protetto/non firmato con una vera busta CMS detached.
@@ -115,13 +274,17 @@ pub fn sign_pdf(
     identity: &SigningIdentity,
     options: &SignatureOptions,
 ) -> Result<Snapshot> {
-    if identity.password.contains(['\n', '\r', '\0']) {
-        return Err(
-            "La password PKCS#12 non può contenere ritorni a capo o caratteri nulli.".into(),
-        );
-    }
-    if !identity.pkcs12.is_file() {
-        return Err("Seleziona un'identità PKCS#12 (.p12 o .pfx) esistente.".into());
+    identity_check(identity)?;
+    if [&options.name, &options.reason, &options.location]
+        .iter()
+        .any(|text| {
+            text.chars().count() > 512
+                || text.chars().any(|ch| {
+                    ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+        })
+    {
+        return Err("Usa campi di firma su una sola riga, fino a 512 caratteri.".into());
     }
     let mut doc = unsigned_document(bytes)?;
     let pages: Vec<_> = doc.get_pages().values().copied().collect();
@@ -129,6 +292,10 @@ pub fn sign_pdf(
         .get(options.page)
         .ok_or("Pagina della firma assente.")?;
     if let Some([l, b, r, t]) = options.rect {
+        let area = visible_area(&doc, page)?;
+        if l < area[0] || b < area[1] || r > area[2] || t > area[3] {
+            return Err("Il riquadro di firma uscirebbe dalla pagina visibile.".into());
+        }
         if ![l, b, r, t].iter().all(|n| n.is_finite()) || r - l < 80. || t - b < 30. {
             return Err("Disegna un riquadro di firma di almeno 80 × 30 punti.".into());
         }
@@ -137,13 +304,11 @@ pub fn sign_pdf(
     let certificate = work.file("certificato.pem", &[])?;
     let key = work.file("chiave-cifrata.pem", &[])?;
     let chain = work.file("catena.pem", &[])?;
-    let password_file = work.file("password-temporanea", &[])?;
     let mut random = [0; 32];
     random_bytes(&mut random)?;
-    let mut temporary_password = hex(&random).into_bytes();
+    let mut temporary_password = Passphrase(hex(&random).into_bytes());
+    temporary_password.0.push(b'\n');
     random.fill(0);
-    fs::write(&password_file, &temporary_password)?;
-    temporary_password.fill(0);
     let mut input_password = identity.password.as_bytes().to_vec();
     input_password.push(b'\n');
     let extract = |private: bool| -> Result<()> {
@@ -153,12 +318,13 @@ pub fn sign_pdf(
             .arg(&identity.pkcs12)
             .arg("-passin")
             .arg("stdin");
+        let mut input = Passphrase(input_password.clone());
         if private {
+            input.0.extend_from_slice(&temporary_password.0);
             cmd.arg("-nocerts")
                 .arg("-out")
                 .arg(&key)
-                .arg("-passout")
-                .arg(format!("file:{}", password_file.display()));
+                .args(["-passout", "stdin"]);
         } else {
             cmd.arg("-clcerts")
                 .arg("-nokeys")
@@ -166,7 +332,7 @@ pub fn sign_pdf(
                 .arg(&certificate);
         }
         successful(
-            run_with_input(cmd, &input_password)?,
+            run_with_input(cmd, &input.0)?,
             "Impossibile leggere l'identità PKCS#12: password errata o formato non supportato",
         )?;
         Ok(())
@@ -277,8 +443,7 @@ pub fn sign_pdf(
         .arg(&certificate)
         .arg("-inkey")
         .arg(&key)
-        .arg("-passin")
-        .arg(format!("file:{}", password_file.display()))
+        .args(["-passin", "stdin"])
         .args(["-outform", "DER", "-out"])
         .arg(&signature_file);
     if fs::read(&chain)?
@@ -287,7 +452,11 @@ pub fn sign_pdf(
     {
         cmd.arg("-certfile").arg(&chain);
     }
-    successful(cmd.output()?, "Firma CMS non riuscita")?;
+    successful(
+        run_with_input(cmd, &temporary_password.0)?,
+        "Firma CMS non riuscita",
+    )?;
+    drop(temporary_password);
     let cms = fs::read(&signature_file)?;
     if cms.len() > CAPACITY {
         return Err("La catena dei certificati supera lo spazio disponibile per la firma.".into());
@@ -305,27 +474,46 @@ pub fn sign_pdf(
 pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
     let doc = Document::load_mem(bytes)?;
     let mut result = Vec::new();
-    for object in doc.objects.values() {
+    for (&id, object) in &doc.objects {
         let Ok(dict) = object.as_dict() else { continue };
         if !dict.has(b"ByteRange") || !dict.has(b"Contents") {
             continue;
         }
-        let name = dict
-            .get(b"Name")
-            .ok()
-            .and_then(|o| o.as_str().ok())
-            .map(decode_string)
-            .unwrap_or_default();
+        let declared = |key: &[u8]| -> String {
+            dict.get(key)
+                .ok()
+                .and_then(|o| o.as_str().ok())
+                .map(decode_string)
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| {
+                    !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+                .take(512)
+                .collect()
+        };
+        let name = declared(b"Name");
         let mut report = SignatureVerification {
             name,
             integrity_valid: false,
             covers_entire_document: false,
             certificate_trusted: None,
             signer: String::new(),
+            reason: declared(b"Reason"),
+            location: declared(b"Location"),
+            signed_bytes: 0,
             detail: String::new(),
         };
-        match verify_one(bytes, dict) {
-            Ok((covers, signer)) => {
+        let pos = match doc.reference_table.get(id.0) {
+            Some(lopdf::xref::XrefEntry::Normal { offset, generation }) if *generation == id.1 => {
+                Some(*offset as usize)
+            }
+            _ => None,
+        };
+        match verify_one(bytes, dict, pos) {
+            Ok((end, signer)) => {
+                let covers = end == bytes.len();
+                report.signed_bytes = end;
                 report.integrity_valid = true;
                 report.covers_entire_document = covers;
                 report.signer = signer;
@@ -340,7 +528,7 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
     Ok(result)
 }
 
-fn verify_one(bytes: &[u8], dict: &Dictionary) -> Result<(bool, String)> {
+fn verify_one(bytes: &[u8], dict: &Dictionary, position: Option<usize>) -> Result<(usize, String)> {
     let kind = dict.get(b"SubFilter")?.as_name()?;
     if kind != b"adbe.pkcs7.detached" && kind != b"ETSI.CAdES.detached" {
         return Err("Formato della firma non supportato.".into());
@@ -356,6 +544,16 @@ fn verify_one(bytes: &[u8], dict: &Dictionary) -> Result<(bool, String)> {
     let end = r[2].checked_add(r[3]).ok_or("ByteRange oltre i limiti.")?;
     if r[0] != 0 || r[1] >= r[2] || r[2] > bytes.len() || end > bytes.len() {
         return Err("ByteRange della firma oltre i limiti.".into());
+    }
+    let object_start = position.ok_or("Posizione dell’oggetto firma non verificabile.")?;
+    let prefix = bytes
+        .get(object_start..r[1])
+        .ok_or("Intervallo firma non riferito al proprio oggetto.")?;
+    if r[3] == 0
+        || !prefix.trim_ascii_end().ends_with(b"/Contents")
+        || find(prefix, b"endobj").is_some()
+    {
+        return Err("L’intervallo escluso non corrisponde al contenuto della firma.".into());
     }
     let gap = &bytes[r[1]..r[2]];
     if gap.first() != Some(&b'<') || gap.last() != Some(&b'>') {
@@ -386,15 +584,72 @@ fn verify_one(bytes: &[u8], dict: &Dictionary) -> Result<(bool, String)> {
         .arg("-out")
         .arg(work.0.join("verificato.bin"));
     successful(cmd.output()?, "Integrità della firma non valida")?;
+    Ok((end, certificate_output(&signer)?))
+}
+
+fn identity_check(identity: &SigningIdentity) -> Result<()> {
+    if identity.password.contains(['\n', '\r', '\0']) {
+        return Err(
+            "La password PKCS#12 non può contenere ritorni a capo o caratteri nulli.".into(),
+        );
+    }
+    if !identity.pkcs12.is_file() {
+        return Err("Seleziona un'identità PKCS#12 (.p12 o .pfx) esistente.".into());
+    }
+    if identity.pkcs12.metadata()?.len() > 16 * 1024 * 1024 || identity.password.len() > 1023 {
+        return Err("Identità o password PKCS#12 troppo grande.".into());
+    }
+    Ok(())
+}
+
+pub fn identity_info(identity: &SigningIdentity) -> Result<String> {
+    identity_check(identity)?;
+    let dir = PrivateDirectory::new()?;
+    let certificate = dir.file("certificato.pem", &[])?;
+    let mut input = Passphrase(identity.password.as_bytes().to_vec());
+    input.0.push(b'\n');
     let mut cmd = openssl();
-    cmd.args(["x509", "-in"])
-        .arg(signer)
-        .args(["-noout", "-subject", "-issuer"]);
+    cmd.args(["pkcs12", "-in"])
+        .arg(&identity.pkcs12)
+        .args(["-passin", "stdin", "-clcerts", "-nokeys", "-out"])
+        .arg(&certificate);
+    successful(
+        run_with_input(cmd, &input.0)?,
+        "Certificato o password PKCS#12 non validi",
+    )?;
+    certificate_output(&certificate)
+}
+
+fn certificate_output(signer: &std::path::Path) -> Result<String> {
+    let mut cmd = openssl();
+    cmd.args(["x509", "-in"]).arg(signer).args([
+        "-noout",
+        "-subject",
+        "-issuer",
+        "-serial",
+        "-dates",
+        "-sha256",
+        "-fingerprint",
+    ]);
     let output = successful(cmd.output()?, "Certificato del firmatario non leggibile")?;
-    Ok((
-        end == bytes.len(),
-        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-    ))
+    let value = String::from_utf8_lossy(&output.stdout);
+    let lines = value
+        .lines()
+        .map(|line| {
+            let (key, value) = line.split_once('=').unwrap_or(("", line));
+            let label = match key.trim() {
+                "subject" => "Intestatario",
+                "issuer" => "Emittente",
+                "serial" => "Numero di serie",
+                "notBefore" => "Valido dal",
+                "notAfter" => "Valido fino al",
+                s if s.to_ascii_lowercase().contains("fingerprint") => "Impronta SHA-256",
+                other => other,
+            };
+            format!("{label} · {}", value.trim())
+        })
+        .collect::<Vec<_>>();
+    Ok(lines.join("\n"))
 }
 
 fn unsigned_document(bytes: &[u8]) -> Result<Document> {
@@ -448,11 +703,21 @@ fn decode_string(bytes: &[u8]) -> String {
 fn signature_appearance(name: &str, rect: [f32; 4]) -> Result<Stream> {
     let w = rect[2] - rect[0];
     let h = rect[3] - rect[1];
-    let printable: Vec<u8> = name
-        .chars()
-        .take(100)
-        .map(|c| if c as u32 <= 255 { c as u8 } else { b'?' })
-        .collect();
+    let label = if name.trim().is_empty()
+        || name.chars().any(|c| c as u32 > 255)
+        || name.chars().count() as f32 * 6. > w - 12.
+    {
+        if w < 132. {
+            "Vedi firma"
+        } else {
+            "Vedi certificato"
+        }
+    } else {
+        name
+    };
+    let printable: Vec<u8> = label.chars().map(|c| c as u8).collect();
+    let title_size = ((w - 12.) / 10.).min(10.);
+    let label_size = ((w - 12.) / printable.len() as f32).min(10.);
     let operations = vec![
         Operation::new("q", vec![]),
         Operation::new("rg", vec![0.96.into(), 0.97.into(), 0.98.into()]),
@@ -460,9 +725,10 @@ fn signature_appearance(name: &str, rect: [f32; 4]) -> Result<Stream> {
         Operation::new("f", vec![]),
         Operation::new("BT", vec![]),
         Operation::new("rg", vec![0.into(), 0.into(), 0.into()]),
-        Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 10.into()]),
+        Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), title_size.into()]),
         Operation::new("Td", vec![6.into(), (h - 13.).into()]),
         Operation::new("Tj", vec![Object::string_literal("Firmato digitalmente")]),
+        Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), label_size.into()]),
         Operation::new("Td", vec![0.into(), (-13).into()]),
         Operation::new("Tj", vec![Object::String(printable, StringFormat::Literal)]),
         Operation::new("ET", vec![]),
@@ -485,9 +751,9 @@ fn random_bytes(bytes: &mut [u8]) -> Result<()> {
         Err("Operazione crittografica disponibile nella versione macOS.".into())
     }
 }
-struct PrivateDirectory(PathBuf);
+pub(crate) struct PrivateDirectory(PathBuf);
 impl PrivateDirectory {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let mut random = [0; 16];
         random_bytes(&mut random)?;
         let path = std::env::temp_dir().join(format!("studio-pdf-crypto-{}", hex(&random)));
@@ -500,7 +766,7 @@ impl PrivateDirectory {
         builder.create(&path)?;
         Ok(Self(path))
     }
-    fn file(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
         let path = self.0.join(name);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

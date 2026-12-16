@@ -16,6 +16,7 @@ pub mod review;
 pub use arrange::Arrangement;
 mod overlays;
 pub use office::{OcrWorkbook, Office};
+pub mod archive;
 pub mod crypto;
 pub mod esign;
 pub mod measure;

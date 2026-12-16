@@ -1,5 +1,7 @@
 //! Dialoghi e percorsi dei comandi aggiunti dopo la prima prova Mac.
 use super::*;
+mod archive;
+mod digital;
 use studio_pdf::{crypto, esign, security};
 
 #[derive(Default)]
@@ -12,6 +14,13 @@ pub(super) struct Extra {
     #[cfg(target_os = "macos")]
     pub recognition: vision::Options,
     pub secret: String,
+    pub archive: Option<archive::Job>,
+    pub opening_confirm: String,
+    pub placement: Option<digital::Placement>,
+    pub unavailable: String,
+    pub certificate: String,
+    pub reports: Vec<crypto::SignatureVerification>,
+    pub restrictions: Option<crypto::Restrictions>,
     pub owner: String,
     pub confirm: String,
     pub location: String,
@@ -42,6 +51,7 @@ pub(super) fn is_dialog(c: &str) -> bool {
             | "inbox"
             | "esignsign"
             | "advanced_convert"
+            | "pdfa"
             | "advanced_comment"
             | "measure_settings"
             | "openpassword"
@@ -110,6 +120,42 @@ pub(super) fn section_title(ui: &mut Ui, title: &str) {
 }
 
 fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
+    if d.extra.flags[7] {
+        section_title(ui, "Permessi attuali");
+        if let Some(info) = &d.extra.restrictions {
+            ui.label(format!(
+                "Protezione PDF standard · Revisione {}",
+                info.revision
+            ));
+            Grid::new("permessi-in-lettura")
+                .spacing(vec2(18., 8.))
+                .show(ui, |ui| {
+                    for (i, label) in [
+                        "Stampa",
+                        "Copia testo e immagini",
+                        "Modifica contenuti",
+                        "Commenti e annotazioni",
+                        "Compilazione moduli",
+                        "Inserimento e riordino pagine",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.label(*label);
+                        ui.strong(if i == 0 && info.low_quality_print {
+                            "Solo bassa qualità"
+                        } else if info.flags[i] {
+                            "Consentito"
+                        } else {
+                            "Limitato"
+                        });
+                        ui.end_row();
+                    }
+                });
+        }
+        ui.small("Il PDF è firmato o protetto. Per impostare nuovi permessi usa un originale non firmato e senza protezione.");
+        return;
+    }
     ui.add_space(8.);
     section_title(ui, "Sicurezza");
     ui.indent("sicurezza-password", |ui| {
@@ -118,6 +164,7 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
             .spacing(vec2(12., 8.))
             .show(ui, |ui| {
                 let opening = password_row(ui, "Password:", &mut d.extra.secret);
+                password_row(ui, "Conferma:", &mut d.extra.opening_confirm);
                 if d.focus {
                     opening.request_focus();
                     d.focus = false;
@@ -168,7 +215,16 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
     ui.add_space(8.);
     section_title(ui, "Privacy");
     ui.indent("privacy-password", |ui| {
-        ui.label("I metadati vengono conservati nella copia. Per rimuoverli, usa Sanifica documento prima di proteggerla.");
+        ui.checkbox(
+            &mut d.extra.flags[6],
+            "Rimuovi i metadati del documento nella copia",
+        );
+        ui.small(
+            "Rimuove Info e XMP. Commenti, allegati e contenuto delle pagine restano nella copia.",
+        );
+        if d.extra.secret.is_empty() {
+            ui.small("Senza password di apertura chiunque potrà leggere il PDF.");
+        }
     });
     ui.add_space(8.);
     ui.label(
@@ -192,6 +248,17 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             if dirty {
                 ui.small("Applica o scarta le modifiche prima di chiudere.");
             }
+            return;
+        }
+        if d.cmd == "verification"
+            || (matches!(d.cmd, "permissions" | "digital") && d.extra.flags[7])
+        {
+            cancel = ui.add_sized([75., 26.], Button::new("Chiudi")).clicked()
+                || ui.input(|i| i.key_pressed(Key::Enter));
+            return;
+        }
+        if d.cmd == "pdfa" {
+            cancel = archive::footer(ui, d, action);
             return;
         }
         if d.cmd == "versions" {
@@ -230,6 +297,8 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             "ocr" | "ocrimage" | "ocrselected" => "Avvia",
             "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
             "batch" => "Avvia",
+            "digital" => "Firma",
+            "permissions" => "Salva…",
             _ => "OK",
         };
         let accepted = show_ok
@@ -260,40 +329,9 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             field(ui, "Password del documento", &mut d.extra.secret, true);
             ui.label("Il documento protetto viene aperto in sola lettura.");
         }
-        "verification" => {
-            section_title(ui, "Risultati della verifica");
-            ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                ui.label(&d.text);
-            });
-        }
+        "verification" => digital::verification(ui, d),
         "permissions" => permissions_dialog(ui, d),
-        "digital" => {
-            section_title(ui, "Firme del documento");
-            if ui.button("Verifica firme esistenti").clicked() {
-                *action = Some(Action::Cmd("verify_signatures"));
-            }
-            ui.small("La firma sarà inserita come campo invisibile nel documento.");
-            ui.separator();
-            section_title(ui, "Identità digitale");
-            if ui.button("Seleziona identità digitale…").clicked() {
-                *action = Some(Action::Cmd("identity"));
-            }
-            if let Some(p) = &d.extra.file {
-                ui.label(p.file_name().unwrap_or_default().to_string_lossy());
-            }
-            field(
-                ui,
-                "Password dell’identità PKCS#12",
-                &mut d.extra.secret,
-                true,
-            );
-            ui.separator();
-            section_title(ui, "Dati della firma");
-            field(ui, "Nome firmatario", &mut d.text, false);
-            field(ui, "Motivo", &mut d.text2, false);
-            field(ui, "Luogo", &mut d.extra.location, false);
-            ui.small("La firma protegge l’integrità del PDF. Attendibilità del certificato e marca temporale sono verifiche distinte.");
-        }
+        "digital" => digital::draw(ui, d, action),
         "redapply" => {
             section_title(ui, "Applicazione definitiva");
             ui.label("Applicare definitivamente le redazioni marcate? Gli oggetti interessati saranno rimossi interamente.");
@@ -501,6 +539,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             }
             ui.label("Conferma, poi fai clic o trascina il campo sulla pagina.");
         }
+        "pdfa" => archive::draw(ui, d),
         "advanced_convert" => {
             section_title(ui, "Formato di esportazione");
             for (name, cmd) in [("PDF a testo…", "exporttxt"), ("PDF a HTML…", "exporthtml")] {
@@ -508,10 +547,9 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     *action = Some(Action::Cmd(cmd));
                 }
             }
-            ui.add_enabled(false, Button::new("PDF a PDF/A…"))
-                .on_hover_text(
-                    "La conversione conforme con validazione PDF/A è ancora da implementare.",
-                );
+            if ui.button("PDF a PDF/A…").clicked() {
+                *action = Some(Action::Cmd("pdfa"));
+            }
         }
         "advanced_comment" => {
             section_title(ui, "Misurazioni");
@@ -570,6 +608,7 @@ impl Studio {
             "permissions"
                 | "digital"
                 | "identity"
+                | "identity_info"
                 | "redact"
                 | "redapply"
                 | "redsearch"
@@ -583,6 +622,7 @@ impl Studio {
                 | "importrequest"
                 | "esignsign"
                 | "advanced_convert"
+                | "pdfa"
                 | "advanced_comment"
                 | "exporttxt"
                 | "exporthtml"
@@ -611,25 +651,55 @@ impl Studio {
             "verify_signatures" => {
                 let results = crypto::verify_signatures(&data)?;
                 let mut d = Dialog::new("verification", "Verifica firme", "");
-                d.text = if results.is_empty() {
-                    "Nessuna firma digitale presente.".into()
-                } else {
-                    results.iter().map(|v|format!("{}: integrità {}; copertura documento {}; attendibilità certificato da verificare. {}",v.name,if v.integrity_valid{"valida"}else{"NON valida"},if v.covers_entire_document{"completa"}else{"parziale"},v.detail)).collect::<Vec<_>>().join("\n\n")
-                };
+                d.extra.reports = results;
                 self.ui.dialog = Some(d);
             }
             "permissions" => {
                 let mut d = Dialog::new(c, "Restringi permessi", "");
                 d.extra.flags[..6].fill(true);
+                d.extra.flags[7] = !self.engine.allows_replacement(&data)?;
+                if d.extra.flags[7] {
+                    d.extra.restrictions = crypto::restrictions(&data)?;
+                }
                 self.ui.dialog = Some(d);
             }
-            "digital" => self.ui.dialog = Some(Dialog::new(c, "Firma digitale", "")),
+            "digital" => {
+                let mut d = Dialog::new(c, "Firma digitale", "");
+                d.extra.flags[7] = !self.engine.allows_replacement(&data)?;
+                match digital::Placement::create(&self.engine, ctx, data, self.current().page) {
+                    Ok(placement) => {
+                        d.rect = placement.initial();
+                        d.extra.placement = Some(placement);
+                    }
+                    Err(e) => d.extra.unavailable = e.to_string(),
+                }
+                self.ui.dialog = Some(d);
+            }
+            "identity_info" => {
+                let d = self
+                    .ui
+                    .dialog
+                    .as_mut()
+                    .filter(|d| d.cmd == "digital")
+                    .ok_or("Apri Firma digitale.")?;
+                d.extra.certificate.clear();
+                d.extra.certificate = crypto::identity_info(&crypto::SigningIdentity {
+                    pkcs12: d
+                        .extra
+                        .file
+                        .clone()
+                        .ok_or("Seleziona un’identità PKCS#12.")?,
+                    password: d.extra.secret.clone(),
+                })?;
+            }
             "identity" => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Identità digitale", &["p12", "pfx"])
                     .pick_file()
                 {
                     if let Some(d) = &mut self.ui.dialog {
+                        d.extra.certificate.clear();
+                        d.extra.secret.clear();
                         d.extra.file = Some(path);
                     }
                 }
@@ -731,6 +801,11 @@ impl Studio {
                     self.status="Richiesta locale importata. Il mittente non è autenticato dal servizio remoto.".into();
                 }
             }
+            "pdfa" => {
+                let mut dialog = Dialog::new("pdfa", "PDF a PDF/A", "");
+                dialog.extra.flags[0] = studio_pdf::archive::validator().is_some();
+                self.ui.dialog = Some(dialog);
+            }
             "advanced_convert" => {
                 self.ui.dialog = Some(Dialog::new(c, "Avanzato · Creazione e Conversione", ""))
             }
@@ -799,6 +874,10 @@ impl Studio {
         let Some(d) = self.ui.dialog.as_ref() else {
             return Ok(false);
         };
+        if d.cmd == "pdfa" {
+            archive::submit(self)?;
+            return Ok(true);
+        }
         if !is_dialog(d.cmd) {
             return Ok(false);
         }
@@ -854,12 +933,24 @@ impl Studio {
                 self.status = "Documento della sessione sbloccato.".into();
             }
             "permissions" => {
+                if d.extra.secret != d.extra.opening_confirm {
+                    return Err("Le password di apertura non coincidono.".into());
+                }
                 if d.extra.owner != d.extra.confirm {
                     return Err("Le password proprietario non coincidono.".into());
                 }
                 let f = d.extra.flags;
+                let source = if f[6] {
+                    self.engine.page_op(
+                        &bytes,
+                        self.current().page,
+                        studio_pdf::PageOp::Metadata,
+                    )?
+                } else {
+                    bytes.clone()
+                };
                 let out = crypto::protect(
-                    &bytes,
+                    &source,
                     &crypto::Protection {
                         opening_password: d.extra.secret.clone(),
                         owner_password: d.extra.owner.clone(),
@@ -875,7 +966,7 @@ impl Studio {
                     .set_file_name(format!("{} - protetto.pdf", self.current().name))
                     .save_file()
                 {
-                    super::commands::store(&path, &out)?;
+                    saving::write_copy(&path, &out)?;
                     self.status = "Copia protetta salvata.".into();
                 } else {
                     return Ok(true);
@@ -890,26 +981,51 @@ impl Studio {
                         .ok_or("Seleziona un’identità PKCS#12.")?,
                     password: d.extra.secret.clone(),
                 };
+                if d.extra.flags[0]
+                    && !d
+                        .extra
+                        .placement
+                        .as_ref()
+                        .is_some_and(|p| p.matches(&bytes, self.current().page))
+                {
+                    return Err("La pagina è cambiata. Riapri Firma digitale.".into());
+                }
                 let options = crypto::SignatureOptions {
                     name: d.text.clone(),
                     reason: d.text2.clone(),
                     location: d.extra.location.clone(),
                     page: self.current().page as usize,
-                    rect: None,
+                    rect: d.extra.flags[0].then_some(d.rect),
                 };
                 let out = crypto::sign_pdf(&bytes, &identity, &options)?;
                 let results = crypto::verify_signatures(&out)?;
+                if !d.extra.certificate.is_empty()
+                    && results.iter().any(|r| r.signer != d.extra.certificate)
+                {
+                    return Err(
+                        "Il certificato è cambiato. Controlla nuovamente l’identità.".into(),
+                    );
+                }
                 if !results
                     .iter()
                     .any(|v| v.integrity_valid && v.covers_entire_document)
                 {
                     return Err("La firma prodotta non supera la verifica d’integrità.".into());
                 }
-                self.change(
-                    ctx,
-                    out,
-                    "Firma digitale applicata; attendibilità del certificato da verificare.",
-                )?;
+                if d.extra.flags[1] {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_title("Salva copia firmata")
+                        .set_file_name(format!("{} - firmato.pdf", self.current().name))
+                        .add_filter("PDF", &["pdf"])
+                        .save_file()
+                    else {
+                        return Ok(true);
+                    };
+                    saving::write_copy(&path, &out)?;
+                    self.status = "Copia firmata salvata. Integrità verificata.".into();
+                } else {
+                    self.change(ctx,out,"Firma digitale applicata. Usa Salva con nome per conservare la copia firmata.")?;
+                }
             }
             "redsearch" => {
                 let (out, count) = self.engine.mark_text_redactions(&bytes, d.text.trim())?;

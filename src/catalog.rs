@@ -153,11 +153,11 @@ pub const SEPARATORS: [&[i32]; 10] = [
 pub const HELP: &[(&str, &str)] = &[
     (
         "permissions",
-        "Salva una copia protetta con password e permessi.",
+        "Verifica le restrizioni o salva una copia protetta con password e permessi.",
     ),
     (
         "digital",
-        "Firma con un’identità digitale PKCS#12 e verifica l’integrità.",
+        "Firma con un’identità PKCS#12, scegli dove mostrare il riquadro o verifica le firme presenti.",
     ),
     (
         "redact",
@@ -202,7 +202,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "advanced_convert",
-        "Altre conversioni; PDF/A conforme ancora da sviluppare.",
+        "Esporta in testo, HTML o prepara una copia per l’archivio PDF/A-2b con verifica locale opzionale.",
     ),
     (
         "advanced_comment",
