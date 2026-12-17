@@ -8,12 +8,12 @@
 
 <p align="center">
   <strong>Correggi il testo, ritocca le foto e firma i PDF sul Mac.</strong><br>
-  Gratuito e open source · macOS 13+ · Apple silicon e Intel · Interfaccia in italiano
+  Gratuito e open source · macOS 13+ · Apple silicon e Intel · Italiano e inglese
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.0 per Mac · DMG universale"></a>
-  <a href="#novità-della-280"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.0"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.1/Studio-PDF-2.8.1-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.1 per Mac · DMG universale"></a>
+  <a href="#novità-della-281"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.1"></a>
 </p>
 
 ## Perché Studio PDF?
@@ -29,13 +29,23 @@
 
 ## Primi passi
 
-Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
+Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.1/Studio-PDF-2.8.1-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
 
 > [!NOTE]
-> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0.sha256).
+> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.1/Studio-PDF-2.8.1.sha256).
 > Se al primo avvio macOS non può verificare lo sviluppatore e ti fidi della copia, scegli **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**. [Guida alla sicurezza di Apple](https://support.apple.com/it-it/102445).
 
 **Prova una modifica.** Scegli **☰ → Apri i due esempi**. Passa alla scheda **A-origine** e seleziona **Modifica**. Fai doppio clic su una riga, correggi il testo e premi <kbd>Invio</kbd>. Con **File → Salva una copia…** ottieni un PDF separato.
+
+### Homebrew
+
+La lingua si sceglie in **Studio PDF → Impostazioni… → Aspetto**. Per installare da Homebrew puoi usare il cask del progetto. Leggilo prima di autorizzarlo. Se usi una versione precedente di Homebrew senza il comando trust, ometti la seconda riga.
+
+```sh
+brew tap elusorylocket5/studio-pdf https://github.com/ElusoryLocket5/Studio-PDF-Public
+brew trust --cask elusorylocket5/studio-pdf/studio-pdf
+brew install --cask elusorylocket5/studio-pdf/studio-pdf
+```
 
 ## Classico o Liquid Glass
 
@@ -45,11 +55,10 @@ Scegli lo stile in **Studio PDF → Impostazioni… → Aspetto**. Gli strumenti
 | :---: | :---: |
 | [![Studio PDF con la barra in stile Classico](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF con la barra in stile Liquid Glass](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## Novità della 2.8.0
+## Novità della 2.8.1
 
-- Apri Modifica → Trova e sostituisci (⌥⌘F) o il pannello Cerca. Scegli la pagina corrente o tutto il documento, controlla l’anteprima e seleziona le righe da modificare. Puoi annullare l’intera operazione in un passaggio.
-- La ricerca riunisce i frammenti di testo compatibili e permette di distinguere maiuscole e parole intere. Lavora sul testo modificabile, fino a 512 righe per volta e 8.192 caratteri per riga.
-- In Paragrafo puoi regolare lo spazio prima e dopo ciascun paragrafo, mantenendo l’interlinea per gli a capo automatici.
+- In Impostazioni → Aspetto scegli Italiano o English. La preferenza resta sul Mac e non modifica il testo dei PDF. I menu principali, le categorie e i pannelli più usati sono bilingui. Alcuni messaggi tecnici restano in italiano.
+- Aggiunto il cask per Homebrew nel repository del progetto. Il DMG conserva la firma locale e non è notarizzato da Apple.
 
 [Cronologia completa](CHANGELOG.md) · [Tutte le versioni e le impronte di verifica](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

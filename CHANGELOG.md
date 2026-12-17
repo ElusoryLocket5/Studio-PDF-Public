@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.1
+
+**English**
+
+- Choose Italiano or English under Settings → Appearance. Studio PDF remembers the language on this Mac without changing document contents. Main menus, ribbon categories and common panels are bilingual. Some technical messages remain in Italian.
+- A Homebrew cask is available through the project’s own tap. The DMG is locally signed and has not been notarized by Apple.
+
+**Italiano**
+
+- In Impostazioni → Aspetto scegli Italiano o English. La preferenza resta sul Mac e non modifica il testo dei PDF. I menu principali, le categorie e i pannelli più usati sono bilingui. Alcuni messaggi tecnici restano in italiano.
+- Aggiunto il cask per Homebrew nel repository del progetto. Il DMG conserva la firma locale e non è notarizzato da Apple.
+
 ## 2.8.0
 
 **English**
