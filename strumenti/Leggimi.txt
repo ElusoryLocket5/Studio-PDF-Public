@@ -2,6 +2,24 @@ STUDIO PDF   /   2.4.0   /   macOS 13 o successivo
 
 NOVITÀ DELLA VERSIONE 2.4.0
 
+Studio PDF legge le anteprime, le miniature e le ricerche nel pacchetto Mac in un processo isolato. Lo stesso vale per le sei operazioni in lotto. I raster richiesti a PDFium sono limitati a 4.096 pixel per lato e 16 megapixel. Le anteprime si adattano al limite. Se una conversione richiede una risoluzione esatta superiore, scegli meno DPI.
+
+Le bozze e la cronologia locale sono riservate al tuo utente del Mac. Gli allegati estratti ricevono la quarantena di macOS. Per eliminare dati riservati usa Protezione → Applica redazione. Il comando Sbianca copre soltanto l’area visibile.
+
+A partire da questa versione, l’app controlla in memoria la firma dell’aggiornamento prima di consegnare l’archivio a Sparkle. Non servono account o token.
+
+Nei PDF cifrati il messaggio di sola lettura include Autorizza modifica… Con la password del proprietario puoi aprire una copia modificabile in una nuova scheda. La copia e le sue bozze locali sono prive di cifratura. I documenti con firma digitale restano protetti.
+
+Se il puntatore all’indice è spostato, l’editor può recuperare in memoria una tabella completa e verificabile. La selezione segue anche i ritagli decentrati delle pagine ruotate.
+
+In Vista scegli Pagina singola, Pagine affiancate, Scorrimento continuo verticale oppure Scorrimento continuo orizzontale. Con Raddrizza pagine ruotate leggi e modifichi il foglio in verticale senza cambiare la rotazione salvata nel PDF. Quando passi a Modifica ritrovi la pagina attiva.
+
+Seleziona testo evidenzia il passaggio trascinato. Usa Copia o ⌘C per metterlo negli appunti. Il doppio clic seleziona la parola. In Modifica, le lettere separate con font e posizione compatibili formano una riga. Se il carattere del documento non è disponibile, l’editor propone in anteprima una sostituzione compatibile, con preferenza per Arial. Le righe originali restano invariate finché non confermi.
+
+Puoi selezionare e spostare forme, curve e gruppi ritagliati. In Proprietà trovi anche l’elenco Elementi grafici per raggiungere forme sovrapposte e sfondi. Le curve si selezionano sul tratto visibile. L’editor conserva la trasparenza delle foto e la compilazione protegge bordi e sfondi dei moduli compatibili.
+
+Da Commento → Avanzato → Rivedi commenti puoi modificare testo e riquadro di note e annotazioni di testo libero compatibili. Da Segnalibri puoi rinominare le voci e, nella sezione Allegati, estrarre o sostituire i file incorporati senza aprirli. Sono supportati allegati fino a 32 MiB senza compressione o con compressione Flate.
+
 Aggiungi testo resta attivo dopo Invio. Fai clic dove vuoi scrivere la prossima riga. Per uscire, premi di nuovo Aggiungi testo oppure usa Esc. Il secondo clic sul pulsante conferma la riga, Esc annulla quella ancora in modifica. Puoi digitare e correggere più spazi consecutivi.
 
 Anche gli strumenti compatibili per commenti, disegno, campi modulo, spunte e croci restano attivi per altri inserimenti. Ogni inserimento ha il proprio Annulla. La posa delle firme resta singola per evitare duplicati accidentali.

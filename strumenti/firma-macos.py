@@ -214,6 +214,12 @@ def components(app, runner=run_command):
     result = [Component(installer, bundle_identifier(installer), True), Component(downloader, bundle_identifier(downloader), True), Component(autoupdate, identifier.group(1), True), Component(updater, bundle_identifier(updater), True), Component(framework, framework_identifier), Component(app / "Contents/Frameworks/libpdfium.dylib", APP_IDENTIFIER + ".pdfium"), Component(app / "Contents/Frameworks/libStudioUpdater.dylib", APP_IDENTIFIER + ".updater"), Component(app / "Contents/Frameworks/libStudioPhoto.dylib", APP_IDENTIFIER + ".photo"), Component(app, APP_IDENTIFIER)]
     with (app / "Contents/Info.plist").open("rb") as handle:
         info = plistlib.load(handle)
+    worker = app / "Contents/Helpers/StudioPDFWorker.app"
+    if worker.exists():
+        if bundle_identifier(worker) != APP_IDENTIFIER + ".worker" or helper_policy(worker, runner)[1] != {"com.apple.security.app-sandbox": True}:
+            raise SigningError("Identità o autorizzazioni del lettore isolato non valide.")
+        result.insert(-1, Component(worker / "Contents/Frameworks/libpdfium.dylib", APP_IDENTIFIER + ".pdfium"))
+        result.insert(-1, Component(worker, APP_IDENTIFIER + ".worker", True))
     access_directory = app / "Contents/Resources/UpdateAccess"
     if info.get("StudioPDFUpdateChannel") == "public" and (
         any(key.startswith("StudioPDFCredentialBroker") for key in info)

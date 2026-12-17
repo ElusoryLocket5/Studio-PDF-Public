@@ -82,7 +82,7 @@ for prefix in "$HOME" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustu
 done
 export CARGO_ENCODED_RUSTFLAGS="$release_flags"
 for target in "${targets[@]}"; do
-    cargo build --locked --target "$target" --release --features desktop --bin studio-pdf
+    cargo build --locked --target "$target" --release --features desktop --bin studio-pdf --bin studio-pdf-worker
 done
 out="$(mktemp -d "$base/target/macOS.XXXXXXXX")"
 app="$out/Studio PDF.app"
@@ -97,7 +97,21 @@ else
     install -m 755 "$base/target/$host/release/studio-pdf" "$contents/MacOS/studio-pdf"
 fi
 install -m 755 "$PDFIUM_LIB" "$contents/Frameworks/libpdfium.dylib"
-if LC_ALL=C grep -aFq -e "$HOME/" -e "$base/" "$contents/MacOS/studio-pdf"; then
+worker="$contents/Helpers/StudioPDFWorker.app"
+worker_bin="$worker/Contents/MacOS/studio-pdf-worker"
+mkdir -p "$worker/Contents/MacOS" "$worker/Contents/Frameworks"
+install -m 644 "$base/strumenti/worker-info.plist" "$worker/Contents/Info.plist"
+if [[ "$universal" == si ]]; then
+    lipo -create "$base/target/aarch64-apple-darwin/release/studio-pdf-worker" "$base/target/x86_64-apple-darwin/release/studio-pdf-worker" -output "$worker_bin"
+    chmod 755 "$worker_bin"
+else
+    install -m 755 "$base/target/$host/release/studio-pdf-worker" "$worker_bin"
+fi
+lipo "$worker_bin" -verify_arch "${architectures[@]}"
+install -m 755 "$PDFIUM_LIB" "$worker/Contents/Frameworks/libpdfium.dylib"
+codesign --force --sign - "$worker/Contents/Frameworks/libpdfium.dylib"
+codesign --force --sign - --entitlements "$base/strumenti/worker-entitlements.plist" "$worker"
+if LC_ALL=C grep -aFq -e "$HOME/" -e "$base/" "$contents/MacOS/studio-pdf" "$worker_bin"; then
     echo 'Eseguibile non distribuibile: contiene percorsi locali di compilazione.' >&2
     exit 1
 fi
