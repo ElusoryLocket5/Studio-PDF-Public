@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.4.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.5.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.5.0
+
+In Protezione → Firma digitale puoi verificare le date del certificato prima di firmare. Il rapporto copiabile distingue l’integrità dei dati, le revisioni successive alla firma, il periodo di validità e la fiducia nella catena sul Mac. La verifica locale mostra anche l’impronta SHA-256 del certificato.
+
+Il controllo offline non accerta la revoca, la marca temporale o la qualifica della firma. Il risultato dipende dai certificati disponibili sul Mac e da quelli inclusi nella firma.
 
 NOVITÀ DELLA VERSIONE 2.4.0
 
