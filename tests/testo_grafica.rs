@@ -547,3 +547,152 @@ fn numeric_size_of_adjacent_fragments_preserves_encoded_spaces() -> Result<()> {
     }
     Ok(())
 }
+
+// Regression oracle independent of the editor's visual guard. Two pages
+// share the stream, a transparency mask, a spot colour and a clipped grid.
+fn complex_grid() -> Result<Snapshot> {
+    let mut doc = Document::load_mem(&sample(true, 0)?)?;
+    let pages = doc.get_pages();
+    let mut grid = String::from(
+        "q 86 119 220 107 re W n 0.94 0.97 1 rg 86 119 220 107 re f 0.2 0.31 0.42 RG 0.5 w ",
+    );
+    for x in [87, 160, 233, 305] {
+        grid.push_str(&format!("{x} 120 m {x} 225 l S "));
+    }
+    for y in [120, 146, 172, 198, 225] {
+        grid.push_str(&format!("87 {y} m 305 {y} l S "));
+    }
+    for row in 0..4 {
+        for col in 0..3 {
+            grid.push_str(&format!(
+                "BT 0 g /F 10 Tf {} {} Td (R{row}C{col}) Tj ET ",
+                93 + col * 73,
+                207 - row * 26
+            ));
+        }
+    }
+    grid.push('Q');
+    let stream = doc.add_object(Stream::new(dictionary! {}, grid.into_bytes()));
+    for id in pages.values() {
+        let page = doc.get_object_mut(*id)?.as_dict_mut()?;
+        page.get_mut(b"Contents")?
+            .as_array_mut()?
+            .push(stream.into());
+    }
+    let mut result = Vec::new();
+    doc.save_to(&mut result)?;
+    Ok(result.into())
+}
+
+fn pixel_oracle(engine: &Engine, before: &[u8], after: &[u8], rect: [u32; 4]) -> Result<()> {
+    let [l, b, r, t] = rect;
+    for scale in [1, 3] {
+        let render = |data: &[u8], p| engine.render_page(data, p, 320 * scale as i32);
+        let original = render(before, 0)?;
+        let saved = render(after, 0)?;
+        assert_eq!(saved.dimensions(), (320 * scale, 240 * scale));
+        assert_eq!(saved.dimensions(), original.dimensions());
+        let mut changed = 0;
+        for (x, y, p) in saved.enumerate_pixels() {
+            if p != original.get_pixel(x, y) {
+                assert!(
+                    (l * scale..r * scale).contains(&x)
+                        && ((240 - t) * scale..(240 - b) * scale).contains(&y),
+                    "Unexpected change at ({x},{y}), scale {scale}"
+                );
+                changed += 1;
+            }
+        }
+        assert!(changed > 5, "No visible edit at scale {scale}");
+        assert!(
+            render(before, 1)? == render(after, 1)?,
+            "Shared page changed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn visual_reflow_preserves_grid_shared_stream_and_alpha() -> Result<()> {
+    use studio_pdf::{Paragraph, ParagraphEdit, HIGHLIGHT_RGB};
+    let e = engine()?;
+    let bytes = complex_grid()?;
+    let i = line(&e, &bytes, 0, "Title")?;
+    let title = e.line_geometry(&bytes, 0, i)?;
+    let options = Paragraph::new(47.);
+    let (updated, _) = e.edit_paragraph(
+        &bytes,
+        0,
+        ParagraphEdit {
+            original: Some((i, "Title")),
+            anchor: title.anchor,
+            options: &options,
+            text: "Alpha Bravo",
+            style: Style {
+                size: 11.,
+                ..Default::default()
+            },
+            marks: [false; 3],
+            highlight_rgb: HIGHLIGHT_RGB,
+        },
+    )?;
+    let first = e.line_geometry(&updated, 0, line(&e, &updated, 0, "Alpha")?)?;
+    let second = e.line_geometry(&updated, 0, line(&e, &updated, 0, "Bravo")?)?;
+    assert!(first.anchor[1] > second.anchor[1] + 9.);
+    let left = title.bounds[0].floor() as u32;
+    assert!((29..=32).contains(&left));
+    // One point for glyph antialiasing. Keep the adjacent symbol and all cell borders outside.
+    pixel_oracle(&e, &bytes, &updated, [left - 1, 175, 82, 209])?;
+    for page in [0, 1] {
+        line(&e, &updated, page, "Subtitle")?;
+        line(&e, &updated, page, "R3C2")?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn visual_table_edits_preserve_all_cell_boundaries_and_neighbours() -> Result<()> {
+    let e = engine()?;
+    let original = complex_grid()?;
+    let mut history = History::new(original.clone());
+    for (row, col) in [(0, 0), (1, 1), (3, 2)] {
+        let old = format!("R{row}C{col}");
+        let new = format!("N{row}C{col}");
+        let before = history.current().clone();
+        let idx = line(&e, &before, 0, &old)?;
+        let updated = e.edit_line(
+            &before,
+            0,
+            idx,
+            &new,
+            Style {
+                size: 10.,
+                ..Default::default()
+            },
+        )?;
+        let left = 91 + 73 * col;
+        let bottom = 202 - 26 * row;
+        pixel_oracle(
+            &e,
+            &before,
+            &updated,
+            [left, bottom, left + 58, bottom + 17],
+        )?;
+        line(&e, &updated, 0, &new)?;
+        line(&e, &updated, 1, &old)?;
+        history.apply(updated);
+    }
+    let last = history.current().clone();
+    for _ in 0..3 {
+        assert!(history.undo());
+    }
+    assert!(original == *history.current());
+    for _ in 0..3 {
+        assert!(history.redo());
+    }
+    assert!(last == *history.current());
+    assert_eq!(Document::load_mem(history.current())?.get_pages().len(), 2);
+    Ok(())
+}
