@@ -646,6 +646,45 @@ mod native {
         }
 
         #[test]
+        #[ignore = "richiede PDFIUM_LIB"]
+        fn finder_handoff_acknowledges_only_after_open_and_replays_once() -> Result<()> {
+            use crate::{library, session, Engine, Studio};
+            let dir = Fixture::new()?;
+            let file = dir.0.join("Scansione con spazi.pdf");
+            fs::write(&file, include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+            let owner = primary(&dir.0)?;
+            assert!(worker(&dir.0, std::slice::from_ref(&file))?
+                .output()?
+                .status
+                .success());
+            let ctx = Context::default();
+            let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+            studio.session = Some(session::Store::open(dir.0.canonicalize()?.join("Session"))?);
+            studio.instance = Some(owner);
+            studio.receive_instance_requests(&ctx)?;
+            assert!(studio.opening.is_some());
+            let request = studio.instance.as_ref().unwrap().peek()?.unwrap().id;
+            studio.receive_instance_requests(&ctx)?;
+            assert_eq!(
+                studio.instance.as_ref().unwrap().peek()?.unwrap().id,
+                request
+            );
+            studio.wait_for_open(&ctx)?;
+            assert_eq!(studio.current().path.as_ref(), Some(&file));
+            assert!(studio.instance.as_ref().unwrap().peek()?.is_none());
+            studio.docs[0].needs_save = true;
+            let old = studio.current().id;
+            assert!(worker(&dir.0, &[file])?.output()?.status.success());
+            studio.receive_instance_requests(&ctx)?;
+            assert!(studio.opening.is_none());
+            assert_eq!(studio.docs.len(), 1);
+            assert!(studio.current().dirty());
+            assert_eq!(studio.current().id, old);
+            assert!(studio.instance.as_ref().unwrap().peek()?.is_none());
+            Ok(())
+        }
+
+        #[test]
         fn queued_paths_survive_handoff_and_closing_process_has_one_successor() -> Result<()> {
             let fixture = Fixture::new()?;
             let owner = primary(&fixture.0)?;
@@ -756,7 +795,7 @@ mod native {
 }
 
 #[cfg(unix)]
-pub(super) use native::{claim, Claim, Service};
+pub(super) use native::{claim, Claim, Request, Service};
 
 #[cfg(not(unix))]
 pub(super) struct Service;

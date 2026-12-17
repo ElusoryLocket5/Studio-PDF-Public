@@ -456,7 +456,9 @@ fn selectable_control(
     if ok || selected {
         res.on_hover_text(tip);
     } else {
-        res.on_hover_text(format!("{tip} · non disponibile"));
+        res.on_hover_text(
+            studio_pdf::localized!("{tip} · non disponibile" => "{tip} · unavailable"),
+        );
     }
     clicked
 }
@@ -504,7 +506,7 @@ fn update_slot(ui: &mut Ui, rect: Rect, available: bool) -> Option<Action> {
     );
     p.circle_filled(centre + vec2(0., 5.), 1.6, WHITE);
     let response = response.on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("È disponibile una nuova versione di Studio PDF. Fai clic per vedere le novità e scegliere se installarla.");
+        .on_hover_text(tr("È disponibile una nuova versione di Studio PDF. Fai clic per vedere le novità e scegliere se installarla."));
     response.clicked().then_some(Action::Cmd("updates"))
 }
 
@@ -1759,7 +1761,7 @@ impl Studio {
                         ui.heading(tr("Segnalibri"));
                         ui.add_space(6.);
                         if ui
-                            .add_enabled(v.pages_editable, Button::new("+ Aggiungi").wrap())
+                            .add_enabled(v.pages_editable, Button::new(tr("+ Aggiungi")).wrap())
                             .on_hover_text(tr("Aggiungi un segnalibro alla pagina corrente"))
                             .clicked()
                         {
@@ -1773,7 +1775,7 @@ impl Studio {
                         });
                         match rows {
                             Err(error) => {
-                                ui.label(error.as_str());
+                                ui.label(tr(error.as_str()));
                             }
                             Ok(rows) if rows.is_empty() => {
                                 ui.small(tr("Nessun segnalibro."));
@@ -1787,7 +1789,7 @@ impl Studio {
                                             ui.push_id(i, |ui| {
                                                 ui.horizontal_top(|ui| {
                                                     ui.add_space(6. * entry.depth.min(5) as f32);
-                                                    let edit=ui.add_enabled(v.pages_editable,Button::new("").min_size(vec2(22.,22.))).on_hover_text("Rinomina segnalibro…");
+                                                    let edit=ui.add_enabled(v.pages_editable,Button::new("").min_size(vec2(22.,22.))).on_hover_text(tr("Rinomina segnalibro…"));
                                                     crate::icons::icon(ui.painter(), "pen",edit.rect.center(),14.,appearance::ui_color(ui.ctx(),SLATE));
                                                     if edit.clicked(){
                                                         *act=Some(Action::RenameBookmark(i));
@@ -1822,7 +1824,7 @@ impl Studio {
                         ui.separator();
                         ui.heading(tr("Allegati"));
                         match files {
-                            Err(error)=>{ui.small(error.as_str());}
+                            Err(error)=>{ui.small(tr(error.as_str()));}
                             Ok(items) if items.is_empty()=>{ui.small(tr("Nessun allegato."));}
                             Ok(items)=> {
                                 ScrollArea::vertical().id_salt("allegati-pdf").show(ui,|ui|{
@@ -1861,7 +1863,7 @@ impl Studio {
                                     WidgetType::SelectableLabel,
                                     true,
                                     page == i,
-                                    format!("Pagina {} di {n}", i + 1),
+                                    studio_pdf::localized!("Pagina {} di {n}" => "Page {} of {n}", i + 1),
                                 )
                             });
                             if page == i || hit.hovered() {
@@ -1964,6 +1966,7 @@ impl Studio {
                 });
         }
         if self.ui.properties || self.ui.search_open {
+            let can_rotate = !self.rotation_locked();
             let filename = self.current().name.clone();
             let size = self.current().history.current().len();
             SidePanel::right("destra")
@@ -2017,10 +2020,10 @@ impl Studio {
                         if ui.add_enabled(
                             self.modify && self.view.as_ref().is_some_and(|v| !v.read_only),
                             Button::new(tr("Trova e sostituisci…")),
-                        ).on_disabled_hover_text("Attiva Modifica su un PDF modificabile.").clicked() {
+                        ).on_disabled_hover_text(tr("Attiva Modifica su un PDF modificabile.")).clicked() {
                             *act = Some(Action::Cmd("find-replace"));
                         }
-                        ui.label(format!("{} risultati", self.ui.hits.len()));
+                        ui.label(studio_pdf::localized!("{} risultati" => "{} results", self.ui.hits.len()));
                         let result_height = if self.ui.properties {
                             (ui.available_height() - 260.).clamp(35., 380.)
                         } else {
@@ -2047,6 +2050,15 @@ impl Studio {
                         ScrollArea::vertical()
                             .id_salt(("proprieta-documento", self.ui.text_dimensions.is_some()))
                             .show(ui, |ui| {
+                                if self.modify && !v.read_only && self.edit.is_none()
+                                    && (self.selected.is_some() || !self.ui.mix.is_empty())
+                                    && self.ui.image_edit.as_ref().is_none_or(|editor| !editor.open)
+                                {
+                                    ui.add_enabled_ui(can_rotate,|ui|{
+                                        rotation_ui::controls(ui, &mut self.ui.rotation_degrees, act);
+                                    });
+                                    ui.separator();
+                                }
                                 if let Some(dimensions) = &mut self.ui.text_dimensions {
                                     dimensions.show(ui, v.logical_points(), act);
                                     ui.add_space(6.);
@@ -2054,20 +2066,20 @@ impl Studio {
                                     ui.strong(tr("Documento"));
                                 }
                                 ui.label(format!("{filename}.pdf"));
-                                ui.label(format!("{size} byte"));
-                                ui.label(format!("Pagina {} di {n}", page + 1));
+                                ui.label(studio_pdf::localized!("{size} byte" => "{size} bytes"));
+                                ui.label(studio_pdf::localized!("Pagina {} di {n}" => "Page {} of {n}", page + 1));
                                 ui.label(format!("{:.1} × {:.1} pt", v.points.x * v.user_unit, v.points.y * v.user_unit));
-                                ui.label(format!("{} campi", v.fields.iter().filter(|f| !f.ink_signature).count()));
+                                ui.label(studio_pdf::localized!("{} campi" => "{} fields", v.fields.iter().filter(|f| !f.ink_signature).count()));
                                 if self.modify && !v.read_only && !v.graphics.is_empty() {
-                                    ui.collapsing(format!("Elementi grafici ({})",v.graphics.len()),|ui|{
-                                        ui.small("Scegli dall’elenco anche le forme sovrapposte e gli sfondi a tutta pagina.");
+                                    ui.collapsing(studio_pdf::localized!("Elementi grafici ({})" => "Graphics ({})",v.graphics.len()),|ui|{
+                                        ui.small(tr("Scegli dall’elenco anche le forme sovrapposte e gli sfondi a tutta pagina."));
                                         ScrollArea::vertical().id_salt(("elenco-grafiche",page)).max_height(232.).show_rows(ui,22.,v.graphics.len(),|ui,range|{
                                             for i in range {
                                                 let g=&v.graphics[i];
                                                 let [l,b,r,t]=g.bounds;
                                                 let name=if (r-l)*(t-b)>0.75*v.points.x*v.points.y {"Sfondo"} else if g.indices.len()>1 {"Gruppo"} else {"Forma"};
                                                 let text=format!("{} · {}  {:.0} × {:.0} pt",i+1,name,r-l,t-b);
-                                                if ui.add_sized([ui.available_width(),22.], Button::selectable(self.ui.graphic.as_ref().is_some_and(|s|s.index==i),text).truncate()).on_hover_text(format!("Posizione sulla pagina in punti ({l:.1}, {b:.1})")).clicked(){
+                                                if ui.add_sized([ui.available_width(),22.], Button::selectable(self.ui.graphic.as_ref().is_some_and(|s|s.index==i),text).truncate()).on_hover_text(studio_pdf::localized!("Posizione sulla pagina in punti ({l:.1}, {b:.1})" => "Position on page in points ({l:.1}, {b:.1})")).clicked(){
                                                     *act=Some(Action::GraphicPick(i,false));
                                                 }
                                             }
@@ -2076,7 +2088,7 @@ impl Studio {
                                 }
                                 if v.read_only {
                                     ui.label(if v.pages_editable {
-                                        "Geometria della pagina non supportata. Restano disponibili le operazioni sulle pagine e i segnalibri."
+                                        tr("Geometria della pagina non supportata. Restano disponibili le operazioni sulle pagine e i segnalibri.")
                                     } else {
                                         "Pagina in sola lettura"
                                     });
@@ -2320,7 +2332,7 @@ impl Studio {
                                             *act = Some(Action::Cmd("delete"));
                                         }
                                     } else if mixed {
-                                        ui.label(format!("{} elementi", self.ui.mix.len()));
+                                        ui.label(studio_pdf::localized!("{} elementi" => "{} items", self.ui.mix.len()));
                                         ui.separator();
                                         self.group_button(ui, act);
                                         ui.weak("Trascina per spostare");
@@ -2396,7 +2408,7 @@ impl Studio {
                                             );
                                             let pressed = control(ui, r, glyph, name, ok, false);
                                             if ui
-                                                .add_enabled(ok, Button::new(name).frame(false))
+                                                .add_enabled(ok, Button::new(tr(name)).frame(false))
                                                 .clicked()
                                                 || pressed
                                             {
@@ -2413,7 +2425,7 @@ impl Studio {
                                             ("Copia", Action::Copy),
                                             ("Elimina", Action::Cmd("delete")),
                                         ] {
-                                            if ui.button(name).clicked() {
+                                            if ui.button(tr(name)).clicked() {
                                                 *act = Some(command);
                                             }
                                         }
@@ -2431,7 +2443,7 @@ impl Studio {
                                         || mixed
                                         || self.selected.is_some()
                                         || self.edit.is_some())
-                                        && ui.button("×").on_hover_text("Annulla (Esc)").clicked()
+                                        && ui.button("×").on_hover_text(tr("Annulla (Esc)")).clicked()
                                     {
                                         *act = Some(Action::Clear);
                                     }
@@ -2441,7 +2453,7 @@ impl Studio {
                                         let response = ui
                                             .selectable_label(active, RichText::new("¶").size(17.))
                                             .on_hover_text(
-                                                "Paragrafo · più righe, larghezza e interlinea",
+                                                tr("Paragrafo · più righe, larghezza e interlinea"),
                                             );
                                         #[cfg(test)]
                                         interaction::record(ui, "paragrafo", response.rect);
@@ -2475,12 +2487,11 @@ impl Studio {
             .and_then(Edit::substitute)
             .filter(|_| !self.error)
             .map(|f| {
-                format!(
-                    "Anteprima con {} come font sostitutivo. Esc per annullare.",
+                studio_pdf::localized!("Anteprima con {} come font sostitutivo. Esc per annullare." => "Preview using {} as the substitute font. Press Esc to cancel.",
                     f.label()
                 )
             });
-        let message = problem.or(substitute.as_deref()).unwrap_or(&self.status);
+        let message = tr(problem.or(substitute.as_deref()).unwrap_or(&self.status));
         if self.ui.dialog.is_none()
             && !message.is_empty()
             && (problem.is_some()
@@ -2514,7 +2525,7 @@ impl Studio {
                             }
                             if let Some(face) = self.edit.as_ref().and_then(Edit::alternative) {
                                 let change =
-                                    ui.button(format!("Usa {} e mostra l’anteprima", face.label()));
+                                    ui.button(studio_pdf::localized!("Usa {} e mostra l’anteprima" => "Use {} and preview", face.label()));
                                 #[cfg(test)]
                                 interaction::record(ui, "font-alternativo", change.rect);
                                 if change.clicked() {
@@ -2563,35 +2574,35 @@ impl Studio {
                         "batch"=>commands::batch::draw(ui,d),
                         "pptxformat"=>{
                             workflows::section_title(ui,tr("Come vuoi usare la presentazione?"));
-                            crate::preferences::radio(ui,&mut d.extra.choice,0,"Modificare il testo");
-                            ui.small("Le scritte orizzontali compatibili diventano caselle di testo. I caratteri e gli spazi possono variare. Scansioni e contenuti complessi restano immagini.");
-                            crate::preferences::radio(ui,&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
-                            ui.small("Crea una diapositiva per pagina come immagine, con le proporzioni originali.");
+                            crate::preferences::radio(ui,&mut d.extra.choice,0,tr("Modificare il testo"));
+                            ui.small(tr("Le scritte orizzontali compatibili diventano caselle di testo. I caratteri e gli spazi possono variare. Scansioni e contenuti complessi restano immagini."));
+                            crate::preferences::radio(ui,&mut d.extra.choice,1,tr("Conservare l’aspetto delle pagine"));
+                            ui.small(tr("Crea una diapositiva per pagina come immagine, con le proporzioni originali."));
                         }
                         "wordformat" => {
                             workflows::section_title(ui,tr("Come vuoi usare il documento Word?"));
-                            crate::preferences::radio(ui,&mut d.extra.choice,0,"Modificare testo e immagini");
-                            ui.small("Mantiene paragrafi, caratteri e immagini compatibili. Word può modificare la disposizione.");
+                            crate::preferences::radio(ui,&mut d.extra.choice,0,tr("Modificare testo e immagini"));
+                            ui.small(tr("Mantiene paragrafi, caratteri e immagini compatibili. Word può modificare la disposizione."));
                             ui.add_enabled_ui(d.extra.choice == 0, |ui| {
                                 ui.indent("word-tabelle", |ui| {
-                                    crate::preferences::check(ui,&mut d.extra.flags[0], "Riconosci le tabelle modificabili");
+                                    crate::preferences::check(ui,&mut d.extra.flags[0], tr("Riconosci le tabelle modificabili"));
                                 });
                             });
-                            crate::preferences::radio(ui,&mut d.extra.choice,1,"Conservare l’aspetto delle pagine");
-                            ui.small("Crea un’immagine per pagina con le proporzioni originali. Il testo in questa modalità non è modificabile.");
+                            crate::preferences::radio(ui,&mut d.extra.choice,1,tr("Conservare l’aspetto delle pagine"));
+                            ui.small(tr("Crea un’immagine per pagina con le proporzioni originali. Il testo in questa modalità non è modificabile."));
                         }
                         "help" => {
                             workflows::section_title(ui, tr("Modifica sul foglio"));
-                            ui.label("In Modifica, fai doppio clic su una riga di testo. Trascina un riquadro per copiare più oggetti. Seleziona un oggetto e trascinalo o usa le maniglie.");
+                            ui.label(tr("In Modifica, fai doppio clic su una riga di testo. Trascina un riquadro per copiare più oggetti. Seleziona un oggetto e trascinalo o usa le maniglie."));
                             ui.separator();
                             workflows::section_title(ui, tr("Scorciatoie"));
-                            ui.label("Ctrl su Windows e ⌘ su Mac. O apre, C copia, V incolla, Z annulla, S salva. Esc esce dallo strumento.");
-                            ui.label("Senza selezione, Home e Fine passano alla prima e all’ultima pagina. Su Mac puoi anche usare ⌘↑ e ⌘↓.");
+                            ui.label(tr("Ctrl su Windows e ⌘ su Mac. O apre, C copia, V incolla, Z annulla, S salva. Esc esce dallo strumento."));
+                            ui.label(tr("Senza selezione, Home e Fine passano alla prima e all’ultima pagina. Su Mac puoi anche usare ⌘↑ e ⌘↓."));
                             ui.label(tr("Le icone in grigio indicano funzioni non disponibili."));
                         }
                         "insert" => {
                             workflows::section_title(ui, tr("Origine delle pagine"));
-                            for (label, command) in [("Pagina A4 vuota", "addblank"), ("Pagine da un PDF…", "fromfile")] {
+                            for (label, command) in [(tr("Pagina A4 vuota"), "addblank"), (tr("Pagine da un PDF…"), "fromfile")] {
                                 if ui.add_sized([260., 30.], Button::new(label)).clicked() {
                                     *act = Some(Action::Cmd(command));
                                     cancel = true;
@@ -2604,7 +2615,7 @@ impl Studio {
                             if d.spelling.is_empty() {
                                 ui.label(tr("Nessuna parola da correggere fra le righe modificabili."));
                             } else {
-                                ui.label("Scegli una proposta o apri la riga per correggerla. Conferma con Invio sulla pagina.");
+                                ui.label(tr("Scegli una proposta o apri la riga per correggerla. Conferma con Invio sulla pagina."));
                                 if d.spelling.len() == 100 { ui.small(tr("Sono mostrate le prime 100 segnalazioni.")); }
                                 for item in &d.spelling {
                                     ui.separator();
@@ -2623,20 +2634,20 @@ impl Studio {
                         "metadata" => { ui.label(catalog::help(d.cmd)); }
                         "unmark" => {
                             workflows::section_title(ui, tr("Contrassegni da rimuovere"));
-                            ui.label("La rimozione riguarda tutte le pagine e solo i contrassegni di Studio PDF ancora riconoscibili.");
-                            for (value, title) in [("all", "Tutti"), ("0", "Numeri di pagina, Bates e piè di pagina"), ("1", "Intestazioni"), ("2", "Filigrane")] {
+                            ui.label(tr("La rimozione riguarda tutte le pagine e solo i contrassegni di Studio PDF ancora riconoscibili."));
+                            for (value, title) in [("all", tr("Tutti")), ("0", tr("Numeri di pagina, Bates e piè di pagina")), ("1", tr("Intestazioni")), ("2", tr("Filigrane"))] {
                                 crate::preferences::radio(ui,&mut d.text, value.to_owned(), title);
                             }
                         }
                         "bookmark-add" | "bookmark-rename" => {
-                            workflows::section_title(ui,if d.cmd=="bookmark-add" {"Pagina corrente"} else {"Segnalibro selezionato"});
+                            workflows::section_title(ui,if d.cmd=="bookmark-add" {tr("Pagina corrente")} else {tr("Segnalibro selezionato")});
                             workflows::focused_field(ui,tr("Titolo"),&mut d.text,&mut d.focus);
                         }
                         "extract" => {
                             workflows::section_title(ui, tr("Pagine da estrarre"));
                             ui.horizontal(|ui|{
-                                crate::preferences::radio(ui,&mut d.extra.choice, 0, "Intervallo");
-                                crate::preferences::radio(ui,&mut d.extra.choice, 1, "Elenco di pagine");
+                                crate::preferences::radio(ui,&mut d.extra.choice, 0, tr("Intervallo"));
+                                crate::preferences::radio(ui,&mut d.extra.choice, 1, tr("Elenco di pagine"));
                             });
                             ui.add_space(8.);
                             if d.extra.choice==0 {
@@ -2644,48 +2655,48 @@ impl Studio {
                                 workflows::field(ui,tr("A pagina"),&mut d.text2,false);
                             } else {
                                 workflows::focused_field(ui,tr("Pagine"),&mut d.text,&mut d.focus);
-                                ui.small("Esempio  1, 3-5, 8. Le pagine manterranno l’ordine indicato.");
+                                ui.small(tr("Esempio  1, 3-5, 8. Le pagine manterranno l’ordine indicato."));
                             }
                         }
                         "split" => workflows::split_dialog(ui,d,self.view.as_ref().map_or(0,|v| v.pages)),
                         "sigfield" | "rename-sigfield" => {
                             workflows::section_title(ui,tr("Campo firma vuoto"));
                             workflows::focused_field(ui,tr("Etichetta visibile"),&mut d.text,&mut d.focus);
-                            ui.small("L’etichetta identifica il riquadro sul PDF. Il campo resta vuoto finché non viene firmato con uno strumento compatibile.");
+                            ui.small(tr("L’etichetta identifica il riquadro sul PDF. Il campo resta vuoto finché non viene firmato con uno strumento compatibile."));
                         }
                         "deletepage" => { ui.label(tr("Potrai annullare la modifica prima del salvataggio.")); }
                         "background" => {
                             workflows::section_title(ui, tr("Colore della pagina"));
-                            formatting::color_field(ui, &mut d.color, "Colore della pagina");
+                            formatting::color_field(ui, &mut d.color, tr("Colore della pagina"));
                         }
                         _ => {
                             workflows::section_title(ui, tr("Impostazioni"));
                             let label = match d.cmd {
-                                "size" => "Larghezza", "footer" => "Intestazione",
-                                "number" | "bates" => "Formato", "margin" => "Margine (pt)",
-                                "watermark" => "Testo", "url" => "Indirizzo", _ => "Valore",
+                                "size" => tr("Larghezza"), "footer" => tr("Intestazione"),
+                                "number" | "bates" => tr("Formato"), "margin" => tr("Margine (pt)"),
+                                "watermark" => tr("Testo"), "url" => tr("Indirizzo"), _ => tr("Valore"),
                             };
                             workflows::focused_field(ui, label, &mut d.text, &mut d.focus);
                             if matches!(d.cmd, "size" | "footer") {
-                                let label = match d.cmd { "size" => "Altezza", _ => "Piè di pagina" };
+                                let label = match d.cmd { "size" => tr("Altezza"), _ => tr("Piè di pagina") };
                                 workflows::field(ui, label, &mut d.text2, false);
                             }
                             if d.cmd=="field"{
-                                crate::preferences::check(ui,&mut d.extra.flags[0],"Consenti testo su più righe");
+                                crate::preferences::check(ui,&mut d.extra.flags[0],tr("Consenti testo su più righe"));
                             }
                             if matches!(d.cmd, "combo" | "list" | "radio" | "button") {
-                                workflows::field(ui, if d.cmd == "button" { "Indirizzo web o mailto" } else { "Voci separate da |" }, &mut d.text2, false);
-                                if d.cmd != "button" { ui.small("Da 2 a 20 voci."); }
+                                workflows::field(ui, if d.cmd == "button" { tr("Indirizzo web o mailto") } else { tr("Voci separate da |") }, &mut d.text2, false);
+                                if d.cmd != "button" { ui.small(tr("Da 2 a 20 voci.")); }
                             }
-                            if matches!(d.cmd, "footer" | "number" | "bates") { ui.small("Variabili disponibili   {pagina}   {totale}   {bates}"); }
-                            if d.cmd == "size" { ui.small("Il contenuto mantiene la scala originale."); }
-                            if d.cmd == "margin" { ui.small("Riduce l’area visibile senza spostare gli oggetti."); }
+                            if matches!(d.cmd, "footer" | "number" | "bates") { ui.small(tr("Variabili disponibili   {pagina}   {totale}   {bates}")); }
+                            if d.cmd == "size" { ui.small(tr("Il contenuto mantiene la scala originale.")); }
+                            if d.cmd == "margin" { ui.small(tr("Riduce l’area visibile senza spostare gli oggetti.")); }
                         }
                     }
                 });
                 });
                 if self.error {
-                    ui.colored_label(appearance::ui_color(ui.ctx(),RED), &self.status);
+                    ui.colored_label(appearance::ui_color(ui.ctx(),RED), tr(&self.status));
                 }
                 if self.error || (matches!(d.cmd, "quick-signature" | "my_signature") && !d.extra.signature.notice.is_empty()) {
                     self.ui.diagnostics.link(ui);

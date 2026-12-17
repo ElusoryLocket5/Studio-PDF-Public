@@ -143,7 +143,10 @@ impl Archive {
         };
         if let Err(error) = archive.initialize() {
             archive.message = if crate::language::english() {
-                format!("Version history is unavailable. {error}")
+                format!(
+                    "Version history is unavailable. {detail}",
+                    detail = crate::language::message(&error)
+                )
             } else {
                 format!("Cronologia non disponibile. {error}")
             };
@@ -405,7 +408,10 @@ impl Archive {
                         Ok(()) => crate::language::tr("Cronologia eliminata.").into(),
                         Err(error) => {
                             if crate::language::english() {
-                                format!("Some versions could not be deleted. {error}")
+                                format!(
+                                    "Some versions could not be deleted. {detail}",
+                                    detail = crate::language::message(&error)
+                                )
                             } else {
                                 format!("Eliminazione incompleta. {error}")
                             }

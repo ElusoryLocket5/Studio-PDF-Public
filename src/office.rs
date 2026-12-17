@@ -676,13 +676,16 @@ impl Tables {
         Ok(())
     }
     fn xml(&self, ns: &str) -> String {
-        let mut headings = String::from(
-            r#"<c r="A1" t="inlineStr"><is><t>Pagina</t></is></c><c r="B1" t="inlineStr"><is><t>Tabella</t></is></c>"#,
+        let page_title = crate::localization::tr("Pagina");
+        let table_title = crate::localization::tr("Tabella");
+        let column_title = crate::localization::tr("Colonna");
+        let mut headings = format!(
+            r#"<c r="A1" t="inlineStr"><is><t>{page_title}</t></is></c><c r="B1" t="inlineStr"><is><t>{table_title}</t></is></c>"#,
         );
         for col in 1..=self.columns {
             let key = column(col + 2);
             headings.push_str(&format!(
-                r#"<c r="{key}1" t="inlineStr"><is><t>Colonna {col}</t></is></c>"#
+                r#"<c r="{key}1" t="inlineStr"><is><t>{column_title} {col}</t></is></c>"#
             ));
         }
         format!(
@@ -789,12 +792,20 @@ impl Engine {
     fn workbook(body: &str, row: usize, tables: &Tables) -> Result<Vec<u8>> {
         let mut p = Parts::new("xl/workbook.xml")?;
         let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-        let mut sheets = String::from(r#"<sheet name="Testo" sheetId="1" r:id="rId1"/>"#);
+        let page_title = crate::localization::tr("Pagina");
+        let text_title = crate::localization::tr("Testo");
+        let mut sheets = format!(r#"<sheet name="{text_title}" sheetId="1" r:id="rId1"/>"#);
         let mut relationships = rel(1, "worksheet", "worksheets/sheet1.xml");
         if tables.count > 0 {
-            sheets.push_str(r#"<sheet name="Tabelle" sheetId="2" r:id="rId2"/>"#);
+            sheets.push_str(&format!(
+                r#"<sheet name="{}" sheetId="2" r:id="rId2"/>"#,
+                crate::localization::tr("Tabelle")
+            ));
             relationships.push_str(&rel(2, "worksheet", "worksheets/sheet2.xml"));
-            sheets.push_str(r#"<sheet name="Dati" sheetId="3" r:id="rId3"/>"#);
+            sheets.push_str(&format!(
+                r#"<sheet name="{}" sheetId="3" r:id="rId3"/>"#,
+                crate::localization::tr("Dati")
+            ));
             relationships.push_str(&rel(3, "worksheet", "worksheets/sheet3.xml"));
             relationships.push_str(&rel(4, "styles", "styles.xml"));
             tables.data.write(&mut p, ns)?;
@@ -812,7 +823,7 @@ impl Engine {
             ),
         )?;
         p.rels("xl/_rels/workbook.xml.rels", &relationships)?;
-        p.xml("xl/worksheets/sheet1.xml","spreadsheetml.worksheet",&format!(r#"<worksheet xmlns="{ns}"><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="2" width="105" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Pagina</t></is></c><c r="B1" t="inlineStr"><is><t>Testo</t></is></c></row>{body}</sheetData><autoFilter ref="A1:B{}"/></worksheet>"#,row+1))?;
+        p.xml("xl/worksheets/sheet1.xml","spreadsheetml.worksheet",&format!(r#"<worksheet xmlns="{ns}"><cols><col min="1" max="1" width="12" customWidth="1"/><col min="2" max="2" width="105" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{page_title}</t></is></c><c r="B1" t="inlineStr"><is><t>{text_title}</t></is></c></row>{body}</sheetData><autoFilter ref="A1:B{}"/></worksheet>"#,row+1))?;
         p.finish()
     }
     fn slides(&self, bytes: &[u8], doc: &PdfDocument<'_>, editable: bool) -> Result<Vec<u8>> {
@@ -888,7 +899,8 @@ impl Engine {
             let sr = rel(1, "slideLayout", "../slideLayouts/slideLayout1.xml")
                 + &rel(2, "image", &format!("../media/page{i}.png"));
             p.rels(&format!("ppt/slides/_rels/slide{i}.xml.rels"), &sr)?;
-            p.xml(&format!("ppt/slides/slide{i}.xml"),"presentationml.slide",&format!(r#"<p:sld {ns}><p:cSld><p:spTree>{GROUP}<p:pic><p:nvPicPr><p:cNvPr id="2" name="Pagina {i}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>{shapes}</p:spTree></p:cSld></p:sld>"#))?;
+            let page_title = crate::localization::tr("Pagina");
+            p.xml(&format!("ppt/slides/slide{i}.xml"),"presentationml.slide",&format!(r#"<p:sld {ns}><p:cSld><p:spTree>{GROUP}<p:pic><p:nvPicPr><p:cNvPr id="2" name="{page_title} {i}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>{shapes}</p:spTree></p:cSld></p:sld>"#))?;
         }
         p.rels("ppt/_rels/presentation.xml.rels", &rels)?;
         p.xml("ppt/presentation.xml","presentationml.presentation.main",&format!(r#"<p:presentation {ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="{width}" cy="{height}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#))?;

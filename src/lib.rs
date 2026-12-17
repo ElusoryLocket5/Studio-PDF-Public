@@ -2,6 +2,7 @@
 use pdfium_render::prelude::*;
 mod arrange;
 mod layers;
+pub mod localization;
 mod pdf_depth;
 mod pdf_index;
 mod pdf_pixels;
@@ -17,6 +18,7 @@ mod graphics;
 pub mod image_layout;
 mod image_move;
 mod incident;
+mod rotation;
 pub use incident::Incident;
 mod office;
 mod photo_object;
@@ -277,6 +279,9 @@ pub struct Graphic {
 pub struct TextQuad([[f32; 2]; 4]);
 
 impl TextQuad {
+    pub fn corners(&self) -> [[f32; 2]; 4] {
+        self.0
+    }
     fn rotated(q: &PdfQuadPoints) -> Option<Self> {
         let p = [
             [q.x1().value, q.y1().value],
@@ -312,6 +317,8 @@ impl TextQuad {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Preview {
+    #[serde(default)]
+    pub photo_frames: std::collections::BTreeMap<usize, TextQuad>,
     pub rotated_text: std::collections::BTreeMap<usize, TextQuad>,
     /// Angolo inferiore sinistro dell'area visibile, in coordinate PDF assolute.
     pub origin: [f32; 2],
@@ -483,6 +490,43 @@ impl Engine {
         Ok(Self::unprotected(&doc, bytes))
     }
 
+    /// Prepare a new document in one isolated session. A supplied password
+    /// stays scoped to these bytes and is attached only after UI acceptance.
+    pub fn opening_preview(
+        &self,
+        bytes: &[u8],
+        cancel: &std::sync::atomic::AtomicBool,
+        password: &str,
+    ) -> Result<(Preview, Option<ReadAccess>)> {
+        use sha2::{Digest, Sha256};
+        if password.contains('\0') || password.len() > 4096 {
+            return Err("Password non valida.".into());
+        }
+        let check = || -> Result<()> {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Interrotto.".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let supplied = (!password.is_empty()).then_some(password);
+        let mut p = if let Some(mut worker) =
+            worker::Session::with_password(self, bytes, Some(cancel), supplied)?
+        {
+            worker.preview(0, false)?.0
+        } else {
+            let doc = self.open_with_password(bytes, supplied)?;
+            Self::preview_page(&doc, bytes, 0)?
+        };
+        check()?;
+        if p.inspection.is_none() {
+            p.inspection = Some(self.inspect_page(bytes, 0, &p));
+        }
+        check()?;
+        let access = supplied.map(|pass| ReadAccess(Sha256::digest(bytes).into(), pass.to_owned()));
+        Ok((p, access))
+    }
+
     pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
         if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
             return Ok(worker.preview(page, false)?.0);
@@ -525,6 +569,7 @@ impl Engine {
         let protected = !Self::unprotected(doc, bytes);
         let read_only = protected || area.is_none();
         let mut items = Vec::new();
+        let mut photo_frames = std::collections::BTreeMap::new();
         let mut rotated_text = std::collections::BTreeMap::new();
         if !read_only {
             // PdfPageTextObject::text loads and closes an entire text page
@@ -550,6 +595,9 @@ impl Engine {
                     ty if ty == PdfPageObjectType::Image || form => match photo_bounds(&o) {
                         Ok(visible) => {
                             bounds = visible;
+                            if let Some(q) = rotation::photo_frame(&o, visible) {
+                                photo_frames.insert(index, q);
+                            }
                             Kind::Image
                         }
                         Err(_) => Kind::Other,
@@ -637,6 +685,7 @@ impl Engine {
         };
         Ok(Preview {
             inspection: None,
+            photo_frames,
             rotated_text,
             origin,
             graphics,

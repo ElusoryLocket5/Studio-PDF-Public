@@ -189,7 +189,7 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     }
     if let Some(report) = &d.extra.certificate {
         ui.add(Label::new(&report.description).wrap().selectable(true));
-        ui.small(crypto::CERTIFICATE_LIMITS);
+        ui.small(crate::language::tr(crypto::CERTIFICATE_LIMITS));
         if ui
             .button(crate::language::tr("Copia rapporto del certificato"))
             .on_hover_text(crate::language::tr(
@@ -200,7 +200,7 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
             ui.ctx().copy_text(format!(
                 "{}\n{}",
                 report.description,
-                crypto::CERTIFICATE_LIMITS
+                crate::language::tr(crypto::CERTIFICATE_LIMITS)
             ));
         }
     }
@@ -242,7 +242,7 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     );
     ui.small(crate::language::tr("Prima della firma controlliamo le date del certificato e la catena locale. Un certificato scaduto o non ancora valido blocca la firma. Puoi usare un’identità autofirmata."));
     if d.extra.certificate.is_none() {
-        ui.small(crypto::CERTIFICATE_LIMITS);
+        ui.small(crate::language::tr(crypto::CERTIFICATE_LIMITS));
     }
 }
 
@@ -272,7 +272,7 @@ pub(super) fn verification(ui: &mut Ui, d: &Dialog) {
                 ui.add(Label::new(&report.signer).wrap().selectable(true));
             }
         }
-        ui.small(crypto::CERTIFICATE_LIMITS);
+        ui.small(crate::language::tr(crypto::CERTIFICATE_LIMITS));
         if ui
             .button(crate::language::tr("Copia rapporto di verifica"))
             .on_hover_text(crate::language::tr(

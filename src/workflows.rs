@@ -8,6 +8,7 @@ use studio_pdf::{crypto, esign, security};
 pub(super) struct Extra {
     pub batch: Option<commands::batch::Job>,
     pub batch_files: Vec<PathBuf>,
+    pub batch_picker: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     pub flags: [bool; 8],
     #[cfg(target_os = "macos")]
     pub ocr: Option<vision::Job>,
@@ -67,6 +68,7 @@ pub(super) fn is_dialog(c: &str) -> bool {
     )
 }
 pub(super) fn field(ui: &mut Ui, label: &str, value: &mut String, password: bool) {
+    let label = crate::language::tr(label);
     ui.push_id(label, |ui| {
         Grid::new("riga-campo")
             .num_columns(2)
@@ -1037,7 +1039,7 @@ impl Studio {
                 }
                 let ext = if c == "exporthtml" { "html" } else { "txt" };
                 if c == "exporthtml" {
-                    text=format!("<!doctype html><meta charset=\"utf-8\"><title>Documento PDF</title><pre>{}</pre>",text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"));
+                    text = studio_pdf::localized!("<!doctype html><meta charset=\"utf-8\"><title>Documento PDF</title><pre>{}</pre>" => "<!doctype html><meta charset=\"utf-8\"><title>PDF Document</title><pre>{}</pre>",text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"));
                 }
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{}.{}", self.current().name, ext))
@@ -1097,7 +1099,11 @@ impl Studio {
             .dialog
             .as_mut()
             .ok_or(crate::language::tr("Finestra assente."))?;
-        let source = if d.cmd == "openpassword" {
+        d.focus = true;
+        if d.extra.secret.is_empty() {
+            return Err(crate::language::tr("Inserisci la password di apertura.").into());
+        }
+        if d.cmd == "openpassword" {
             let path = d
                 .extra
                 .file
@@ -1108,17 +1114,13 @@ impl Studio {
                 .opening
                 .clone()
                 .ok_or(crate::language::tr("Riapri il documento."))?;
-            (Some(path), data)
-        } else {
-            // Le sessioni vengono ripristinate dallo snapshot cifrato, anche
-            // quando il file di partenza non esiste più o è cambiato.
-            (None, self.docs[self.active].history.current().clone())
-        };
-        let (path, data) = source;
-        d.focus = true;
-        if d.extra.secret.is_empty() {
-            return Err(crate::language::tr("Inserisci la password di apertura.").into());
+            let password = std::mem::take(&mut d.extra.secret);
+            self.retry_open(ctx, path, data, password)?;
+            self.ui.dialog = None;
+            return Ok(());
         }
+        // Session restoration uses the original encrypted snapshot.
+        let data = self.docs[self.active].history.current().clone();
         let authenticated = self.engine.authenticate(&data, &d.extra.secret);
         clear_secret(&mut d.extra.secret);
         if let Err(error) = authenticated {
@@ -1127,16 +1129,7 @@ impl Studio {
             }
             return Err(error);
         }
-        let result = if let Some(path) = path {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            self.open_doc(ctx, &name, data.clone()).map(|()| {
-                self.docs[self.active].path = Some(path.clone());
-                self.remember(path);
-            })
-        } else {
-            self.restore_unlocked(ctx)
-        };
-        if let Err(error) = result {
+        if let Err(error) = self.restore_unlocked(ctx) {
             self.engine.forget_password(&data);
             return Err(error);
         }
@@ -1435,7 +1428,10 @@ impl Studio {
                         .into(),
                         Err(e) => {
                             if crate::language::english() {
-                                format!("Package exported. Could not save local history. {e}")
+                                format!(
+                                    "Package exported. Could not save local history. {detail}",
+                                    detail = crate::language::message(&e)
+                                )
                             } else {
                                 format!("Pacchetto esportato; cronologia locale non salvata: {e}")
                             }
@@ -1606,10 +1602,15 @@ pub(super) fn encrypted_banner(ctx: &Context, act: &mut Option<Action>) {
         )
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("PDF cifrato · Sola lettura");
+                ui.strong(crate::language::tr("PDF cifrato · Sola lettura"));
                 ui.separator();
-                ui.label("Per modificare una copia serve la password del proprietario.");
-                if ui.button("Autorizza modifica…").clicked() {
+                ui.label(crate::language::tr(
+                    "Per modificare una copia serve la password del proprietario.",
+                ));
+                if ui
+                    .button(crate::language::tr("Autorizza modifica…"))
+                    .clicked()
+                {
                     *act = Some(Action::Cmd("owner-copy"));
                 }
             });
@@ -1623,7 +1624,7 @@ struct OwnerRequest {
     secret: String,
 }
 
-fn clear_secret(secret: &mut String) {
+pub(super) fn clear_secret(secret: &mut String) {
     let mut bytes = std::mem::take(secret).into_bytes();
     bytes.fill(0);
     std::hint::black_box(&bytes);
@@ -1660,7 +1661,7 @@ impl Studio {
         request.clear();
         dialog.focus = true;
         let data = result?;
-        let base = format!("{} - copia modificabile", self.current().name);
+        let base = studio_pdf::localized!("{} - copia modificabile" => "{} - editable copy", self.current().name);
         let mut name = base.clone();
         let mut n = 2;
         while self.docs.iter().any(|d| d.name == name) {
@@ -1673,9 +1674,10 @@ impl Studio {
         if page > 0 {
             self.refresh(ctx, self.active, page)?;
         }
-        self.status =
-            "Copia modificabile non cifrata. Usa Salva con nome per conservarla separatamente."
-                .into();
+        self.status = crate::language::tr(
+            "Copia modificabile non cifrata. Usa Salva con nome per conservarla separatamente.",
+        )
+        .into();
         Ok(())
     }
 }

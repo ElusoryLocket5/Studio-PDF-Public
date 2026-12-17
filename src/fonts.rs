@@ -68,7 +68,7 @@ fn original_label(id: u32) -> &'static str {
         .unwrap_or_else(|e| e.into_inner())
         .get(id as usize)
         .copied()
-        .unwrap_or("Carattere originale")
+        .unwrap_or(crate::localization::tr("Carattere originale"))
 }
 
 impl Typeface {
@@ -105,9 +105,10 @@ impl Typeface {
             Self::CourierBold => "Courier Bold",
             Self::CourierItalic => "Courier Oblique",
             Self::CourierBoldItalic => "Courier Bold Oblique",
-            Self::System(id) | Self::Document(id) => {
-                get(id).map_or("Carattere non disponibile", |f| f.label.as_str())
-            }
+            Self::System(id) | Self::Document(id) => get(id)
+                .map_or(crate::localization::tr("Carattere non disponibile"), |f| {
+                    f.label.as_str()
+                }),
             Self::Original(id) => original_label(id),
         }
     }
@@ -203,22 +204,28 @@ fn font_name(face: &Face<'_>, ids: &[u16]) -> Option<String> {
 }
 fn unsupported(face: &Face<'_>) -> Option<&'static str> {
     if face.raw_face().table(Tag::from_bytes(b"glyf")).is_none() {
-        return Some("Questo carattere non è ancora disponibile per il testo del PDF");
+        return Some(crate::localization::tr(
+            "Questo carattere non è ancora disponibile per il testo del PDF",
+        ));
     }
     if face.is_variable() {
-        return Some("Questa versione del carattere non è ancora disponibile per il testo del PDF");
+        return Some(crate::localization::tr(
+            "Questa versione del carattere non è ancora disponibile per il testo del PDF",
+        ));
     }
     if let Some(os2) = face.raw_face().table(Tag::from_bytes(b"OS/2")) {
         if let Some(bytes) = os2.get(8..10) {
             let flag = u16::from_be_bytes([bytes[0], bytes[1]]);
             if flag & 0x0002 != 0 || flag & 0x0200 != 0 || flag & 0x0004 != 0 && flag & 0x0008 == 0
             {
-                return Some("Incorporazione in documenti modificabili non consentita dal font");
+                return Some(crate::localization::tr(
+                    "Incorporazione in documenti modificabili non consentita dal font",
+                ));
             }
             if flag & 0x0100 != 0 {
-                return Some(
+                return Some(crate::localization::tr(
                     "Questo font richiede una modalità di incorporazione non ancora disponibile",
-                );
+                ));
             }
         }
     }
@@ -461,8 +468,7 @@ pub fn font_bytes(id: u32, text: &str) -> Result<Vec<u8>> {
         .chars()
         .find(|c| !c.is_control() && face.glyph_index(*c).is_none())
     {
-        return Err(format!(
-            "Il font {} non contiene il carattere «{}». Scegli un altro font.",
+        return Err(crate::localized!("Il font {} non contiene il carattere «{}». Scegli un altro font." => "The font {} doesn’t include “{}”. Choose another font.",
             font.label, c
         )
         .into());

@@ -125,6 +125,11 @@ if LC_ALL=C grep -aFq -e "$HOME/" -e "$base/" "$contents/MacOS/studio-pdf" "$wor
 fi
 install -m 644 "$base/strumenti/Info.plist" "$contents/Info.plist"
 install -m 644 "$base/strumenti/StudioPDF.icns" "$contents/Resources/StudioPDF.icns"
+mkdir -p "$contents/Resources/en.lproj" "$contents/Resources/it.lproj"
+cat > "$contents/Resources/en.lproj/InfoPlist.strings" <<'EN'
+"Elabora in lotto con Studio PDF…" = "Batch Process with Studio PDF…";
+"Prepara i PDF selezionati per la conversione in lotto. Scegli la cartella e conferma prima di avviare." = "Prepare the selected PDFs for batch conversion. Choose a folder and confirm before starting.";
+EN
 mkdir -p "$contents/Resources/Licenze"
 install -m 644 "$base/strumenti/Licenze-Rust.txt" "$contents/Resources/Licenze/Licenze-Rust.txt"
 install -m 644 "$base/LICENSE" "$contents/Resources/Licenze/Studio-PDF-GPL-3.0.txt"

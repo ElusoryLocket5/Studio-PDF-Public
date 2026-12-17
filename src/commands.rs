@@ -253,46 +253,22 @@ impl Studio {
         self.ui.recent.insert(0, path);
         self.ui.recent.truncate(10);
     }
-    pub(super) fn open_path(&mut self, ctx: &Context, path: PathBuf) -> Result<()> {
-        let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        use std::io::Read;
-        let mut input = fs::File::open(&path)?;
-        if !input.metadata()?.is_file() {
-            return Err(crate::language::tr("Scegli un documento PDF.").into());
+    pub(super) fn merge_selected(&mut self, ctx: &Context, files: &[PathBuf]) -> Result<()> {
+        let Some((first, rest)) = files.split_first() else {
+            return Ok(());
+        };
+        let mut data = opening::read_pdf(first)?;
+        for path in rest {
+            data = self.engine.import_pages(
+                &data,
+                &opening::read_pdf(path)?,
+                self.engine.page_count(&data)?,
+                false,
+            )?;
         }
-        let mut data = Vec::new();
-        (&mut input)
-            .take(studio_pdf::worker::MAX_INPUT as u64 + 1)
-            .read_to_end(&mut data)?;
-        if data.len() > studio_pdf::worker::MAX_INPUT {
-            return Err(crate::language::tr("Il PDF supera il limite di 256 MiB.").into());
-        }
-        let bytes: Snapshot = data.into();
-        if let Err(error) = self.open_doc(ctx, &name, bytes.clone()) {
-            // open_doc adopts the tab only after the first page is ready.
-            if error.is::<studio_pdf::worker::Locked>() {
-                let mut dialog = Dialog::new(
-                    "openpassword",
-                    &if crate::language::english() {
-                        format!("Open {name}")
-                    } else {
-                        format!("Apri {name}")
-                    },
-                    "",
-                );
-                // La credenziale deve riferirsi proprio ai byte già letti e
-                // limitati, anche se il file viene sostituito durante il dialogo.
-                dialog.extra.opening = Some(bytes);
-                dialog.extra.file = Some(path);
-                self.ui.dialog = Some(dialog);
-                return Ok(());
-            }
-            return Err(error);
-        }
-        self.docs[self.active].path = Some(path.clone());
-        self.remember(path);
-        Ok(())
+        self.open_generated(ctx, crate::language::tr("Unione"), data)
     }
+
     pub(super) fn open_generated(
         &mut self,
         ctx: &Context,
@@ -310,6 +286,11 @@ impl Studio {
     pub(super) fn open_doc(&mut self, ctx: &Context, name: &str, bytes: Snapshot) -> Result<()> {
         let doc = Document::new(name, bytes);
         let view = View::load(ctx, &self.engine, &doc)?;
+        self.adopt_document(doc, view);
+        Ok(())
+    }
+
+    pub(super) fn adopt_document(&mut self, doc: Document, view: View) {
         if self.ui.empty {
             self.docs.clear();
         }
@@ -325,7 +306,7 @@ impl Studio {
         self.ui.compare = false;
         self.ui.search_open = false;
         self.status.clear();
-        Ok(())
+        self.error = false;
     }
     pub(super) fn search(&mut self, ctx: &Context) -> Result<()> {
         self.ui.search_open = true;
@@ -599,17 +580,7 @@ impl Studio {
             "docx" | "xlsx" | "pptx" => {
                 use studio_pdf::Office;
                 if self.ui.home {
-                    let Some(file) = rfd::FileDialog::new()
-                        .add_filter("PDF", &["pdf"])
-                        .pick_file()
-                    else {
-                        return Ok(());
-                    };
-                    self.open_path(ctx, file)?;
-                    // Keep the password dialog. Never export a different tab.
-                    if self.ui.dialog.is_some() {
-                        return Ok(());
-                    }
+                    return open_events::select_pdf(open_events::Picker::Convert(c));
                 }
                 if c == "docx" {
                     self.ask("wordformat", crate::language::tr("PDF a Word"), "");
@@ -666,26 +637,7 @@ impl Studio {
                     self.docs[self.active].needs_save = true;
                 }
             }
-            "mergehome" => {
-                if let Some(files) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .pick_files()
-                {
-                    let Some(first) = files.first() else {
-                        return Ok(());
-                    };
-                    let mut data: Snapshot = fs::read(first)?.into();
-                    for f in &files[1..] {
-                        data = self.engine.import_pages(
-                            &data,
-                            &fs::read(f)?,
-                            self.engine.page_count(&data)?,
-                            false,
-                        )?;
-                    }
-                    self.open_generated(ctx, crate::language::tr("Unione"), data)?;
-                }
-            }
+            "mergehome" => open_events::select_pdf(open_events::Picker::Merge)?,
             "clipboard" => {
                 let sel = self
                     .clip
@@ -731,6 +683,8 @@ impl Studio {
                 self.ui.width_fit = c == "width";
                 self.zoom = if c == "actual" { 1. } else { 0. };
             }
+            "outside-next" => self.select_outside(ctx)?,
+            "outside-return" => self.return_outside(ctx)?,
             "upright" => {
                 let upright = !self.ui.upright;
                 if let Some(flow) = self.ui.continuous.flow {
@@ -998,7 +952,9 @@ impl Studio {
                     );
                 }
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    let dir = folder.join(format!("Immagini pagina {}", page + 1));
+                    let dir = folder.join(
+                        studio_pdf::localized!("Immagini pagina {}" => "Page {} Images", page + 1),
+                    );
                     fs::create_dir(&dir)?;
                     for (i, img) in imgs.iter().enumerate() {
                         png(&dir.join(format!("Immagine-{}.png", i + 1)), img)?;
@@ -1045,7 +1001,11 @@ impl Studio {
                 "{pagina} / {totale}",
             ),
             "footer" => self.ask(c, crate::language::tr("Intestazione e piè di pagina"), ""),
-            "watermark" => self.ask(c, crate::language::tr("Filigrana"), "BOZZA"),
+            "watermark" => self.ask(
+                c,
+                crate::language::tr("Filigrana"),
+                crate::language::tr("BOZZA"),
+            ),
             "bates" => self.ask(c, crate::language::tr("Numeri Bates"), "DOC-{bates}"),
             _ if view_only => {
                 return Err(
@@ -1311,18 +1271,33 @@ impl Studio {
                     "url" => (crate::language::tr("Collegamento web"), "https://"),
                     "combo" => (
                         crate::language::tr("Nome della casella combinata"),
-                        "Scelta",
+                        crate::language::tr("Scelta"),
                     ),
-                    "list" => (crate::language::tr("Nome della lista"), "Elenco"),
-                    "radio" => (crate::language::tr("Nome del gruppo di pulsanti"), "Gruppo"),
+                    "list" => (
+                        crate::language::tr("Nome della lista"),
+                        crate::language::tr("Elenco"),
+                    ),
+                    "radio" => (
+                        crate::language::tr("Nome del gruppo di pulsanti"),
+                        crate::language::tr("Gruppo"),
+                    ),
                     "button" => (
                         crate::language::tr("Nome e titolo del pulsante"),
-                        "Sito web",
+                        crate::language::tr("Sito web"),
                     ),
-                    "sigfield" => (crate::language::tr("Nome del campo firma vuoto"), "Firma"),
-                    "check" => (crate::language::tr("Nome della casella"), "Conferma"),
-                    "field" => (crate::language::tr("Nome del campo"), "Campo"),
-                    "stamp" => (crate::language::tr("Timbro"), "BOZZA"),
+                    "sigfield" => (
+                        crate::language::tr("Nome del campo firma vuoto"),
+                        crate::language::tr("Firma"),
+                    ),
+                    "check" => (
+                        crate::language::tr("Nome della casella"),
+                        crate::language::tr("Conferma"),
+                    ),
+                    "field" => (
+                        crate::language::tr("Nome del campo"),
+                        crate::language::tr("Campo"),
+                    ),
+                    "stamp" => (crate::language::tr("Timbro"), crate::language::tr("BOZZA")),
                     "free" => (crate::language::tr("Commento di testo"), ""),
                     _ => (crate::language::tr("Nota adesiva"), ""),
                 };
@@ -1335,7 +1310,7 @@ impl Studio {
                 }
                 dialog.rect = r;
                 if matches!(c, "combo" | "list" | "radio") {
-                    dialog.text2 = "Opzione 1 | Opzione 2".into();
+                    dialog.text2 = crate::language::tr("Opzione 1 | Opzione 2").into();
                 }
                 if c == "button" {
                     dialog.text2 = "https://".into();

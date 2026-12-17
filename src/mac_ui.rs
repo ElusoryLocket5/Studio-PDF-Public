@@ -65,7 +65,8 @@ impl Studio {
             can_undo: self.current().history.can_undo(),
             can_redo: self.current().history.can_redo(),
             text_input: ctx.wants_keyboard_input() || self.ui.photo_editor.is_some(),
-            modal: self.ui.dialog.is_some()
+            modal: self.opening_busy()
+                || self.ui.dialog.is_some()
                 || self.ui.settings_open
                 || self.ui.photo_editor.is_some(),
             sidebar: self.ui.sidebar,
@@ -106,10 +107,14 @@ impl Studio {
                 }
             }
         }
-        if self.ui.photo_editor.is_some() {
+        let busy = self.opening_busy();
+        if self.ui.photo_editor.is_some() || busy {
             self.ui.native_pending.clear();
         }
         for command in native_menu::drain(ctx) {
+            if busy && command.id != "quit" {
+                continue;
+            }
             if self.ui.photo_editor.is_some() && !matches!(command.id, "undo" | "redo") {
                 self.status =
                     "Applica o annulla l’editor foto prima di usare i comandi del documento."
@@ -189,6 +194,9 @@ impl Studio {
             "align-bottom" => Arrange(studio_pdf::Arrangement::Bottom),
             "align-hcenter" => Arrange(studio_pdf::Arrangement::Center),
             "align-vcenter" => Arrange(studio_pdf::Arrangement::Middle),
+            "object-rotate-right" => RotateSelection(90.),
+            "object-rotate-left" => RotateSelection(-90.),
+            "object-rotate-half" => RotateSelection(180.),
             "flip-horizontal" => Arrange(studio_pdf::Arrangement::FlipX),
             "flip-vertical" => Arrange(studio_pdf::Arrangement::FlipY),
             "zoom-25" => Zoom(0.25),
@@ -246,18 +254,41 @@ impl Studio {
         }
         let selected = self.selected.is_some();
         let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);
+        let can_rotate = editable && !self.rotation_locked();
+        let rotation = [
+            MenuEntry::item(
+                crate::language::tr("Ruota a sinistra di 90°"),
+                "object-rotate-left",
+                can_rotate,
+            ),
+            MenuEntry::item(
+                crate::language::tr("Ruota a destra di 90°"),
+                "object-rotate-right",
+                can_rotate,
+            ),
+            MenuEntry::item(
+                crate::language::tr("Ruota di 180°"),
+                "object-rotate-half",
+                can_rotate,
+            ),
+        ];
+        let rotate_menu = MenuEntry::Submenu {
+            title: crate::language::tr("Ruota selezione"),
+            items: &rotation,
+        };
         if !self.ui.mix.is_empty() {
             let entry = if self.group_selected() {
                 MenuEntry::item("Separa oggetti", "ungroup-objects", editable)
             } else {
                 MenuEntry::item("Raggruppa oggetti", "group-objects", editable)
             };
-            native_menu::popup_at_cursor(&[entry]);
+            native_menu::popup_at_cursor(&[entry, rotate_menu]);
             return;
         }
         if self.ui.graphic.is_some() {
             native_menu::popup_at_cursor(&[
                 MenuEntry::item("Apri editor foto…", "editgraphic", editable),
+                rotate_menu,
                 MenuEntry::Separator,
                 MenuEntry::item("Elimina", "delete", editable),
             ]);
@@ -325,6 +356,11 @@ impl Studio {
             MenuEntry::Submenu {
                 title: "Allinea oggetti",
                 items: &align,
+            },
+            if selected {
+                rotate_menu
+            } else {
+                MenuEntry::Separator
             },
             MenuEntry::Submenu {
                 title: "Capovolgi",

@@ -125,21 +125,21 @@ impl Review {
     }
 
     pub(super) fn draw(&mut self, ui: &mut egui::Ui) -> bool {
-        ui.small("Correggi le righe prima di salvare il TXT. I filtri non escludono testo dal file e il PDF resta invariato.");
+        ui.small(crate::language::tr("Correggi le righe prima di salvare il TXT. I filtri non escludono testo dal file e il PDF resta invariato."));
         let changed = ui
             .horizontal_wrapped(|ui| {
                 let mut changed = ui
                     .add(
                         egui::TextEdit::singleline(&mut self.query)
                             .id_salt(("ocr-cerca", self.id))
-                            .hint_text("Cerca in tutte le pagine")
+                            .hint_text(crate::language::tr("Cerca in tutte le pagine"))
                             .desired_width(176.),
                     )
                     .changed();
                 for (filter, title) in [
-                    (Filter::All, "Tutte"),
-                    (Filter::Numbers, "Con numeri"),
-                    (Filter::Edited, "Modificate"),
+                    (Filter::All, crate::language::tr("Tutte")),
+                    (Filter::Numbers, crate::language::tr("Con numeri")),
+                    (Filter::Edited, crate::language::tr("Modificate")),
                 ] {
                     changed |= ui
                         .selectable_value(&mut self.filter, filter, title)
@@ -152,8 +152,11 @@ impl Review {
             self.refresh();
         }
         if self.count == 0 {
-            ui.label("Nessuna riga corrisponde ai filtri.");
-            if ui.button("Mostra tutte le righe").clicked() {
+            ui.label(crate::language::tr("Nessuna riga corrisponde ai filtri."));
+            if ui
+                .button(crate::language::tr("Mostra tutte le righe"))
+                .clicked()
+            {
                 self.query.clear();
                 self.filter = Filter::All;
                 self.refresh();
@@ -164,20 +167,19 @@ impl Review {
             let prev = (0..self.page).rev().find(|&p| !self.visible[p].is_empty());
             let next = (self.page + 1..self.pages.len()).find(|&p| !self.visible[p].is_empty());
             if ui
-                .add_enabled(prev.is_some(), egui::Button::new("Precedente"))
+                .add_enabled(prev.is_some(), egui::Button::new(crate::language::tr("Precedente")))
                 .clicked()
             {
                 self.page = prev.unwrap_or(self.page);
             }
             if ui
-                .add_enabled(next.is_some(), egui::Button::new("Successiva"))
+                .add_enabled(next.is_some(), egui::Button::new(crate::language::tr("Successiva")))
                 .clicked()
             {
                 self.page = next.unwrap_or(self.page);
             }
-            ui.strong(format!("Pagina {}", self.first as usize + self.page + 1));
-            ui.small(format!(
-                "Righe mostrate: {} di {}",
+            ui.strong(studio_pdf::localized!("Pagina {}" => "Page {}", self.first as usize + self.page + 1));
+            ui.small(studio_pdf::localized!("Righe mostrate: {} di {}" => "Showing {} of {} lines",
                 self.visible[self.page].len(),
                 self.count
             ));
@@ -208,7 +210,7 @@ impl Review {
                         if ui
                             .add_enabled(
                                 line.text != line.original,
-                                egui::Button::new("Ripristina"),
+                                egui::Button::new(crate::language::tr("Ripristina")),
                             )
                             .on_hover_text(&line.original)
                             .clicked()

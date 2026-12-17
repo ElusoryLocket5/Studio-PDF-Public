@@ -22,6 +22,7 @@ struct Api {
     available: unsafe extern "C" fn() -> bool,
     settings: Command,
     sync: Sync,
+    english: Sync,
     status: Status,
     probe: unsafe extern "C" fn() -> bool,
 }
@@ -94,6 +95,9 @@ fn load() -> Result<Api> {
                     settings: std::mem::transmute::<*mut c_void, Command>(symbol(
                         c"studio_updater_settings",
                     )?),
+                    english: std::mem::transmute::<*mut c_void, Sync>(symbol(
+                        c"studio_updater_english",
+                    )?),
                     sync: std::mem::transmute::<*mut c_void, Sync>(symbol(c"studio_updater_sync")?),
                     status: std::mem::transmute::<*mut c_void, Status>(symbol(
                         c"studio_updater_status",
@@ -112,6 +116,8 @@ fn load() -> Result<Api> {
 
 fn call<T>(f: impl FnOnce(&Api) -> T) -> Result<T> {
     let api = load()?;
+    // SAFETY: the retained bridge shares the same main thread as the UI.
+    unsafe { (api.english)(crate::language::english()) };
     // Drop the RefCell borrow before calling AppKit: a native modal dialog runs
     // a nested main loop, which may call sync/status again from an egui frame.
     if !STARTED.with(|started| started.replace(true)) {
@@ -179,7 +185,7 @@ pub(super) fn probe() -> Result<String> {
     // isolated relaunch gate. It never requests GitHub, credentials or updates.
     let api = load()?;
     if unsafe { (api.probe)() } {
-        Ok("Aggiornamenti: repository limitato al canale pubblico, feed/archivi firmati e blocco riavvio verificati".into())
+        Ok(crate::language::tr("Aggiornamenti: repository limitato al canale pubblico, feed/archivi firmati e blocco riavvio verificati").into())
     } else {
         Err("Controllo sicurezza aggiornamenti non riuscito.".into())
     }

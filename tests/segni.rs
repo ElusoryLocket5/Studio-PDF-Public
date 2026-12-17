@@ -142,3 +142,36 @@ fn due_righe_identiche_sovrapposte_non_si_scambiano_i_segni() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn rotate_marks_follow_glyphs_not_axis_aligned_box() -> Result<()> {
+    let e = engine()?;
+    let document = e.insert_text(
+        &e.blank()?,
+        0,
+        [200., 300.],
+        "A short line",
+        Default::default(),
+    )?;
+    let mut pdf = e.set_line_marks(document, 0, 0, [true, true, true])?;
+    let mut cumulative = 0.0_f32;
+    for angle in [90., 90., 90., 90., -28.5, 28.5] {
+        pdf = e.rotate_elements(&pdf, 0, &[studio_pdf::Element::Item(0)], angle)?;
+        cumulative += angle;
+        assert_eq!(e.line_geometry(&pdf, 0, 0)?.marks, [true, true, true]);
+        let reopened = lopdf::Document::load_mem(&pdf)?;
+        let anns = reopened.get_page_annotations(reopened.get_pages()[&1])?;
+        assert_eq!(anns.len(), 3);
+        for annot in anns {
+            let q = annot.get(b"QuadPoints")?.as_array()?;
+            let dx = q[2].as_float()? - q[0].as_float()?;
+            let dy = q[3].as_float()? - q[1].as_float()?;
+            let (sin, cos) = (-cumulative.to_radians()).sin_cos();
+            assert!(
+                (dx / dx.hypot(dy) - cos).abs() < 0.001 && (dy / dx.hypot(dy) - sin).abs() < 0.001
+            );
+        }
+    }
+    Ok(())
+}

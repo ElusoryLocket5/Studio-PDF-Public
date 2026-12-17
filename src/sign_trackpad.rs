@@ -369,13 +369,15 @@ impl Pad {
         };
         let idle = !s.mouse.get() && s.finger.borrow().is_none();
         let text = if limit {
-            "Tratto troppo lungo. Annulla l’ultimo tratto o cancella tutto."
+            crate::language::tr("Tratto troppo lungo. Annulla l’ultimo tratto o cancella tutto.")
         } else if s.armed.get() {
-            "Trackpad attivo. Firma con un dito. Premi Spazio per fermarti."
+            crate::language::tr("Trackpad attivo. Firma con un dito. Premi Spazio per fermarti.")
         } else if ready {
-            "Firma pronta. Premi Invio per usarla o fai clic nel riquadro per continuare."
+            crate::language::tr(
+                "Firma pronta. Premi Invio per usarla o fai clic nel riquadro per continuare.",
+            )
         } else {
-            "Fai clic nel riquadro per iniziare, oppure trascina con il mouse."
+            crate::language::tr("Fai clic nel riquadro per iniziare, oppure trascina con il mouse.")
         };
         s.status.setStringValue(&NSString::from_str(text));
         s.accept.setEnabled(ready && idle && !limit);
@@ -437,12 +439,14 @@ impl Pad {
 pub(super) fn capture(color: [u8; 3], width: f32) -> Result<Option<Strokes>> {
     let mtm = MainThreadMarker::new().ok_or("Apri il trackpad dalla finestra principale.")?;
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Firma sul trackpad"));
+    alert.setMessageText(&NSString::from_str(crate::language::tr(
+        "Firma sul trackpad",
+    )));
     alert.setInformativeText(&NSString::from_str(
-        "Porta il puntatore sul riquadro e fai clic o premi Spazio. Solleva il dito, poi firma senza premere. Solleva il dito tra un tratto e l’altro. Premi Spazio per fermarti ed Esc per annullare."
+        crate::language::tr("Porta il puntatore sul riquadro e fai clic o premi Spazio. Solleva il dito, poi firma senza premere. Solleva il dito tra un tratto e l’altro. Premi Spazio per fermarti ed Esc per annullare.")
     ));
-    let accept = alert.addButtonWithTitle(&NSString::from_str("Usa firma"));
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("Annulla"));
+    let accept = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Usa firma")));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Annulla")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     let content = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., W, 246.));
     let status = NSTextField::labelWithString(&NSString::from_str(""), mtm);
@@ -455,13 +459,13 @@ pub(super) fn capture(color: [u8; 3], width: f32) -> Result<Option<Strokes>> {
         b.setFrame(rect(x, 3., length, 32.));
         b
     };
-    let pause = button("Avvia / ferma  ␣", 0., 160.);
+    let pause = button(crate::language::tr("Avvia / ferma  ␣"), 0., 160.);
     pause.setKeyEquivalent(&NSString::from_str(" "));
     pause.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
-    let undo = button("Annulla tratto", W - 278., 144.);
+    let undo = button(crate::language::tr("Annulla tratto"), W - 278., 144.);
     undo.setKeyEquivalent(&NSString::from_str("z"));
     undo.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
-    let clear = button("Cancella tutto", W - 133., 133.);
+    let clear = button(crate::language::tr("Cancella tutto"), W - 133., 133.);
     let state = PadState {
         drawing: RefCell::default(),
         armed: Cell::new(false),

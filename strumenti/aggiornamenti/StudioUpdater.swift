@@ -492,8 +492,8 @@ private final class UpdateReminder: NSObject, UNUserNotificationCenterDelegate {
                 guard let self, self.state.pending == build else { return }
                 guard granted, error == nil else { self.state.pending = nil; return }
                 let content = UNMutableNotificationContent()
-                content.title = "È disponibile Studio PDF \(version)"
-                content.body = "Fai clic per vedere le novità e scegliere quando aggiornare."
+                content.title = UpdateText("È disponibile Studio PDF \(version)", "Studio PDF \(version) is available").current
+                content.body = UpdateText("Fai clic per vedere le novità e scegliere quando aggiornare.", "Click to see what’s new and choose when to update.").current
                 let request = UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil)
                 self.center.add(request) { [weak self] error in
                     DispatchQueue.main.async {
@@ -528,9 +528,27 @@ private final class UpdateReminder: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
+// Keep both variants until display. Changing language also refreshes a
+// previously completed update check, without contacting the server again.
+private struct UpdateText {
+    let italian: String
+    let english: String
+
+    init(_ italian: String, _ english: String) {
+        self.italian = italian
+        self.english = english
+    }
+
+    var current: String {
+        precondition(Thread.isMainThread)
+        return Bridge.shared.useEnglish ? english : italian
+    }
+}
+
 private final class Bridge: NSObject, SPUUpdaterDelegate {
+    var useEnglish = false
     static let shared = Bridge()
-    var status = "Aggiornamenti pubblici: nessun account o token richiesto."
+    var status = UpdateText("Aggiornamenti pubblici: nessun account o token richiesto.", "Public updates require no account or token.")
     var safeToRelaunch = false
     private var pendingInstall: (() -> Void)?
     private var pendingOnQuit: (() -> Void)?
@@ -572,7 +590,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
          factory: ((Bridge) -> PublicUpdateController)? = nil,
          information: @escaping (String) -> Void = { text in
              let alert = NSAlert()
-             alert.messageText = "Aggiornamenti pubblici"
+             alert.messageText = UpdateText("Aggiornamenti pubblici", "Public Updates").current
              alert.informativeText = text
              alert.addButton(withTitle: "OK")
              alert.runModal()
@@ -594,7 +612,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private func activateController() {
         guard !terminating, !presentingSettings else { return }
         guard PublicUpdatePolicy.configurationAllowed(metadata()) else {
-            status = "Canale pubblico non configurato correttamente: verifica delle firme obbligatoria."
+            status = UpdateText("Canale pubblico non configurato correttamente: verifica delle firme obbligatoria.", "The public update channel is misconfigured. Signature verification is required.")
             manual = false; stateChanged(); return
         }
         if let controller {
@@ -611,7 +629,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             }
             transfer.reportFailure = { [weak self] in
                 guard let self, !self.terminating else { return }
-                self.status = "Aggiornamento interrotto. Download o verifica della firma non riusciti."
+                self.status = UpdateText("Aggiornamento interrotto. Download o verifica della firma non riusciti.", "Update interrupted. Download or signature verification failed.")
                 self.stateChanged()
             }
             driver.transfer = transfer
@@ -635,10 +653,10 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         do { try updater.start() }
         catch {
             controller = nil; manual = false
-            status = "Impossibile avviare gli aggiornamenti pubblici firmati."
+            status = UpdateText("Impossibile avviare gli aggiornamenti pubblici firmati.", "Could not start signed public updates.")
             stateChanged(); return
         }
-        status = "Aggiornamenti pubblici attivi. Nessun account o token richiesto."
+        status = UpdateText("Aggiornamenti pubblici attivi. Nessun account o token richiesto.", "Public updates are enabled. No account or token is required.")
         // Sparkle expects a forced launch check in the same run-loop turn as
         // start(). Its own scheduler continues to cover long-running sessions.
         // A manual first check takes precedence and an opt-out stays respected.
@@ -662,7 +680,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         presentingSettings = true
         safeToRelaunch = false; quitRequested = false
         defer { presentingSettings = false; stateChanged() }
-        showInformation("Gli aggiornamenti di Studio PDF sono pubblici e firmati. Non occorrono account, token GitHub o autorizzazioni al Portachiavi.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nAll’apertura Studio PDF verifica se ci sono novità. Se rimandi, puoi riaprire l’avviso con il pulsante «!» oppure con Verifica aggiornamenti…")
+        showInformation(UpdateText("Gli aggiornamenti di Studio PDF sono pubblici e firmati. Non occorrono account, token GitHub o autorizzazioni al Portachiavi.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nAll’apertura Studio PDF verifica se ci sono novità. Se rimandi, puoi riaprire l’avviso con il pulsante «!» oppure con Verifica aggiornamenti…", "Studio PDF updates are public and signed. No account, GitHub token or Keychain access is required.\n\nRepository: \(PublicUpdatePolicy.repository)\n\nStudio PDF checks for updates at launch. If you choose to wait, use the “!” button or Check for Updates… to reopen the notification.").current)
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
@@ -670,7 +688,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     }
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
         guard PublicUpdatePolicy.configurationAllowed(metadata()), PublicUpdatePolicy.itemAllowed(item) else {
-            throw failure("Aggiornamento rifiutato: servono una release del repository pubblico previsto e una firma Ed25519 valida.")
+            throw failure(UpdateText("Aggiornamento rifiutato: servono una release del repository pubblico previsto e una firma Ed25519 valida.", "Update rejected. The release must come from the expected public repository and have a valid Ed25519 signature.").current)
         }
     }
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
@@ -687,7 +705,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         pendingInstall = installHandler; quitRequested = false
         stateChanged()
         if safeToRelaunch { requestApprovedQuitIfReady() }
-        else { status = "Aggiornamento pronto: preparazione del ripristino dei documenti e delle modifiche." }
+        else { status = UpdateText("Aggiornamento pronto: preparazione del ripristino dei documenti e delle modifiche.", "Update ready. Preparing to restore your open documents and edits.") }
     }
     private func requestApprovedQuitIfReady() {
         guard !terminating, !presentingSettings, safeToRelaunch, pendingInstall != nil, !quitRequested else { return }
@@ -723,7 +741,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             return
         }
         pendingOnQuit = nil; pendingInstall = nil; quitRequested = false
-        status = "Verifica non riuscita: controlla la connessione o riprova più tardi."
+        status = UpdateText("Verifica non riuscita: controlla la connessione o riprova più tardi.", "Update check failed. Check your connection or try again later.")
         stateChanged()
     }
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
@@ -733,7 +751,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         guard !terminating else { return }
         hasOffer = false
         reminder?.clear()
-        status = "Verifica completata: nessun aggiornamento disponibile."; stateChanged()
+        status = UpdateText("Verifica completata: nessun aggiornamento disponibile.", "You’re up to date."); stateChanged()
     }
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         considerOffer(item)
@@ -750,7 +768,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
             return
         }
         hasOffer = true
-        status = "È disponibile Studio PDF \(item.displayVersionString)."; stateChanged()
+        status = UpdateText("È disponibile Studio PDF \(item.displayVersionString).", "Studio PDF \(item.displayVersionString) is available."); stateChanged()
         if backgroundCheck, controller?.automaticallyChecksForUpdates == true, updateAvailable {
             reminder?.announce(remote, version: item.displayVersionString)
         }
@@ -764,7 +782,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         guard !terminating, choice == .install || choice == .skip else { return }
         hasOffer = false
         reminder?.clear()
-        status = choice == .skip ? "Hai scelto di ignorare questa versione." : "Aggiornamento in corso."
+        status = choice == .skip ? UpdateText("Hai scelto di ignorare questa versione.", "You chose to skip this version.") : UpdateText("Aggiornamento in corso.", "Updating Studio PDF…")
         stateChanged()
     }
 
@@ -927,6 +945,10 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     }
 }
 
+@_cdecl("studio_updater_english") public func studioUpdaterEnglish(_ enabled: Bool) {
+    precondition(Thread.isMainThread)
+    Bridge.shared.useEnglish = enabled
+}
 @_cdecl("studio_updater_start") public func studioUpdaterStart() { precondition(Thread.isMainThread); Bridge.shared.start() }
 @_cdecl("studio_updater_check") public func studioUpdaterCheck() { precondition(Thread.isMainThread); Bridge.shared.check() }
 @_cdecl("studio_updater_settings") public func studioUpdaterSettings() { precondition(Thread.isMainThread); Bridge.shared.settings() }
@@ -936,7 +958,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
 @_cdecl("studio_updater_available") public func studioUpdaterAvailable() -> Bool { precondition(Thread.isMainThread); return Bridge.shared.updateAvailable }
 @_cdecl("studio_updater_status") public func studioUpdaterStatus(_ output: UnsafeMutablePointer<CChar>?, _ capacity: Int) -> Int {
     precondition(Thread.isMainThread)
-    let data = Array(Bridge.shared.status.utf8CString)
+    let data = Array(Bridge.shared.status.current.utf8CString)
     if let output, capacity > 0 { for i in 0..<min(data.count, capacity) { output[i] = data[i] }; output[min(data.count - 1, capacity - 1)] = 0 }
     return data.count
 }

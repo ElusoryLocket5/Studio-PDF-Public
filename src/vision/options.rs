@@ -21,6 +21,7 @@ pub(crate) struct Preferences {
 impl Preferences {
     pub(super) fn configure(self, request: &VNRecognizeTextRequest) -> Result<()> {
         let (name, lang) = LANGUAGES[self.language];
+        let name = crate::language::tr(name);
         if lang.is_empty() {
             request.setAutomaticallyDetectsLanguage(true);
         } else {
@@ -29,8 +30,7 @@ impl Preferences {
                 .map_err(|e| e.to_string())?;
             let first = NSString::from_str(lang);
             if !supported.containsObject(&first) {
-                return Err(format!(
-                    "{name} non è disponibile con Vision su questo Mac. Scegli un’altra lingua."
+                return Err(studio_pdf::localized!("{name} non è disponibile con Vision su questo Mac. Scegli un’altra lingua." => "Vision doesn’t support {name} on this Mac. Choose another language."
                 )
                 .into());
             }
@@ -62,9 +62,9 @@ pub(crate) enum Output {
 impl Output {
     pub(crate) fn file(self) -> (&'static str, &'static str) {
         match self {
-            Self::Pdf => ("Salva PDF ricercabile", "pdf"),
-            Self::Text => ("Salva testo riconosciuto", "txt"),
-            Self::Excel => ("Salva tabelle Excel", "xlsx"),
+            Self::Pdf => (crate::language::tr("Salva PDF ricercabile"), "pdf"),
+            Self::Text => (crate::language::tr("Salva testo riconosciuto"), "txt"),
+            Self::Excel => (crate::language::tr("Salva tabelle Excel"), "xlsx"),
         }
     }
 }
@@ -111,43 +111,45 @@ impl Options {
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui, cmd: &str) {
-        section_title(ui, "Lingua da riconoscere per prima");
+        section_title(ui, crate::language::tr("Lingua da riconoscere per prima"));
         crate::choices::popup(
             ui,
             "ocr-language",
             164.,
             &mut self.prefs.language,
-            &LANGUAGES.map(|(name, _)| name),
+            &LANGUAGES.map(|(name, _)| crate::language::tr(name)),
         );
         crate::preferences::check(
             ui,
             &mut self.prefs.raw,
-            "Disattiva la correzione linguistica per codici e numeri",
+            crate::language::tr("Disattiva la correzione linguistica per codici e numeri"),
         );
         crate::preferences::check(
             ui,
             &mut self.prefs.contrast,
-            "Aumenta il contrasto delle scansioni sbiadite",
+            crate::language::tr("Aumenta il contrasto delle scansioni sbiadite"),
         );
         crate::preferences::check(
             ui,
             &mut self.prefs.fine,
-            "Alta risoluzione per caratteri piccoli (più lenta)",
+            crate::language::tr("Alta risoluzione per caratteri piccoli (più lenta)"),
         );
-        ui.small(
+        ui.small(crate::language::tr(
             "Le correzioni si applicano solo al riconoscimento. La scansione originale non cambia.",
-        );
+        ));
         if cmd == "ocrsettings" {
-            ui.small("Le scelte valgono fino alla chiusura dell’app.");
+            ui.small(crate::language::tr(
+                "Le scelte valgono fino alla chiusura dell’app.",
+            ));
             return;
         }
         ui.horizontal(|ui| {
-            ui.label("Ruota per la lettura");
+            ui.label(crate::language::tr("Ruota per la lettura"));
             let choices = [
-                "Nessuna rotazione",
-                "90° a destra",
+                crate::language::tr("Nessuna rotazione"),
+                crate::language::tr("90° a destra"),
                 "180°",
-                "90° a sinistra",
+                crate::language::tr("90° a sinistra"),
             ];
             let mut turns = usize::from(self.turns);
             if crate::choices::popup(ui, "ocr-turns", 164., &mut turns, &choices).changed() {
@@ -156,11 +158,20 @@ impl Options {
         });
         if cmd == "ocr" {
             ui.separator();
-            section_title(ui, "Area da riconoscere");
+            section_title(ui, crate::language::tr("Area da riconoscere"));
             ui.horizontal(|ui| {
-                crate::preferences::radio(ui, &mut self.area, false, "Pagina intera");
+                crate::preferences::radio(
+                    ui,
+                    &mut self.area,
+                    false,
+                    crate::language::tr("Pagina intera"),
+                );
                 if ui
-                    .radio_value(&mut self.area, true, "Disegna un rettangolo")
+                    .radio_value(
+                        &mut self.area,
+                        true,
+                        crate::language::tr("Disegna un rettangolo"),
+                    )
                     .changed()
                 {
                     self.scope = Scope::Current;
@@ -168,41 +179,68 @@ impl Options {
             });
             if self.total > 1 {
                 ui.horizontal(|ui| {
-                    crate::preferences::radio(ui, &mut self.scope, Scope::All, "Tutte le pagine");
+                    crate::preferences::radio(
+                        ui,
+                        &mut self.scope,
+                        Scope::All,
+                        crate::language::tr("Tutte le pagine"),
+                    );
                     crate::preferences::radio(
                         ui,
                         &mut self.scope,
                         Scope::Current,
-                        "Pagina corrente",
+                        crate::language::tr("Pagina corrente"),
                     );
-                    crate::preferences::radio(ui, &mut self.scope, Scope::Range, "Intervallo");
+                    crate::preferences::radio(
+                        ui,
+                        &mut self.scope,
+                        Scope::Range,
+                        crate::language::tr("Intervallo"),
+                    );
                 });
                 if self.scope == Scope::Range {
                     ui.horizontal(|ui| {
-                        ui.label("Da pagina");
+                        ui.label(crate::language::tr("Da pagina"));
                         ui.add(egui::DragValue::new(&mut self.first).range(1..=self.total));
                         self.last = self.last.max(self.first);
-                        ui.label("a pagina");
+                        ui.label(crate::language::tr("a pagina"));
                         ui.add(egui::DragValue::new(&mut self.last).range(self.first..=self.total));
-                        ui.label(format!("di {}", self.total));
+                        ui.label(studio_pdf::localized!("di {}" => "of {}", self.total));
                     });
                 }
             }
             if self.area {
-                ui.small("Traccia l’area sulla pagina corrente. Per più pagine viene usata la stessa posizione in proporzione al foglio.");
+                ui.small(crate::language::tr("Traccia l’area sulla pagina corrente. Per più pagine viene usata la stessa posizione in proporzione al foglio."));
             }
         } else if cmd == "ocrselected" {
-            ui.label("Verrà elaborata soltanto l’immagine selezionata.");
+            ui.label(crate::language::tr(
+                "Verrà elaborata soltanto l’immagine selezionata.",
+            ));
         }
         ui.separator();
-        section_title(ui, "Formato di esportazione");
-        crate::preferences::radio(ui, &mut self.output, Output::Pdf, "PDF ricercabile");
-        crate::preferences::radio(ui, &mut self.output, Output::Text, "Solo testo (.txt)");
-        crate::preferences::radio(ui, &mut self.output, Output::Excel, "Tabelle Excel (.xlsx)");
+        section_title(ui, crate::language::tr("Formato di esportazione"));
+        crate::preferences::radio(
+            ui,
+            &mut self.output,
+            Output::Pdf,
+            crate::language::tr("PDF ricercabile"),
+        );
+        crate::preferences::radio(
+            ui,
+            &mut self.output,
+            Output::Text,
+            crate::language::tr("Solo testo (.txt)"),
+        );
+        crate::preferences::radio(
+            ui,
+            &mut self.output,
+            Output::Excel,
+            crate::language::tr("Tabelle Excel (.xlsx)"),
+        );
         ui.small(match self.output {
-            Output::Pdf=>"La copia mantiene tutte le pagine. Viene aggiunto solo il testo riconosciuto che non era già selezionabile.",
-            Output::Text=>"Esporta il testo dell’area e delle pagine scelte in un file separato.",
-            Output::Excel=>"Il foglio Testo raccoglie tutte le righe. Il foglio Tabelle appare quando ci sono almeno due righe con colonne allineate."
+            Output::Pdf=>crate::language::tr("La copia mantiene tutte le pagine. Viene aggiunto solo il testo riconosciuto che non era già selezionabile."),
+            Output::Text=>crate::language::tr("Esporta il testo dell’area e delle pagine scelte in un file separato."),
+            Output::Excel=>crate::language::tr("Il foglio Testo raccoglie tutte le righe. Il foglio Tabelle appare quando ci sono almeno due righe con colonne allineate.")
         });
     }
 }
@@ -238,15 +276,21 @@ impl Studio {
             self.ui.compare = false;
             self.selected = None;
             self.ui.dialog = None;
-            self.status = "Traccia un rettangolo sul testo da riconoscere. Esc annulla.".into();
+            self.status =
+                crate::language::tr("Traccia un rettangolo sul testo da riconoscere. Esc annulla.")
+                    .into();
             return Ok(());
         }
         let job = Job::new(&self.engine, source, options, d.page, area)?;
-        let mut progress = Dialog::new("ocrprogress", "Riconoscimento testo", "");
+        let mut progress = Dialog::new(
+            "ocrprogress",
+            crate::language::tr("Riconoscimento testo"),
+            "",
+        );
         let stem = if document {
             d.name.as_str()
         } else {
-            "Immagine"
+            crate::language::tr("Immagine")
         };
         let suffix = if options.output == Output::Pdf {
             "ricercabile"

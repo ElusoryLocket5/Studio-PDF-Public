@@ -131,13 +131,6 @@ impl Studio {
                     );
                 }
                 let to = shifted(item.bounds);
-                if to[0] < view.origin.x - 0.01
-                    || to[1] < view.origin.y - 0.01
-                    || to[2] > view.logical_max().x + 0.01
-                    || to[3] > view.logical_max().y + 0.01
-                {
-                    return Err("Mantieni la selezione all’interno della pagina.".into());
-                }
                 self.action(ctx, Action::Transform(item.bounds, to))?;
                 // Transform conserva la selezione delle foto. Per testo e tracciati
                 // serve un riferimento alla nuova revisione dello stesso indice.

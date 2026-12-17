@@ -194,7 +194,7 @@ pub(super) fn write_prepared(
     }
     #[cfg(unix)]
     fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| {
-        Incident::SaveVerify.classify(if crate::language::english() { format!("File written, but the disk did not confirm the save. Keep a copy with a different name. {error}") } else { format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}") })
+        Incident::SaveVerify.classify(if crate::language::english() { format!("File written, but the disk did not confirm the save. Keep a copy with a different name. {detail}", detail=crate::language::message(&error)) } else { format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}") })
     })?;
     Ok(())
 }
@@ -263,7 +263,10 @@ impl Studio {
         if let Some(error) = archive_warning {
             self.error = true;
             self.status = if crate::language::english() {
-                format!("PDF saved. Previous version could not be archived. {error}")
+                format!(
+                    "PDF saved. Previous version could not be archived. {detail}",
+                    detail = crate::language::message(&error)
+                )
             } else {
                 format!("PDF salvato. Versione precedente non archiviata. {error}")
             };

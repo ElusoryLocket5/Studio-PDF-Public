@@ -138,9 +138,9 @@ impl ImageEdit {
 }
 
 impl ImageEdit {
-    fn valid_size(&self, page: Vec2) -> Option<[f32; 2]> {
+    fn valid_size(&self, _page: Vec2) -> Option<[f32; 2]> {
         self.draft_points()
-            .filter(|[w, h]| *w <= page.x + 0.001 && *h <= page.y + 0.001)
+            .filter(|[w, h]| *w < 100_000. && *h < 100_000.)
     }
 
     fn stepped(&self, width: bool, delta: f32, page: Vec2) -> Option<Self> {
@@ -166,17 +166,17 @@ impl ImageEdit {
 fn photo_dimension(ui: &mut Ui, state: &mut ImageEdit, page: Vec2, width: bool) -> bool {
     let (label, field, up, down) = if width {
         (
-            "Larghezza",
-            "Larghezza immagine",
-            "Aumenta larghezza",
-            "Riduci larghezza",
+            crate::language::tr("Larghezza"),
+            crate::language::tr("Larghezza immagine"),
+            crate::language::tr("Aumenta larghezza"),
+            crate::language::tr("Riduci larghezza"),
         )
     } else {
         (
-            "Altezza",
-            "Altezza immagine",
-            "Aumenta altezza",
-            "Riduci altezza",
+            crate::language::tr("Altezza"),
+            crate::language::tr("Altezza immagine"),
+            crate::language::tr("Aumenta altezza"),
+            crate::language::tr("Riduci altezza"),
         )
     };
     ui.label(label);
@@ -241,7 +241,9 @@ fn photo_dimension(ui: &mut Ui, state: &mut ImageEdit, page: Vec2, width: bool) 
                 clicked = true;
             }
         }
-        response.on_hover_text(format!("{name} di 1 {}", state.units.label()));
+        response.on_hover_text(
+            studio_pdf::localized!("{name} di 1 {}" => "{name} by 1 {}", state.units.label()),
+        );
     }
     let value = if width {
         &mut state.width
@@ -310,28 +312,25 @@ impl TextDimensions {
         }
     }
 
-    fn destination(&self, page: Vec2) -> Option<[f32; 4]> {
+    fn destination(&self, _page: Vec2) -> Option<[f32; 4]> {
         let [l, b, r, t] = self.bounds;
         let width = self.unit.to_points(measure(&self.values[0])?, 72.);
         let height = self.unit.to_points(measure(&self.values[1])?, 72.);
         if ![width / (r - l), height / (t - b)]
             .iter()
             .all(|scale| (0.01..=100.).contains(scale))
-            || width > page.x
-            || height > page.y
+            || width >= 100_000.
+            || height >= 100_000.
         {
             return None;
         }
-        // Come per la foto, conserva l'angolo superiore sinistro e sposta il
-        // riquadro del minimo indispensabile per non tagliare il testo.
-        let left = l.clamp(0., page.x - width);
-        let bottom = (t - height).clamp(0., page.y - height);
-        Some([left, bottom, left + width, bottom + height])
+        // Mantieni fisso l’angolo superiore sinistro anche a cavallo del bordo.
+        Some([l, t - height, l + width, t])
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, page: Vec2, act: &mut Option<Action>) {
         ui.horizontal(|ui| {
-            ui.strong("Dimensioni testo");
+            ui.strong(crate::language::tr("Dimensioni testo"));
             let old = self.unit;
             ui.selectable_value(&mut self.unit, Unit::Points, "pt");
             ui.selectable_value(&mut self.unit, Unit::Centimetres, "cm");
@@ -347,15 +346,21 @@ impl TextDimensions {
         Grid::new("dimensioni-testo")
             .spacing(vec2(12., 9.))
             .show(ui, |ui| {
-                for (i, label) in ["Larghezza", "Altezza"].into_iter().enumerate() {
+                for (i, label) in [
+                    crate::language::tr("Larghezza"),
+                    crate::language::tr("Altezza"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let field = dimension_field(ui, label, &mut self.values[i]);
                     #[cfg(test)]
                     interaction::record(
                         ui,
                         if i == 0 {
-                            "Larghezza testo"
+                            crate::language::tr("Larghezza testo")
                         } else {
-                            "Altezza testo"
+                            crate::language::tr("Altezza testo")
                         },
                         field.rect,
                     );
@@ -365,18 +370,23 @@ impl TextDimensions {
                 }
             });
         ui.add_space(4.);
-        let keep = ui.checkbox(&mut self.linked, "Mantieni proporzioni");
+        let keep = ui.checkbox(
+            &mut self.linked,
+            crate::language::tr("Mantieni proporzioni"),
+        );
         #[cfg(test)]
         interaction::record(ui, "Proporzioni testo", keep.rect);
         if keep.changed() && self.linked {
             self.link(0);
         }
-        ui.small("Le maniglie sul foglio mantengono sempre le proporzioni.");
+        ui.small(crate::language::tr(
+            "Le maniglie sul foglio mantengono sempre le proporzioni.",
+        ));
         let to = self.destination(page);
         if to.is_none() {
             ui.colored_label(
                 appearance::ui_color(ui.ctx(), RED),
-                "Verifica le misure e i limiti della pagina.",
+                crate::language::tr("Verifica le misure e i limiti della pagina."),
             );
         }
         let changed = to.is_some_and(|dest| {
@@ -384,7 +394,10 @@ impl TextDimensions {
                 .zip(self.bounds)
                 .any(|(x, y)| (x - y).abs() > 0.001)
         });
-        let apply = ui.add_enabled(changed, Button::new("Applica").min_size(vec2(100., 29.)));
+        let apply = ui.add_enabled(
+            changed,
+            Button::new(crate::language::tr("Applica")).min_size(vec2(100., 29.)),
+        );
         #[cfg(test)]
         interaction::record(ui, "Applica testo", apply.rect);
         if apply.clicked() {
@@ -493,11 +506,11 @@ impl Studio {
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Modifica immagine").strong().size(16.));
+                    ui.label(RichText::new(crate::language::tr("Modifica immagine")).strong().size(16.));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .small_button("×")
-                            .on_hover_text("Chiudi pannello")
+                            .on_hover_text(crate::language::tr("Chiudi pannello"))
                             .clicked()
                         {
                             state.open = false;
@@ -506,38 +519,37 @@ impl Studio {
                 });
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
-                    ui.label(RichText::new("Immagine originale").strong());
-                    ui.label(format!(
-                        "{} × {} pixel",
+                    ui.label(RichText::new(crate::language::tr("Immagine originale")).strong());
+                    ui.label(studio_pdf::localized!("{} × {} pixel" => "{} × {} pixels",
                         state.pixels[0], state.pixels[1]
                     ));
-                    let photo = ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|view| view.read_only), Button::new("Apri editor foto…"));
+                    let photo = ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|view| view.read_only), Button::new(crate::language::tr("Apri editor foto…")));
                     #[cfg(test)] interaction::record(ui, "Apri editor foto", photo.rect);
                     if photo.clicked() { *act = Some(Action::PhotoOpen); }
                     if let Some(command)=background {
-                        let bg=ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|v|v.read_only),Button::new("Modifica sfondo"));
+                        let bg=ui.add_enabled(self.modify && !self.view.as_ref().is_some_and(|v|v.read_only),Button::new(crate::language::tr("Modifica sfondo")));
                         #[cfg(test)] interaction::record(ui,"Modifica sfondo",bg.rect);
                         if let Action::GraphicPick(i,_)=command {
-                            let pair=ui.button("Seleziona foto e sfondo");
+                            let pair=ui.button(crate::language::tr("Seleziona foto e sfondo"));
                             #[cfg(test)] interaction::record(ui,"Seleziona foto e sfondo",pair.rect);
                             if pair.clicked(){*act=Some(Action::ToggleElement(self.view.as_ref().unwrap().graphics[i].element()));}
                         }
                         if bg.clicked(){ *act=Some(command); }
                     }
                     ui.add_space(8.);
-                    ui.label(RichText::new("Dimensioni nel documento").strong());
-                    let locked = ui.checkbox(&mut state.locked, "Blocca dimensioni");
+                    ui.label(RichText::new(crate::language::tr("Dimensioni nel documento")).strong());
+                    let locked = ui.checkbox(&mut state.locked, crate::language::tr("Blocca dimensioni"));
                     #[cfg(test)]
                     interaction::record(ui, "Blocca dimensioni", locked.rect);
                     locked.on_hover_text(
-                        "Protegge larghezza e altezza. Puoi continuare a spostare l’immagine.",
+                        crate::language::tr("Protegge larghezza e altezza. Puoi continuare a spostare l’immagine."),
                     );
                     ui.add_enabled_ui(editable && !state.locked, |ui| {
                         let previous = state.units;
                         let units = [
-                            (Unit::Points, "Punti (pt)"),
-                            (Unit::Pixels, "Pixel (px)"),
-                            (Unit::Centimetres, "Centimetri (cm)"),
+                            (Unit::Points, crate::language::tr("Punti (pt)")),
+                            (Unit::Pixels, crate::language::tr("Pixel (px)")),
+                            (Unit::Centimetres, crate::language::tr("Centimetri (cm)")),
                         ];
                         let mut index = units.iter().position(|&(unit, _)| unit == previous).unwrap_or(0);
                         let combo = crate::choices::popup(
@@ -558,19 +570,19 @@ impl Studio {
                                 confirm |= photo_dimension(ui, state, page, false);
                             });
                         let proportions =
-                            ui.checkbox(&mut state.proportions, "Mantieni proporzioni");
+                            ui.checkbox(&mut state.proportions, crate::language::tr("Mantieni proporzioni"));
                         #[cfg(test)]
                         interaction::record(ui, "Mantieni proporzioni", proportions.rect);
                         if proportions.changed() && state.proportions {
                             state.link_dimension(true);
                         }
                         proportions.on_hover_text(
-                            "Collega le due misure al rapporto iniziale. Le maniglie sul foglio mantengono sempre le proporzioni.",
+                            crate::language::tr("Collega le due misure al rapporto iniziale. Le maniglie sul foglio mantengono sempre le proporzioni."),
                         );
                         ui.add_space(3.);
                         if state.units == Unit::Pixels {
                             ui.label(
-                                RichText::new(format!("Pixel a {} ppi", number(state.dpi)))
+                                RichText::new(studio_pdf::localized!("Pixel a {} ppi" => "Pixels at {} ppi", number(state.dpi)))
                                     .small()
                                     .color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)),
                             );
@@ -580,16 +592,16 @@ impl Studio {
                         let changed = valid.filter(|p| state.dirty(*p));
                         if points.is_none() {
                             ui.label(
-                                RichText::new("Inserisci due misure valide, maggiori di zero.")
+                                RichText::new(crate::language::tr("Inserisci due misure valide, maggiori di zero."))
                                     .small()
                                     .color(appearance::ui_color(ui.ctx(),RED)),
                             );
                         } else if valid.is_none() {
-                            ui.label(RichText::new("Le dimensioni superano la pagina.").small().color(appearance::ui_color(ui.ctx(),RED)));
+                            ui.label(RichText::new(crate::language::tr("Inserisci misure positive e valide.")).small().color(appearance::ui_color(ui.ctx(),RED)));
                         }
                         let apply = ui.add_enabled(
                             changed.is_some(),
-                            Button::new("Applica").min_size(vec2(100., 29.)),
+                            Button::new(crate::language::tr("Applica")).min_size(vec2(100., 29.)),
                         );
                         #[cfg(test)]
                         interaction::record(ui, "Applica immagine", apply.rect);
@@ -602,7 +614,7 @@ impl Studio {
                         ];
                         let restore = ui.add_enabled(
                             state.dirty(initial),
-                            Button::new("Dimensioni iniziali"),
+                            Button::new(crate::language::tr("Dimensioni iniziali")),
                         );
                         #[cfg(test)]
                         interaction::record(ui, "Dimensioni iniziali", restore.rect);
@@ -610,15 +622,21 @@ impl Studio {
                             resize = Some(initial);
                         }
                     });
+                    if editable {
+                        ui.separator();
+                        ui.add_enabled_ui(!state.locked,|ui|{
+                            rotation_ui::controls(ui, &mut self.ui.rotation_degrees, act);
+                        });
+                    }
                     ui.add_space(8.);
                     ui.separator();
                     ui.label(
-                        RichText::new("Il ridimensionamento non ricampiona l’immagine.")
+                        RichText::new(crate::language::tr("Il ridimensionamento non ricampiona l’immagine."))
                             .small()
                             .color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)),
                     );
                     ui.label(
-                        RichText::new("Le maniglie sui bordi mantengono le proporzioni.")
+                        RichText::new(crate::language::tr("Le maniglie sui bordi mantengono le proporzioni."))
                             .small()
                             .color(appearance::color(ui.ctx(), SLATE, appearance::palette(ui.ctx()).secondary_text)),
                     );
@@ -682,13 +700,13 @@ mod tests {
     }
 
     #[test]
-    fn testo_nel_foglio_senza_tagli_o_misure_non_valide() {
+    fn testo_oltre_il_bordo_con_misure_valide() {
         let mut size = TextDimensions::new((1, 0, 0), [480., 1., 580., 11.], Unit::Points);
         let page = vec2(600., 800.);
         size.values[0] = "200".into();
         size.link(0);
-        assert_eq!(size.destination(page), Some([400., 0., 600., 20.]));
-        for value in ["", "-4", "0", "NaN", "inf", "601", "0.001"] {
+        assert_eq!(size.destination(page), Some([480., -9., 680., 11.]));
+        for value in ["", "-4", "0", "NaN", "inf", "100001", "0.001"] {
             size.values[0] = value.into();
             assert!(size.destination(page).is_none());
         }

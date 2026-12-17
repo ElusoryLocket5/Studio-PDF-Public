@@ -560,7 +560,7 @@ impl Engine {
             return Err("Estrazione non consentita.".into());
         }
         let doc = crate::pdf_index::load(bytes)?;
-        let mut out = String::from("Pagina\tNome\tValore\n");
+        let mut out = String::from(crate::localization::tr("Pagina\tNome\tValore\n"));
         let escape = |s: &str| {
             let v = s.replace(['\n', '\r', '\t'], " ");
             if v.trim_start().starts_with(['=', '+', '-', '@']) {

@@ -85,6 +85,7 @@ fn has_marks(page: &PdfPage<'_>) -> bool {
 struct Row {
     index: usize,
     bounds: Bounds,
+    quad: [f32; 8],
 }
 impl Row {
     fn read(p: &PdfPage<'_>, index: usize) -> Result<Option<Self>> {
@@ -92,9 +93,24 @@ impl Row {
         if obj.as_text_object().is_none() && crate::form_text::block(p, &obj).is_none() {
             return Ok(None);
         }
-        let r = obj.bounds()?.to_rect();
+        let q = obj.bounds()?;
+        let r = q.to_rect();
+        // PDFium gives the glyph box in counter-clockwise order from its
+        // lower-left corner. Text markup uses top-left, top-right, bottom-left,
+        // bottom-right in the local orientation of the text.
+        let points = [
+            q.x4(),
+            q.y4(),
+            q.x3(),
+            q.y3(),
+            q.x1(),
+            q.y1(),
+            q.x2(),
+            q.y2(),
+        ];
         Ok(Some(Self {
             index,
+            quad: points.map(|p| p.value),
             bounds: [
                 r.left().value,
                 r.bottom().value,
@@ -102,6 +118,12 @@ impl Row {
                 r.top().value,
             ],
         }))
+    }
+    fn orient(self, item: &mut Dictionary) {
+        item.set(
+            "QuadPoints",
+            Object::Array(self.quad.map(Object::Real).into()),
+        );
     }
     fn close(self, rect: Bounds) -> bool {
         self.bounds
@@ -118,20 +140,23 @@ fn owner(item: &Dictionary, rows: &[Row]) -> Option<(usize, usize)> {
     let kind = TYPES.iter().position(|name| name.as_bytes() == subtype)?;
     let rect = rectangle(item)?;
     let pts = item.get(b"QuadPoints").ok()?.as_array().ok()?;
-    if pts.len() != 8
-        || !pts
-            .iter()
-            .zip(quad(rect))
-            .all(|(v, n)| v.as_float().is_ok_and(|x| (x - n).abs() <= EPS))
-    {
-        return None;
-    }
+    let same_quad = |expected: [f32; 8]| {
+        pts.len() == 8
+            && pts
+                .iter()
+                .zip(expected)
+                .all(|(v, n)| v.as_float().is_ok_and(|x| (x - n).abs() <= EPS))
+    };
+    let axis_aligned = same_quad(quad(rect));
     let hint = item
         .get(ROW)
         .and_then(Object::as_i64)
         .ok()
         .and_then(|i| usize::try_from(i).ok());
     if hint.is_none() {
+        if !axis_aligned {
+            return None;
+        }
         // Anche la tavolozza identifica le annotazioni della 0.2.1.
         let color = item.get(b"C").ok()?.as_array().ok()?;
         if color.len() != 3
@@ -152,7 +177,10 @@ fn owner(item: &Dictionary, rows: &[Row]) -> Option<(usize, usize)> {
             return None;
         }
     }
-    let mut matching = rows.iter().enumerate().filter(|(_, r)| r.close(rect));
+    let mut matching = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.close(rect) && (axis_aligned || same_quad(r.quad)));
     if let Some(i) = hint {
         if let Some((pos, _)) = matching.clone().find(|(_, r)| r.index == i) {
             return Some((pos, kind));
@@ -195,6 +223,7 @@ fn add_mark(
 ) -> Object {
     let mut item = dictionary! {"Type"=>"Annot","P"=>pg,"F"=>4,"StudioTextRow"=>row.index as i64};
     let name = format_mark(&mut item, KINDS[kind], row.bounds, highlight_rgb);
+    row.orient(&mut item);
     item.set("Subtype", name);
     Object::Reference(d.add_object(item))
 }
@@ -296,7 +325,8 @@ impl Lines {
             flags: mut add,
             highlight_rgb,
         } = wanted.unwrap_or_default();
-        for entry in entries {
+        let other_marks = std::cell::OnceCell::new();
+        for mut entry in entries {
             let linked = entry.as_reference().ok().and_then(|id| {
                 let dict = d.get_dictionary(id).ok()?;
                 owner(dict, &self.rows)
@@ -311,8 +341,38 @@ impl Lines {
                 };
                 let new =
                     Row::read(&p, index)?.ok_or("La riga trasformata non è più identificabile.")?;
-                let item = d.get_dictionary_mut(id)?;
+                // Some generators reuse an annotation object or an entire
+                // /Annots array across pages. Detach just this page's copy.
+                let used_elsewhere = other_marks.get_or_init(|| {
+                    let mut shared = std::collections::BTreeSet::new();
+                    for other in d.get_pages().into_values().filter(|&other| other != pg) {
+                        if let Ok(annots) = d
+                            .get_dictionary(other)
+                            .and_then(|dict| dict.get_deref(b"Annots", &d))
+                            .and_then(Object::as_array)
+                        {
+                            shared.extend(annots.iter().filter_map(|a| a.as_reference().ok()));
+                        }
+                    }
+                    shared
+                });
+                let target = if used_elsewhere.contains(&id) {
+                    let mut copy = d.get_dictionary(id)?.clone();
+                    copy.set("P", pg);
+                    let private = d.add_object(copy);
+                    entry = Object::Reference(private);
+                    private
+                } else {
+                    id
+                };
+                let item = d.get_dictionary_mut(target)?;
                 position(item, new.bounds);
+                new.orient(item);
+                if old.quad != new.quad {
+                    // An appearance baked into an earlier orientation no longer
+                    // describes these text quads. Let readers redraw the mark.
+                    item.remove(b"AP");
+                }
                 item.set(ROW, index as i64);
                 if kind == 0 {
                     if let Some(rgb) =

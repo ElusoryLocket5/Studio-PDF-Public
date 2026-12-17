@@ -1203,7 +1203,7 @@ impl Studio {
         self.ui.session_unlock_prompted = Some(document.id);
         self.ui.dialog = Some(Dialog::new(
             "sessionpassword",
-            "Sblocca documento ripristinato",
+            crate::language::tr("Sblocca documento ripristinato"),
             "",
         ));
     }
@@ -1226,7 +1226,7 @@ impl Studio {
             Ok(())
         })();
         if let Err(error) = result {
-            let message=format!("Impossibile ripristinare la sessione: {error}. I dati conservati non sono stati eliminati.");
+            let message = studio_pdf::localized!("Impossibile ripristinare la sessione: {}. I dati conservati non sono stati eliminati." => "Couldn’t restore the session. {}. Your saved data has been kept.", crate::language::message(&error));
             self.status = message.clone();
             self.error = true;
             self.ui.tip = Some(f64::INFINITY);
@@ -1462,8 +1462,7 @@ impl Studio {
             match recovery.tick(self, ctx) {
                 Err(error) => {
                     if !recovery.failed {
-                        self.status =
-                            format!("Recupero automatico sospeso. Salva il documento. {error}");
+                        self.status = studio_pdf::localized!("Recupero automatico sospeso. Salva il documento. {}" => "Automatic recovery paused. Save the document. {}", crate::language::message(&error));
                         self.error = true;
                         self.ui.tip = Some(ctx.input(|i| i.time) + 12.);
                     }

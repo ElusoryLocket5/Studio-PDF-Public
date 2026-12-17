@@ -242,7 +242,10 @@ pub(super) fn flush(ctx: &Context) {
     let result = path().map(|file| save(&file, current(ctx)));
     ctx.data_mut(|d| {
         if let Some(Err(e)) = result {
-            d.insert_temp(error, format!("Regolazioni non salvate. {e}"));
+            d.insert_temp(
+                error,
+                studio_pdf::localized!("Regolazioni non salvate. {}" => "Settings not saved. {}", crate::language::message(&e)),
+            );
         } else {
             d.remove::<String>(error);
         }
@@ -317,9 +320,11 @@ fn slider(ui: &mut Ui, label: &str, help: &str, value: &mut f32) {
 
 fn unavailable(material: glass::Capabilities) -> Option<&'static str> {
     if material.reduce_transparency || material.increase_contrast {
-        Some("macOS ha attivato Riduci trasparenza o Aumenta contrasto. Le regolazioni sono sospese e i valori restano memorizzati.")
+        Some(crate::language::tr("macOS ha attivato Riduci trasparenza o Aumenta contrasto. Le regolazioni sono sospese e i valori restano memorizzati."))
     } else if material.kind == glass::MaterialKind::Opaque {
-        Some("Il materiale traslucido non è disponibile su questo sistema.")
+        Some(crate::language::tr(
+            "Il materiale traslucido non è disponibile su questo sistema.",
+        ))
     } else {
         None
     }
@@ -332,7 +337,10 @@ fn save_controls(ui: &mut Ui, before: Optics, values: Optics) {
     flush_if_idle(ui.ctx());
     if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(key().with("error"))) {
         ui.colored_label(ui.visuals().error_fg_color, error);
-        if ui.button("Riprova il salvataggio").clicked() {
+        if ui
+            .button(crate::language::tr("Riprova il salvataggio"))
+            .clicked()
+        {
             update(ui.ctx(), values);
             flush(ui.ctx());
         }
@@ -344,9 +352,9 @@ pub(super) fn accent_choice(ui: &mut Ui) {
     let mut values = before;
     ui.horizontal(|ui| {
         for (choice, label) in [
-            (Accent::Amber, "Ambra"),
-            (Accent::Blue, "Blu"),
-            (Accent::Teal, "Giada"),
+            (Accent::Amber, crate::language::tr("Ambra")),
+            (Accent::Blue, crate::language::tr("Blu")),
+            (Accent::Teal, crate::language::tr("Giada")),
         ] {
             let selected = values.accent == choice;
             let (r, response) =
@@ -395,8 +403,9 @@ pub(super) fn accent_choice(ui: &mut Ui) {
                 eframe::egui::FontId::proportional(13.),
                 appearance::palette(ui.ctx()).text,
             );
-            response
-                .on_hover_text("Cambia il colore dei comandi e della Home in entrambi gli stili.");
+            response.on_hover_text(crate::language::tr(
+                "Cambia il colore dei comandi e della Home in entrambi gli stili.",
+            ));
         }
     });
     save_controls(ui, before, values);
@@ -408,19 +417,19 @@ pub(super) fn controls(ui: &mut Ui) {
         let before = values;
         let reason = unavailable(glass::availability()).or_else(|| {
             (!super::lens::available(ui.ctx()) && appearance::current(ui.ctx())==appearance::ThemeMode::Glass)
-                .then_some("Il filtro grafico non è disponibile. È attivo il vetro satinato senza rifrazione.")
+                .then_some(crate::language::tr("Il filtro grafico non è disponibile. È attivo il vetro satinato senza rifrazione."))
         });
         let enabled = reason.is_none();
         ui.spacing_mut().item_spacing.y = 4.;
         ui.horizontal(|ui| {
-            ui.label("Aspetto del vetro");
+            ui.label(crate::language::tr("Aspetto del vetro"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
                         values != Optics::default() && (enabled || values.accent != Accent::default()),
-                        eframe::egui::Button::new("Ripristina"),
+                        eframe::egui::Button::new(crate::language::tr("Ripristina")),
                     )
-                    .on_hover_text("Ripristina il colore e le sei regolazioni del vetro.")
+                    .on_hover_text(crate::language::tr("Ripristina il colore e le sei regolazioni del vetro."))
                     .clicked()
                 {
                     values = Optics::default();
@@ -445,38 +454,38 @@ pub(super) fn controls(ui: &mut Ui) {
                 .show(ui, |ui| {
                     slider(
                         ui,
-                        "Luce",
-                        "Light · Intensità dei riflessi luminosi.",
+                        crate::language::tr("Luce"),
+                        crate::language::tr("Light · Intensità dei riflessi luminosi."),
                         &mut values.light,
                     );
                     slider(
                         ui,
-                        "Rifrazione",
-                        "Refraction · Quanto il vetro piega le linee sottostanti.",
+                        crate::language::tr("Rifrazione"),
+                        crate::language::tr("Refraction · Quanto il vetro piega le linee sottostanti."),
                         &mut values.refraction,
                     );
                     slider(
                         ui,
-                        "Profondità",
-                        "Depth · Spessore apparente della lente.",
+                        crate::language::tr("Profondità"),
+                        crate::language::tr("Depth · Spessore apparente della lente."),
                         &mut values.depth,
                     );
                     slider(
                         ui,
-                        "Dispersione",
-                        "Dispersion · Separazione dei colori lungo i bordi.",
+                        crate::language::tr("Dispersione"),
+                        crate::language::tr("Dispersion · Separazione dei colori lungo i bordi."),
                         &mut values.dispersion,
                     );
                     slider(
                         ui,
-                        "Satinatura",
-                        "Frost · Sfocatura dei dettagli sotto il vetro.",
+                        crate::language::tr("Satinatura"),
+                        crate::language::tr("Frost · Sfocatura dei dettagli sotto il vetro."),
                         &mut values.frost,
                     );
                     slider(
                         ui,
-                        "Apertura",
-                        "Splay · Ampiezza dell’effetto sui bordi.",
+                        crate::language::tr("Apertura"),
+                        crate::language::tr("Splay · Ampiezza dell’effetto sui bordi."),
                         &mut values.splay,
                     );
                 });

@@ -4,6 +4,11 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>it</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>it</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Studio PDF</string>
 	<key>CFBundleName</key>
@@ -21,6 +26,10 @@
 			<dict>
 				<key>default</key>
 				<string>Elabora in lotto con Studio PDF…</string>
+				<key>English</key>
+				<string>Batch Process with Studio PDF…</string>
+				<key>en</key>
+				<string>Batch Process with Studio PDF…</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>studioPDFBatch</string>
@@ -59,9 +68,9 @@
 		</dict>
 	</array>
 	<key>CFBundleShortVersionString</key>
-	<string>2.8.1</string>
+	<string>2.8.2</string>
 	<key>CFBundleVersion</key>
-	<string>72</string>
+	<string>74</string>
 	<key>CFBundleIconFile</key>
 	<string>StudioPDF.icns</string>
 	<key>LSMinimumSystemVersion</key>

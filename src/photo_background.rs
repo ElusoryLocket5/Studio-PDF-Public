@@ -13,7 +13,7 @@ impl<'a> Permit<'a> {
     fn acquire(busy: &'a AtomicBool) -> Result<Self> {
         busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| {
-                "È ancora in corso una rimozione dello sfondo. Attendi che termini, poi riprova."
+                crate::language::tr("È ancora in corso una rimozione dello sfondo. Attendi che termini, poi riprova.")
             })?;
         Ok(Self(busy))
     }
@@ -174,7 +174,10 @@ mod native {
             // SAFETY: initialized with zero and bridge always NUL-terminates.
             let error = unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
             return Err(if error.is_empty() {
-                "Rimozione dello sfondo non riuscita; la foto non è stata modificata.".into()
+                crate::language::tr(
+                    "Rimozione dello sfondo non riuscita; la foto non è stata modificata.",
+                )
+                .into()
             } else {
                 error.into_owned().into()
             });

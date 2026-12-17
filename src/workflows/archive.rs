@@ -110,7 +110,7 @@ impl Job {
         if let Some(result) = &self.result {
             match result {
                 Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, crate::language::tr(error));
                 }
                 Ok((_, validation)) => {
                     if !self.check_only {
@@ -135,7 +135,7 @@ impl Job {
                                 ui.visuals().warn_fg_color,
                                 crate::language::tr("Conformità PDF/A-2b non verificata."),
                             );
-                            ui.label(message);
+                            ui.label(crate::language::tr(message));
                             if !self.check_only {
                                 ui.small(crate::language::tr("Prima di consegnare questa copia come PDF/A, falla controllare con veraPDF."));
                             }

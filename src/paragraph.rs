@@ -259,7 +259,7 @@ impl Plan {
             let face = paint.style.face;
             if !matches!(face, Typeface::System(_) | Typeface::Document(_)) && *c as u32 > 255 {
                 return Err(
-                    format!("Per il carattere «{c}» scegli un font installato sul Mac.").into(),
+                    crate::localized!("Per il carattere «{c}» scegli un font installato sul Mac." => "Choose a font installed on this Mac for “{c}”.").into(),
                 );
             }
             let idx = if let Some(i) = paints.iter().position(|v| *v == paint) {

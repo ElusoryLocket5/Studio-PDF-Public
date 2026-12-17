@@ -598,7 +598,7 @@ impl Studio {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "Pagina non disponibile",
+                        crate::language::tr("Pagina non disponibile"),
                         FontId::proportional(14.),
                         Color32::DARK_GRAY,
                     );
@@ -606,7 +606,13 @@ impl Studio {
             }
         }
         if ui.is_rect_visible(rect.expand(6.)) || self.edit.is_some() || self.drag_start.is_some() {
-            self.active_page_ui(ui, rect, layout.scale, turn, action);
+            let mut work = ui.clip_rect();
+            for &(i, other) in &shown {
+                if i != active {
+                    sheet::exclude_neighbour(&mut work, rect, other);
+                }
+            }
+            self.active_page_ui(ui, rect, layout.scale, turn, work, action);
         }
     }
 }

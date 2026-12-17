@@ -232,7 +232,7 @@ impl Studio {
             "quick-text-place"
         } else {
             if p.mode != 0 && p.name.trim().is_empty() && !d.extra.flags[0] {
-                p.name = "Firma grafica".into();
+                p.name = crate::language::tr("Firma grafica").into();
             }
             "quick-place"
         };

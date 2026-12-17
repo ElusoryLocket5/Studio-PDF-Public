@@ -534,6 +534,7 @@ mod tests {
         assert_eq!(dialog.cmd, "openpassword");
         dialog.extra.secret = permissions.opening_password.clone();
         studio.action(&ctx, Action::Submit)?;
+        studio.wait_for_open(&ctx)?;
         assert_eq!(studio.docs.len(), 3);
         assert_eq!(studio.current().path.as_ref(), Some(&file));
         assert!(studio.view.as_ref().unwrap().read_only);

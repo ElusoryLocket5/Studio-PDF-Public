@@ -5,6 +5,8 @@ use std::{cell::RefCell, collections::VecDeque, ffi::OsString};
 
 enum Request {
     File(PathBuf),
+    Convert(PathBuf, &'static str),
+    Merge(Vec<PathBuf>),
     #[cfg(target_os = "macos")]
     Batch(Vec<PathBuf>),
     Error(String),
@@ -14,6 +16,7 @@ enum Request {
 struct Queue {
     pending: VecDeque<Request>,
     quit_requested: bool,
+    choosing: bool,
     context: Option<Context>,
 }
 
@@ -26,15 +29,64 @@ pub(super) fn bind_context(context: &Context) {
 }
 
 fn enqueue(requests: impl IntoIterator<Item = Request>) {
-    QUEUE.with(|queue| {
+    let wake = QUEUE.with(|queue| {
         let mut queue = queue.borrow_mut();
+        let before = queue.pending.len();
         queue.pending.extend(requests);
-        if !queue.pending.is_empty() {
-            if let Some(context) = &queue.context {
-                context.request_repaint();
+        (queue.pending.len() != before)
+            .then(|| queue.context.clone())
+            .flatten()
+    });
+    if let Some(ctx) = wake {
+        ctx.request_repaint();
+    }
+}
+
+pub(super) fn choosing() -> bool {
+    QUEUE.with(|queue| queue.borrow().choosing)
+}
+
+pub(crate) enum Picker {
+    Open,
+    Convert(&'static str),
+    Merge,
+    Batch(std::sync::mpsc::Sender<Vec<PathBuf>>),
+}
+
+impl Picker {
+    fn multiple(&self) -> bool {
+        !matches!(self, Self::Convert(_))
+    }
+
+    fn deliver(&self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        match self {
+            Self::Open => enqueue_paths(files),
+            Self::Convert(cmd) => {
+                enqueue(files.into_iter().take(1).map(|p| Request::Convert(p, cmd)))
+            }
+            Self::Merge => enqueue([Request::Merge(files)]),
+            Self::Batch(sender) => {
+                // A dismissed batch dialog cannot change any other one.
+                let _ = sender.send(files);
             }
         }
-    });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn select_pdf(picker: Picker) -> Result<()> {
+    let chooser = rfd::FileDialog::new().add_filter("PDF", &["pdf"]);
+    if picker.multiple() {
+        if let Some(files) = chooser.pick_files() {
+            picker.deliver(files);
+        }
+    } else if let Some(file) = chooser.pick_file() {
+        picker.deliver(vec![file]);
+    }
+    Ok(())
 }
 
 pub(super) fn enqueue_paths(paths: impl IntoIterator<Item = PathBuf>) {
@@ -109,17 +161,16 @@ impl Studio {
             ctx.request_repaint();
             return;
         }
-        if !allow_apply || self.edit.is_some() || self.ui.dialog.is_some() {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        if QUEUE.with(|q| matches!(q.borrow().pending.front(), Some(Request::Batch(_))))
-            && (self.session_restore_pending()
-                || self.ui.settings_open
-                || self.ui.photo_editor.is_some()
-                || self.ui.update_close_approved
-                || self.pending_placement()
-                || self.drag_start.is_some())
+        if !allow_apply
+            || self.opening_busy()
+            || self.ui.settings_open
+            || self.ui.photo_editor.is_some()
+            || self.edit.is_some()
+            || self.ui.dialog.is_some()
+            || self.session_restore_pending()
+            || self.ui.update_close_approved
+            || self.pending_placement()
+            || self.drag_start.is_some()
         {
             return;
         }
@@ -128,10 +179,12 @@ impl Studio {
         self.ui.diagnostics.discard();
         let result = match request {
             Request::File(path) => self.action(ctx, Action::Load(path)),
+            Request::Convert(path, cmd) => self.start_open(ctx, path, Some(cmd)),
+            Request::Merge(paths) => self.merge_selected(ctx, &paths),
             #[cfg(target_os = "macos")]
             Request::Batch(paths) => {
                 self.pause_update_installation();
-                let mut dialog = Dialog::new("batch", "In lotto · Finder", "");
+                let mut dialog = Dialog::new("batch", crate::language::tr("In lotto · Finder"), "");
                 dialog.extra.batch_files = paths;
                 self.ui.dialog = Some(dialog);
                 self.ui.menu = false;
@@ -145,7 +198,7 @@ impl Studio {
             self.ui
                 .diagnostics
                 .offer(error.as_ref(), ctx.input(|i| i.time));
-            self.status = format!("Impossibile aprire il documento: {error}");
+            self.status = studio_pdf::localized!("Impossibile aprire il documento: {}" => "Couldn’t open the document. {}", crate::language::message(&error));
             self.error = true;
         } else {
             self.error = false;
@@ -238,7 +291,7 @@ mod native {
                     if !error.is_null() {
                         // SAFETY: AppKit supplies an optional NSString ** out
                         // parameter. The returned error has autoreleased lifetime.
-                        unsafe { *error=Retained::autorelease_ptr(NSString::from_str(&problem.to_string())); }
+                        unsafe { *error=Retained::autorelease_ptr(NSString::from_str(&crate::language::message(&problem))); }
                     }
                 }
             }
@@ -366,6 +419,54 @@ mod native {
             })
             .ok_or("Il Finder non ha fornito un riferimento a un file locale valido.")?;
         local_url_path(&url)
+    }
+
+    // runModal called from a winit event handler starts a nested AppKit
+    // loop. A pending gesture can then re-enter the same handler. Return
+    // immediately and do no PDF work in the AppKit completion callback.
+    pub(crate) fn select_pdf(picker: Picker) -> Result<()> {
+        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+        let mtm = MainThreadMarker::new().ok_or("Apri richiede il thread principale.")?;
+        if choosing() {
+            return Ok(());
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        let window = app.mainWindow().or_else(|| app.keyWindow());
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setAllowsMultipleSelection(picker.multiple());
+        panel.setCanChooseDirectories(false);
+        panel.setCanChooseFiles(true);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_slice(&[&*NSString::from_str("pdf")])));
+        let selected = panel.clone();
+        let done = block2::RcBlock::new(move |response: isize| {
+            let wake = QUEUE.with(|q| {
+                let mut queue = q.borrow_mut();
+                queue.choosing = false;
+                queue.context.clone()
+            });
+            if response == NSModalResponseOK {
+                let urls = selected.URLs();
+                match urls
+                    .iter()
+                    .map(|url| local_url_path(&url))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                {
+                    Ok(paths) => picker.deliver(paths),
+                    Err(message) => enqueue([Request::Error(message)]),
+                }
+            }
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
+        });
+        QUEUE.with(|q| q.borrow_mut().choosing = true);
+        if let Some(parent) = window {
+            panel.beginSheetModalForWindow_completionHandler(&parent, &done);
+        } else {
+            panel.beginWithCompletionHandler(&done);
+        }
+        Ok(())
     }
 
     fn local_url_path(url: &NSURL) -> std::result::Result<PathBuf, String> {
@@ -530,6 +631,51 @@ mod native {
         Ok(())
     }
 
+    pub(crate) fn finder_only() -> Result<String> {
+        use objc2_app_kit::NSApplicationActivationPolicy;
+        let mtm = MainThreadMarker::new().ok_or("Probe Finder sul thread principale.")?;
+        install()?;
+        let app = NSApplication::sharedApplication(mtm);
+        // The CLI is normally already Prohibited. AppKit only allows an
+        // existing regular app to switch to Accessory, not to Prohibited.
+        if app.activationPolicy() == NSApplicationActivationPolicy::Regular
+            && !app.setActivationPolicy(NSApplicationActivationPolicy::Accessory)
+        {
+            return Err("Avvio senza interfaccia non disponibile.".into());
+        }
+        probe(&Context::default())
+    }
+
+    fn verify_first_pages(context: &Context, paths: Vec<PathBuf>, directory: &Path) -> Result<()> {
+        let engine = Engine::load(&library()?)?;
+        let mut studio = Studio::new(engine, false, Some(directory.to_owned()));
+        let count = paths.len();
+        enqueue_paths(paths);
+        for n in 1..=count {
+            studio.receive_open_requests(context, true);
+            if studio.opening.is_none() {
+                return Err("Lettura Finder non avviata.".into());
+            }
+            let start = std::time::Instant::now();
+            while studio.opening.is_some() {
+                if start.elapsed().as_secs() > 30 {
+                    return Err("Tempo di apertura Finder superato.".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                studio.finish_open(context)?;
+            }
+            if studio.docs.len() != n
+                || studio.view.is_none()
+                || studio.current().dirty()
+                || &**studio.current().history.current()
+                    != include_bytes!("../output/pdf/B-destinazione.pdf")
+            {
+                return Err("Anteprima Finder diversa dal documento di prova.".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Dispatch an actual Apple Event through Foundation's registered handler.
     /// It never sends events to another process or opens a personal document.
     pub(crate) fn probe(context: &Context) -> Result<String> {
@@ -586,7 +732,7 @@ mod native {
             let status: i16 = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
                 dispatchRawAppleEvent: raw_event, withRawReply: raw_reply, handlerRefCon: ptr::null_mut::<std::ffi::c_void>()];
             if status != 0 {
-                return Err(format!("Dispatch Finder rifiutato: {status}").into());
+                return Err(studio_pdf::localized!("Dispatch Finder rifiutato: {status}" => "Finder dispatch rejected. {status}").into());
             }
         }
         bind_context(context);
@@ -595,6 +741,7 @@ mod native {
             .into_iter()
             .map(|r| match r {
                 Request::File(p) => Ok(p),
+                Request::Convert(..) | Request::Merge(..) => Err("Conversione inattesa.".into()),
                 Request::Error(e) => Err(e),
                 Request::Batch(_) => Err("Il servizio ha ricevuto un'apertura normale.".into()),
             })
@@ -608,12 +755,14 @@ mod native {
                     .zip(fs::metadata(expected).ok())
                     .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
             });
-        let service = probe_service(&app, &expected);
+        let result = if same_files {
+            verify_first_pages(context, paths, &directory)
+                .and_then(|()| probe_service(&app, &expected))
+        } else {
+            Err("Il ricevitore Finder ha alterato o perso i percorsi.".into())
+        };
         fs::remove_dir_all(&directory)?;
-        service?;
-        if !same_files {
-            return Err("Il ricevitore Finder ha alterato o perso i percorsi.".into());
-        }
+        result?;
         // This is a real registered Quit Apple Event, but the handler must only
         // queue the request. The probe deliberately never drains it into a live
         // window and must continue running with the same application delegate.
@@ -628,7 +777,7 @@ mod native {
             let status: i16 = msg_send![&*NSAppleEventManager::sharedAppleEventManager(),
                 dispatchRawAppleEvent: raw_event, withRawReply: raw_reply, handlerRefCon: ptr::null_mut::<std::ffi::c_void>()];
             if status != 0 {
-                return Err(format!("Dispatch Quit rifiutato: {status}").into());
+                return Err(studio_pdf::localized!("Dispatch Quit rifiutato: {status}" => "Quit dispatch rejected. {status}").into());
             }
         }
         if !QUEUE.with(|queue| std::mem::take(&mut queue.borrow_mut().quit_requested)) {
@@ -690,12 +839,14 @@ mod native {
         if !unchanged {
             return Err("Il ricevitore Finder ha sostituito il delegate.".into());
         }
-        Ok("Finder/Dock/updater: servizio In lotto, Open Documents, Quit e notifiche reali; cambio stato risveglia egui senza Quit, uscita separata accodata senza terminare e delegate originale verificati".into())
+        Ok("Finder/Dock/updater: due PDF aperti con anteprime verificate, servizio In lotto, Open Documents, Quit e notifiche reali; cambio stato risveglia egui senza Quit, uscita separata accodata senza terminare e delegate originale verificati".into())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use native::{bind_services, diagnostic_report, install, probe};
+pub(super) use native::{
+    bind_services, diagnostic_report, finder_only, install, probe, select_pdf,
+};
 
 #[cfg(test)]
 mod tests {
@@ -782,11 +933,21 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         frame(&mut studio, vec![]);
+        let settle = |studio: &mut Studio, frame: &mut dyn FnMut(&mut Studio, Vec<Event>)| {
+            let start = std::time::Instant::now();
+            while studio.opening.is_some() {
+                assert!(start.elapsed().as_secs() < 30);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                frame(studio, vec![]);
+            }
+        };
+        settle(&mut studio, &mut frame);
         frame(&mut studio, vec![]);
         assert!(studio.ui.empty);
         assert!(ctx.wants_keyboard_input());
         assert_eq!(studio.ui.dialog.as_ref().unwrap().cmd, "openpassword");
         frame(&mut studio, vec![Event::Text("errata".into()), enter(true)]);
+        settle(&mut studio, &mut frame);
         assert!(studio.ui.empty && studio.error);
         assert!(
             studio.status.contains("Password rifiutata"),
@@ -804,6 +965,7 @@ mod tests {
             &mut studio,
             vec![Event::Text(options.opening_password), enter(true)],
         );
+        settle(&mut studio, &mut frame);
         assert!(!studio.ui.empty && !studio.error, "{}", studio.status);
         assert!(studio.ui.dialog.is_none());
         assert_eq!(studio.current().history.current(), &encrypted);
@@ -820,6 +982,7 @@ mod tests {
             .attach(&background);
         assert!(background.preview(&encrypted, 0)?.read_only);
         frame(&mut studio, vec![enter(false)]);
+        settle(&mut studio, &mut frame);
         assert_eq!(studio.docs.len(), 2);
         assert_eq!(studio.current().path.as_ref(), Some(&next));
         studio.action(&ctx, Action::Close)?;
@@ -830,6 +993,47 @@ mod tests {
         fs::remove_file(first)?;
         fs::remove_file(next)?;
         fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn picker_routes_results_once_and_cancel_preserves_selection() {
+        let paths = vec![PathBuf::from("a.pdf"), PathBuf::from("b.pdf")];
+        let (tx, rx) = std::sync::mpsc::channel();
+        let batch = Picker::Batch(tx);
+        batch.deliver(vec![]);
+        assert!(rx.try_recv().is_err());
+        batch.deliver(paths.clone());
+        assert_eq!(rx.try_recv().unwrap(), paths);
+        drop(rx);
+        batch.deliver(paths.clone());
+        Picker::Merge.deliver(paths.clone());
+        Picker::Convert("docx").deliver(paths.clone());
+        Picker::Open.deliver(paths.clone());
+        QUEUE.with(|q| {
+            let mut queue = q.borrow_mut();
+            assert!(matches!(queue.pending.pop_front(), Some(Request::Merge(p)) if p == paths));
+            assert!(matches!(queue.pending.pop_front(), Some(Request::Convert(p, "docx")) if p == paths[0]));
+            for path in &paths {
+                assert!(matches!(queue.pending.pop_front(), Some(Request::File(p)) if &p == path));
+            }
+            assert!(queue.pending.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn picker_merge_creates_one_new_unsaved_document() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("output/pdf/B-destinazione.pdf");
+        let pages = studio.engine.page_count(&fs::read(&path)?)?;
+        Picker::Merge.deliver(vec![path.clone(), path]);
+        studio.receive_open_requests(&ctx, true);
+        assert!(!studio.error, "{}", studio.status);
+        assert_eq!(studio.docs.len(), 1);
+        assert!(studio.current().dirty() && studio.current().path.is_none());
+        assert_eq!(studio.view.unwrap().pages, 2 * pages);
         Ok(())
     }
 
@@ -929,8 +1133,10 @@ mod tests {
         assert_eq!(studio.docs.len(), count);
         assert!(studio.edit.is_some());
         studio.action(&ctx, Action::Clear)?;
-        studio.receive_open_requests(&ctx, true);
-        studio.receive_open_requests(&ctx, true);
+        for _ in 0..2 {
+            studio.receive_open_requests(&ctx, true);
+            studio.wait_for_open(&ctx)?;
+        }
         assert_eq!(studio.docs.len(), count + 2);
         assert_eq!(studio.docs[count].name, "Prima copia à");
         assert_eq!(studio.docs[count + 1].name, "Seconda copia %20");

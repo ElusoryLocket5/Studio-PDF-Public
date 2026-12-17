@@ -273,7 +273,7 @@ impl Engine {
         let &[index] = sel.indices() else {
             return Err(UNSAFE.into());
         };
-        let (pages, ordinal, count, matrix, clipped) = {
+        let (pages, ordinal, count, matrix, clipped, detach) = {
             let original = self.open(bytes)?;
             let p = original.pages().get(sel.page)?;
             let selected = p.objects().get(index)?;
@@ -296,6 +296,16 @@ impl Engine {
                     to,
                 )?,
                 clipped,
+                visible_box(&p)
+                    .filter(|r| (0..2).any(|i| to[i] < r[i] || to[i + 2] > r[i + 2]))
+                    .map(|r| {
+                        let kinds = p
+                            .objects()
+                            .iter()
+                            .map(|o| graphics::kind(&o))
+                            .collect::<Vec<_>>();
+                        (r, kinds)
+                    }),
             )
         };
 
@@ -303,6 +313,11 @@ impl Engine {
         // image, content stream or indirect /Contents array.
         let mut pdf = crate::pdf_index::load(bytes)?;
         let page = structure::page_id(&pdf, sel.page)?;
+        if let Some((area, kinds)) = detach {
+            graphics::edit_streams(&mut pdf, page, |data| {
+                Ok(graphic_stream::isolate_page_clip(data, &kinds, &[index], area).into_owned())
+            })?;
+        }
         let mut target = PageDraw::locate(&pdf, page, ordinal, count)?;
         if clipped {
             let at = clip_insertion(&target.data, &target.draw)?;

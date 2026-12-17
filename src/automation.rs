@@ -74,7 +74,7 @@ pub(super) fn shortcuts(ui: &mut Ui, choice: usize) {
                 ui.add(Label::new(RichText::new(script).monospace().small()).wrap().selectable(true));
             }
             Err(error) => {
-                ui.label(error.to_string());
+                ui.label(crate::language::message(error));
             }
         }
     });
@@ -159,7 +159,12 @@ fn execute(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf> {
         {
             failures += 1;
             if crate::language::english() {
-                eprintln!("PDF {} of {} · {error}", i + 1, files.len())
+                eprintln!(
+                    "PDF {} of {} · {detail}",
+                    i + 1,
+                    files.len(),
+                    detail = crate::language::message(&error)
+                )
             } else {
                 eprintln!("PDF {} di {} · {error}", i + 1, files.len())
             };

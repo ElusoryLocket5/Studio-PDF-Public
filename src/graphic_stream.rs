@@ -76,7 +76,7 @@ fn token(data: &[u8], i: &mut usize, depth: u8) -> Result<()> {
 type Matrix = [f64; 6];
 const ID: Matrix = [1., 0., 0., 1., 0., 0.];
 
-fn product([a, b, c, d, e, f]: Matrix, [u, v, w, h, x, y]: Matrix) -> Matrix {
+pub(super) fn product([a, b, c, d, e, f]: Matrix, [u, v, w, h, x, y]: Matrix) -> Matrix {
     [
         a * u + c * v,
         b * u + d * v,
@@ -97,7 +97,7 @@ fn inverse(m: Matrix) -> Result<Matrix> {
     Ok(inverse)
 }
 
-fn local(m: Matrix, change: Matrix) -> Result<Matrix> {
+pub(super) fn local(m: Matrix, change: Matrix) -> Result<Matrix> {
     Ok(product(inverse(m)?, product(change, m)))
 }
 
@@ -109,6 +109,7 @@ fn values(m: Matrix) -> Result<String> {
 }
 
 enum Edit<'a> {
+    IsolatePageClip([f32; 4]),
     Remove(&'a [u8]),
     Insert(&'a [u8]),
     Fill([u8; 3]),
@@ -198,6 +199,15 @@ pub(super) fn transform(
     )
 }
 
+pub(super) fn rotate(
+    data: &[u8],
+    kinds: &[u8],
+    selected: &[usize],
+    transform: Matrix,
+) -> Result<Vec<u8>> {
+    edit(data, kinds, selected, Edit::Move(transform))
+}
+
 pub(super) fn translate(
     data: &[u8],
     kinds: &[u8],
@@ -263,6 +273,55 @@ impl Text {
     }
 }
 
+// A page-sized clip is sometimes shared by several independent q ... Q
+// siblings. PDFium can omit a redundant clip until a drawing crosses the
+// page boundary. Split the state *around* a selected sibling, preserving
+// every other drawing, its order, and any smaller clip inside the sibling.
+// Unknown structures go through the ordinary transformation and validation.
+pub(super) fn isolate_page_clip<'a>(
+    data: &'a [u8],
+    kinds: &[u8],
+    selected: &[usize],
+    page: [f32; 4],
+) -> std::borrow::Cow<'a, [u8]> {
+    match edit(data, kinds, selected, Edit::IsolatePageClip(page)) {
+        Ok(v) => v.into(),
+        Err(_) => data.into(),
+    }
+}
+
+fn page_clip_header(bytes: &[u8], page: [f32; 4]) -> bool {
+    if bytes.len() > 256 || bytes.contains(&b'%') {
+        return false;
+    }
+    let mut parts = bytes.split(|&v| space(v)).filter(|t| !t.is_empty());
+    if parts.next() != Some(&b"q"[..]) {
+        return false;
+    }
+    let mut coords = [0.; 4];
+    for n in &mut coords {
+        let Some(v) = parts
+            .next()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| s.parse::<f32>().ok())
+        else {
+            return false;
+        };
+        *n = v;
+    }
+    let [x, y, w, h] = coords;
+    w > 0.
+        && h > 0.
+        && [x, y, x + w, y + h]
+            .into_iter()
+            .zip(page)
+            .all(|(a, b)| (a - b).abs() <= 0.001)
+        && parts.next() == Some(&b"re"[..])
+        && matches!(parts.next(), Some(b"W" | b"W*"))
+        && parts.next() == Some(&b"n"[..])
+        && parts.next().is_none()
+}
+
 fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result<Vec<u8>> {
     let first = *selected.first().ok_or(UNSAFE)?;
     if selected.windows(2).any(|p| p[0] >= p[1])
@@ -283,7 +342,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         Ok(())
     };
     let mut deferred = false;
-    let mut stack = vec![];
+    let mut stack: Vec<(State, usize, usize)> = vec![];
     let mut state = State {
         ctm: ID,
         clipped: false,
@@ -291,6 +350,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         leading: 0.,
         rise: 0.,
     };
+    let mut page_clip: Option<&[u8]> = None;
     let mut moving_scope = None;
     let mut mask_stroke = None;
     let mut text: Option<Text> = None;
@@ -354,6 +414,28 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                     let y = format!("{:.12}", -state.leading);
                     t.remember_position(&[b"0", y.as_bytes()], b"Td");
                 }
+            }
+        }
+        if let Edit::IsolatePageClip(page) = mode {
+            match stack.as_slice() {
+                [(parent, pos, _)] if op == b"n" && clip && !parent.clipped && parent.ctm == ID => {
+                    let header = &data[*pos..i];
+                    page_clip = page_clip_header(header, page).then_some(header);
+                }
+                // Restoring q must reproduce the exact same state. At the
+                // outer level only the header and balanced siblings qualify.
+                [_] if op != b"q" => page_clip = None,
+                [_, (_, pos, first_paint)] if op == b"Q" && text.is_none() && path.is_none() => {
+                    if let Some(header) = page_clip {
+                        if *first_paint < count
+                            && (*first_paint..count).all(|idx| selected.binary_search(&idx).is_ok())
+                        {
+                            replace(*pos..*pos, b"\nQ\n")?;
+                            replace(i..i, &[b"\n".as_slice(), header, b"\n"].concat())?;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let kind = match op {
@@ -586,7 +668,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             }
         }
         match mode {
-            Edit::Insert(_) => {}
+            Edit::Insert(_) | Edit::IsolatePageClip(_) => {}
             Edit::Fill(rgb) if kind == b'p' && !matches!(op, b"S" | b"s") && !clipped => {
                 let fill = rgb.map(|c| format!("{:.8}", f64::from(c) / 255.)).join(" ");
                 replace(begin..begin, format!("\nq {fill} rg\n").as_bytes())?;
@@ -650,7 +732,12 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 replace(start..i, &bytes)?;
             }
             Edit::Move(_) if kind == b't' => {}
-            Edit::Move(m) if (kind == b'd' && state.clipped) || (kind == b'p' && clipped) => {
+            Edit::Move(m)
+                if (kind == b'd' && state.clipped)
+                    || (kind == b'p'
+                        && (clipped
+                            || (state.clipped && (m[1] != 0. || m[2] != 0. || m[0] < 0.)))) =>
+            {
                 // Spostare solo il Do lascerebbe sul posto la sua maschera.
                 // Includere il q più interno che precede tutti i ritagli,
                 // verificando fino al Q che ogni oggetto sia selezionato.
@@ -815,6 +902,30 @@ mod tests {
                 .count(),
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn split_only_an_exact_page_clip_around_selected_siblings() -> Result<()> {
+        let stream = b"q 0 0 200 300 re W n q /A Do Q q /B Do Q q /C Do Q Q";
+        let page = [0., 0., 200., 300.];
+        let split = isolate_page_clip(stream, b"ddd", &[1], page);
+        assert_eq!(
+            &*split,
+            b"q 0 0 200 300 re W n q /A Do Q \nQ\nq /B Do Q\nq 0 0 200 300 re W n\n q /C Do Q Q"
+        );
+        assert!(rotate(&split, b"ddd", &[1], [0., -1., 1., 0., 5., 12.]).is_ok());
+        for guarded in [
+            b"q 0 0 200 299 re W n q /A Do Q q /B Do Q Q".as_slice(),
+            b"q 0 0 200 300 re W n q /A Do /B Do Q Q",
+            b"q 0 0 200 300 re W n 0.3 g q /A Do Q q /B Do Q Q",
+            b"q 1 0 0 1 3 0 cm 0 0 200 300 re W n q /A Do Q q /B Do Q Q",
+        ] {
+            assert_eq!(
+                isolate_page_clip(guarded, b"dd", &[1], page).as_ref(),
+                guarded
+            );
+        }
         Ok(())
     }
 

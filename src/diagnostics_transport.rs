@@ -96,10 +96,11 @@ fn approved() -> Option<Review> {
 
 pub(super) fn disclosure() -> Option<String> {
     let target = approved()?;
-    Some(format!(
-        "{} riceverà questi quattro valori per correggere gli errori più frequenti. Conservazione dei conteggi giornalieri per 30 giorni. Il fornitore gestisce i dati di connessione, incluso l’indirizzo IP. Informativa e tempi delle copie di ripristino su https://{}/privacy",
-        target.controller, target.host
-    ))
+    Some(
+        studio_pdf::localized!("{} riceverà questi quattro valori per correggere gli errori più frequenti. Conservazione dei conteggi giornalieri per 30 giorni. Il fornitore gestisce i dati di connessione, incluso l’indirizzo IP. Informativa e tempi delle copie di ripristino su https://{}/privacy" => "{} will receive these four values to help fix recurring errors. Daily counts are kept for 30 days. The provider handles connection data, including your IP address. See https://{}/privacy for the privacy policy and backup retention period.",
+            target.controller, target.host
+        ),
+    )
 }
 
 pub(super) fn dispatch(consent: Consent) -> Option<Receiver<bool>> {

@@ -348,3 +348,88 @@ fn keep_independent_removable_footers_and_shared_content_after_transform() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn rotate_badge_shadow_background_and_header_without_moving_unselected_art() -> Result<()> {
+    let e = engine()?;
+    let src = fixture()?;
+    let view = e.preview(&src, 0)?;
+    for kind in [
+        GraphicKind::Badge,
+        GraphicKind::Logo,
+        GraphicKind::Background,
+    ] {
+        let g = selected(&e, &src, kind)?;
+        let result = e
+            .rotate_elements(&src, 0, &[g.element()], 90.)
+            .map_err(|error| format!("{kind:?}: {error}"))?;
+        let after = e.preview(&result, 0)?;
+        assert_ne!(after.rgba, view.rgba);
+        // Photo in front of the background and shape next to the badge.
+        for i in [5, 8] {
+            assert_eq!(view.items[i].bounds, after.items[i].bounds);
+        }
+        assert_eq!(e.preview(&result, 1)?.rgba, e.preview(&src, 1)?.rgba);
+    }
+    Ok(())
+}
+
+#[test]
+fn rotate_nested_logo_must_not_clip_it_at_the_form_edge() -> Result<()> {
+    let e = engine()?;
+    let mut pdf = Document::load_mem(&fixture()?)?;
+    let page = pdf.get_dictionary(pdf.get_pages()[&1])?;
+    let resources = page.get_deref(b"Resources", &pdf)?.as_dict()?;
+    let header = resources
+        .get_deref(b"XObject", &pdf)?
+        .as_dict()?
+        .get(b"Header")?
+        .as_reference()?;
+    let form = pdf.get_object_mut(header)?.as_stream_mut()?;
+    form.dict.set(
+        "BBox",
+        Object::Array(vec![0.into(), 7.into(), 120.into(), 22.into()]),
+    );
+    let mut data = vec![];
+    pdf.save_to(&mut data)?;
+    let source: Snapshot = data.into();
+    let logo = selected(&e, &source, GraphicKind::Logo)?;
+    assert!(e
+        .rotate_elements(&source, 0, &[logo.element()], 90.)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn reversed_page_form_grows_only_for_the_edited_mark() -> Result<()> {
+    let e = engine()?;
+    let mut pdf = Document::load_mem(&fixture()?)?;
+    for object in pdf.objects.values_mut() {
+        if let Object::Stream(stream) = object {
+            if stream.content.starts_with(b"1 0 0 rg 2 8") {
+                stream.dict.set(
+                    "BBox",
+                    Object::Array(vec![(-10).into(), 54.into(), 182.into(), (-90).into()]),
+                );
+            }
+        }
+    }
+    let mut data = vec![];
+    pdf.save_to(&mut data)?;
+    let src: Snapshot = data.into();
+    let g = selected(&e, &src, GraphicKind::Logo)?;
+    let shifted = e.edit_graphic(&src, 0, &g, GraphicEdit::Transform([24., 260., 64., 284.]))?;
+    let turned = e.rotate_elements(&shifted, 0, &[g.element()], 90.)?;
+    assert_eq!(
+        e.render_page(&src, 1, 384)?,
+        e.render_page(&turned, 1, 384)?
+    );
+    let saved = selected(&e, &turned, GraphicKind::Logo)?;
+    assert!(saved.bounds[3] > 288.);
+    let layer = e.workspace_layer(&turned, 0, &[saved.element()], saved.bounds, false, None)?;
+    assert!(layer
+        .pixels()
+        .any(|pixel| pixel[0] == 255 && pixel[3] == 255));
+    assert!(layer.pixels().any(|pixel| pixel[3] == 0));
+    Ok(())
+}

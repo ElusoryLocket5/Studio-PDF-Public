@@ -177,10 +177,9 @@ impl Studio {
         self.ui.explicit_multi = true;
         self.ui.image_edit = None;
         self.status = if self.group_selected() {
-            format!("Gruppo di {count} elementi. Trascina per spostare o scegli Separa.")
+            studio_pdf::localized!("Gruppo di {count} elementi. Trascina per spostare o scegli Separa." => "Group of {count} objects. Drag to move or choose Ungroup.")
         } else {
-            format!(
-                "{count} elementi selezionati. Trascina per spostarli insieme o scegli Raggruppa."
+            studio_pdf::localized!("{count} elementi selezionati. Trascina per spostarli insieme o scegli Raggruppa." => "{count} objects selected. Drag to move them together or choose Group."
             )
         };
         Ok(())
@@ -199,9 +198,9 @@ impl Studio {
             ctx,
             next,
             if join {
-                "Elementi raggruppati."
+                crate::language::tr("Elementi raggruppati.")
             } else {
-                "Elementi separati."
+                crate::language::tr("Elementi separati.")
             },
         )?;
         self.ui.image_editors = editors;
@@ -221,16 +220,17 @@ impl Studio {
             self.engine
                 .translate_elements(doc.history.current(), doc.page, &elements, delta)?;
         let editors = self.ui.image_editors.clone();
-        self.change(ctx, next, "Selezione spostata.")?;
+        self.change(ctx, next, crate::language::tr("Selezione spostata."))?;
+        self.note_placement(&elements);
         self.ui.image_editors = editors;
         self.select_elements(ctx, elements)
     }
     pub(super) fn group_button(&self, ui: &mut Ui, action: &mut Option<Action>) {
         let joined = self.group_selected();
         let (label, cmd, keys) = if joined {
-            ("Separa", "ungroup-objects", "⇧⌘G")
+            (crate::language::tr("Separa"), "ungroup-objects", "⇧⌘G")
         } else {
-            ("Raggruppa", "group-objects", "⌘G")
+            (crate::language::tr("Raggruppa"), "group-objects", "⌘G")
         };
         let response = ui.button(label).on_hover_text(format!("{label}   {keys}"));
         #[cfg(test)]

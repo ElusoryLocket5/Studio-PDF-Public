@@ -483,11 +483,19 @@ impl Edit {
         }
         let alternative = result.as_ref().err().and_then(|error| {
             let message = error.to_string().to_lowercase();
-            ["font", "caratter", "non si rilegge", "riga salvata"]
-                .iter()
-                .any(|token| message.contains(token))
-                .then(|| self.compatible_face(engine, doc, style))
-                .flatten()
+            [
+                "font",
+                "caratter",
+                "non si rilegge",
+                "riga salvata",
+                "character",
+                "read back",
+                "saved line",
+            ]
+            .iter()
+            .any(|token| message.contains(token))
+            .then(|| self.compatible_face(engine, doc, style))
+            .flatten()
         });
         self.draft = Some(Draft {
             paragraph: self.paragraph.clone(),

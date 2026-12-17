@@ -454,7 +454,10 @@ impl Studio {
                                     _ => appearance_tab(ui, &mut chosen, &mut dark),
                                 }
                                 if let Some(error) = &self.ui.update_error {
-                                    ui.colored_label(appearance::ui_color(ctx, RED), error);
+                                    ui.colored_label(
+                                        appearance::ui_color(ctx, RED),
+                                        crate::language::tr(error),
+                                    );
                                 }
                             });
                     });

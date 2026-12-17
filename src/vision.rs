@@ -196,8 +196,7 @@ impl Job {
             if pages == 0 {
                 return Err("Nessun nuovo testo riconosciuto. Le righe già selezionabili sono state escluse.".into());
             }
-            self.message = format!(
-                "Pagine con nuovo testo selezionabile: {pages} su {}.",
+            self.message = studio_pdf::localized!("Pagine con nuovo testo selezionabile: {pages} su {}." => "Pages with new selectable text · {pages} of {}",
                 self.pages.len()
             );
             pdf
@@ -215,11 +214,13 @@ impl Job {
             )?;
             self.sample = sample;
             self.message = if count > 0 {
-                format!(
-                    "Tabelle riconosciute: {count}. Il foglio Testo contiene tutte le righe lette."
+                studio_pdf::localized!("Tabelle riconosciute: {count}. Il foglio Testo contiene tutte le righe lette." => "Detected {count} tables. The Text sheet contains all recognized lines."
                 )
             } else {
-                "Nessuna tabella riconoscibile. Il foglio Testo contiene le righe lette.".into()
+                crate::language::tr(
+                    "Nessuna tabella riconoscibile. Il foglio Testo contiene le righe lette.",
+                )
+                .into()
             };
             file
         } else {
@@ -245,16 +246,18 @@ impl Job {
             }
         }
         if self.failed {
-            ui.label(&self.message);
-            ui.small("Il documento originale è invariato. Chiudi il pannello per riprovare.");
+            ui.label(crate::language::tr(&self.message));
+            ui.small(crate::language::tr(
+                "Il documento originale è invariato. Chiudi il pannello per riprovare.",
+            ));
         } else if self.output.is_some() {
             ui.strong(match self.format {
-                Output::Pdf => "PDF ricercabile",
+                Output::Pdf => crate::language::tr("PDF ricercabile"),
                 Output::Text => "Testo riconosciuto",
-                Output::Excel => "Tabelle Excel",
+                Output::Excel => crate::language::tr("Tabelle Excel"),
             });
             if !self.sample.is_empty() {
-                ui.small("Anteprima della prima tabella");
+                ui.small(crate::language::tr("Anteprima della prima tabella"));
                 egui::ScrollArea::horizontal()
                     .id_salt("ocr-sample")
                     .show(ui, |ui| {
@@ -279,20 +282,26 @@ impl Job {
                 }
                 if let Some(bytes) = self.output.as_deref() {
                     if bytes.is_empty() {
-                        ui.label("Testo vuoto. Ripristina almeno una riga per salvare.");
-                    } else if ui.button("Copia tutto il testo").clicked() {
+                        ui.label(crate::language::tr(
+                            "Testo vuoto. Ripristina almeno una riga per salvare.",
+                        ));
+                    } else if ui
+                        .button(crate::language::tr("Copia tutto il testo"))
+                        .clicked()
+                    {
                         ui.ctx()
                             .copy_text(String::from_utf8_lossy(bytes).into_owned());
                     }
                 }
                 return;
             }
-            ui.label(&self.message);
-            ui.small("Salva una nuova copia. Verifica nomi e numeri dopo il riconoscimento.");
+            ui.label(crate::language::tr(&self.message));
+            ui.small(crate::language::tr(
+                "Salva una nuova copia. Verifica nomi e numeri dopo il riconoscimento.",
+            ));
         } else {
             let done = self.observations.len();
-            ui.strong(format!(
-                "Pagina {} · Riconoscimento {} di {}",
+            ui.strong(studio_pdf::localized!("Pagina {} · Riconoscimento {} di {}" => "Page {} · Recognizing {} of {}",
                 self.pages.start as usize + done + 1,
                 done + 1,
                 self.pages.len()
@@ -301,7 +310,9 @@ impl Job {
                 egui::ProgressBar::new(done as f32 / self.pages.len() as f32)
                     .animate(crate::appearance::can_animate(ui.ctx())),
             );
-            ui.label("Il riconoscimento avviene sul Mac. Puoi annullare in qualsiasi momento.");
+            ui.label(crate::language::tr(
+                "Il riconoscimento avviene sul Mac. Puoi annullare in qualsiasi momento.",
+            ));
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }

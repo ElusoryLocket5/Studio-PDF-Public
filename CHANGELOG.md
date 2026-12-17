@@ -4,6 +4,26 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.2
+
+**English**
+
+- PDFs opened from Finder load in the background. For larger files, follow the progress and press Esc or Cancel to stop. The new tab appears when the first page is ready.
+- Fixed a crash when choosing a PDF during a trackpad gesture. Open, Merge and Batch now use the macOS picker without interrupting gesture handling.
+- Right-click selected text, pictures, graphics or compatible groups and choose Rotate Selection. Enter a custom angle in Properties. Positive values turn clockwise.
+- Drag the circular handle above a photo to rotate it. Hold Shift to snap to 15° increments. Press Esc to cancel or ⌘Z to undo.
+- Drag an object past the page edge to park it in the gray workspace. After reopening a PDF, use **View → Select Off-Page Object** and **View → Bring Selection Back to Page**. Off-page content stays in the file. Only the part on the page prints.
+- Switch to English in Settings for the editing tools, menus, dialogs, alerts and update notifications. Document text and filenames stay in their original language.
+
+**Italiano**
+
+- I PDF aperti dal Finder si caricano in background. Per i file più pesanti puoi controllare l’avanzamento e premere Esc o Annulla. La nuova scheda compare quando la prima pagina è pronta.
+- Corretto un arresto durante la scelta di un PDF con gesti del trackpad in corso. Apri, Unisci e In lotto usano il selettore di macOS senza interrompere la gestione dei gesti.
+- Seleziona testo, foto, grafica o un gruppo compatibile e scegli Ruota selezione con il tasto destro. Nelle proprietà puoi anche indicare l’angolo in gradi. Un valore positivo ruota in senso orario.
+- Trascina la maniglia circolare sopra la foto per ruotarla. Tieni premuto Maiuscole per procedere a scatti di 15°. Esc interrompe il gesto e ⌘Z annulla la rotazione.
+- Trascina un elemento oltre il bordo per appoggiarlo nel margine grigio. Alla riapertura del PDF puoi usare **Vista → Seleziona elemento fuori pagina** e **Vista → Riporta selezione sul foglio**. Il contenuto esterno resta nel file. In stampa si vede solo la parte sul foglio.
+- La lingua inglese si applica ai comandi di modifica, ai menu, alle finestre, ai messaggi di errore e alle notifiche di aggiornamento. Il testo dei documenti e i nomi dei file restano nella lingua originale.
+
 ## 2.8.1
 
 **English**

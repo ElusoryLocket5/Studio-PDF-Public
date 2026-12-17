@@ -107,14 +107,13 @@ impl Engine {
                 .get(i as usize)
                 .ok_or("Dimensioni pagina mancanti.")?;
             if ![w, h].into_iter().all(|n| (3.0..=14400.).contains(&n)) {
-                return Err(format!("Dimensioni non supportate a pagina {}.", i + 1).into());
+                return Err(crate::localized!("Dimensioni non supportate a pagina {}." => "Unsupported dimensions on page {}.", i + 1).into());
             }
             let scale = dpi as f32 / 72.;
             let width = (w * scale).round() as i32;
             let height = (h * scale).round() as i32;
             let bytes = crate::pdf_pixels::checked(width, height).map_err(|_| {
-                format!(
-                    "Pagina {} troppo grande. Prova a ridurre la risoluzione.",
+                crate::localized!("Pagina {} troppo grande. Prova a ridurre la risoluzione." => "Page {} is too large. Try lowering the resolution.",
                     i + 1
                 )
             })?;
@@ -355,7 +354,7 @@ fn read_report(bytes: &[u8]) -> Result<Validation> {
 
 pub fn validate(bytes: &[u8], cancelled: impl Fn() -> bool) -> Validation {
     let Some(program) = validator() else {
-        return Validation::Unchecked("veraPDF non è installato.".into());
+        return Validation::Unchecked(crate::localization::tr("veraPDF non è installato.").into());
     };
     fn run(program: &Path, bytes: &[u8], cancelled: impl Fn() -> bool) -> Result<Validation> {
         let dir = crate::crypto::PrivateDirectory::new()?;

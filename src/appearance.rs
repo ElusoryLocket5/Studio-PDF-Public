@@ -23,7 +23,7 @@ pub(super) enum ThemeMode {
 impl ThemeMode {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Classic => "Classico",
+            Self::Classic => crate::language::tr("Classico"),
             Self::Glass => "Liquid Glass",
         }
     }

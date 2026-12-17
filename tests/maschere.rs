@@ -263,3 +263,101 @@ fn refuse_to_move_a_mask_shared_by_two_photos() -> Result<()> {
     assert!(engine.render_page(&before, 0, 384)? == unchanged);
     Ok(())
 }
+
+#[test]
+fn rotate_mask_with_photo_without_touching_other_calls() -> Result<()> {
+    let e = engine()?;
+    for photo in [Photo::Direct, Photo::Form] {
+        for curved in [true, false] {
+            let input = fixture(
+                photo,
+                &format!("{} {}", isolated(photo, START, curved), draw(photo, COPY)),
+            )?;
+            let selection = [studio_pdf::Element::Item(0)];
+            let result = e.rotate_elements(&input, 0, &selection, 90.)?;
+            let after = e.preview(&result, 0)?;
+            let before = e.preview(&input, 0)?;
+            assert_ne!(after.rgba, before.rgba);
+            assert_eq!(after.items[0].bounds, [56., 86., 112., 150.]);
+            assert_eq!(after.items[1].bounds, before.items[1].bounds);
+            let restored = e.rotate_elements(&result, 0, &selection, -90.)?;
+            assert_eq!(e.preview(&restored, 0)?.rgba, before.rgba);
+            assert_eq!(e.preview(&result, 1)?.rgba, e.preview(&input, 1)?.rgba);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rotate_never_captures_other_items_under_the_same_mask() -> Result<()> {
+    let e = engine()?;
+    let source = fixture(
+        Photo::Direct,
+        &format!(
+            "q 52 96 264 50 re W n {} {} Q",
+            draw(Photo::Direct, START),
+            draw(Photo::Direct, COPY)
+        ),
+    )?;
+    let baseline = e.render_page(&source, 0, 384)?;
+    for item in [0, 1] {
+        let selection = [studio_pdf::Element::Item(item)];
+        assert!(e.rotate_elements(&source, 0, &selection, 180.).is_err());
+    }
+    assert!(e.render_page(&source, 0, 384)? == baseline);
+    Ok(())
+}
+
+#[test]
+fn rotate_mask_at_custom_angles_and_across_page_edge() -> Result<()> {
+    let e = engine()?;
+    let selected = [studio_pdf::Element::Item(0)];
+    let src = fixture(Photo::Direct, &isolated(Photo::Direct, START, true))?;
+    let turned = e.rotate_elements(&src, 0, &selected, 18.75)?;
+    assert_ne!(e.preview(&turned, 0)?.rgba, e.preview(&src, 0)?.rgba);
+    let restored = e.rotate_elements(&turned, 0, &selected, -18.75)?;
+    let before = e.preview(&src, 0)?;
+    let after = e.preview(&restored, 0)?;
+    for (x, y) in before.items[0]
+        .bounds
+        .into_iter()
+        .zip(after.items[0].bounds)
+    {
+        assert!((x - y).abs() < 0.01);
+    }
+    let near_edge = fixture(Photo::Direct, &draw(Photo::Direct, [2, 205]))?;
+    let over = e.rotate_elements(&near_edge, 0, &selected, 90.)?;
+    let restored = e.rotate_elements(&over, 0, &selected, -90.)?;
+    assert_eq!(
+        e.preview(&near_edge, 0)?.rgba,
+        e.preview(&restored, 0)?.rgba
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_page_frame_allows_one_picture_off_sheet_and_back() -> Result<()> {
+    let e = engine()?;
+    for kind in [Photo::Direct, Photo::Form] {
+        let first = draw(kind, START);
+        let other = draw(kind, COPY);
+        let before = fixture(kind, &format!("q 0 0 384 288 re W n {first} {other} Q"))?;
+        let reference = fixture(kind, &format!("q 0 0 384 288 re W n {other} Q"))?;
+        let expected = e.preview(&before, 0)?;
+        let from = expected.items[0].bounds;
+        let [l, b, r, t] = from;
+        let to = [l - 200., b, r - 200., t];
+        let selected = e.select_item(&before, 0, 0)?;
+        let off = e.transform(&before, &selected, from, to)?;
+        let actual = e.preview(&off, 0)?;
+        assert_eq!(actual.items[0].bounds, to);
+        assert!(actual.rgba == e.preview(&reference, 0)?.rgba);
+        assert!(e.preview(&off, 1)?.rgba == expected.rgba);
+        let layer = e.workspace_layer(&off, 0, &[studio_pdf::Element::Item(0)], to, false, None)?;
+        assert!(layer.pixels().any(|pixel| pixel[3] == 255));
+        let back = e.transform(&off, &e.select_item(&off, 0, 0)?, to, from)?;
+        assert!(e.preview(&back, 0)?.rgba == expected.rgba);
+        assert!(e.preview(&back, 1)?.rgba == expected.rgba);
+    }
+    Ok(())
+}

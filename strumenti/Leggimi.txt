@@ -1,4 +1,18 @@
-STUDIO PDF   /   2.8.1   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.2   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.2
+
+I PDF aperti dal Finder si caricano in background. Per i file più pesanti puoi controllare l’avanzamento e premere Esc o Annulla. La nuova scheda compare quando la prima pagina è pronta.
+
+Corretto un arresto durante la scelta di un PDF con gesti del trackpad in corso. Apri, Unisci e In lotto usano il selettore di macOS senza interrompere la gestione dei gesti.
+
+Seleziona testo, foto, grafica o un gruppo compatibile e scegli Ruota selezione con il tasto destro. Nelle proprietà puoi anche indicare l’angolo in gradi. Un valore positivo ruota in senso orario.
+
+Trascina la maniglia circolare sopra la foto per ruotarla. Tieni premuto Maiuscole per procedere a scatti di 15°. Esc interrompe il gesto e ⌘Z annulla la rotazione.
+
+Trascina un elemento oltre il bordo per appoggiarlo nel margine grigio. Alla riapertura del PDF puoi usare Vista → Seleziona elemento fuori pagina e Vista → Riporta selezione sul foglio. Il contenuto esterno resta nel file. In stampa si vede solo la parte sul foglio.
+
+La lingua inglese si applica ai comandi di modifica, ai menu, alle finestre, ai messaggi di errore e alle notifiche di aggiornamento. Il testo dei documenti e i nomi dei file restano nella lingua originale.
 
 NOVITÀ DELLA VERSIONE 2.8.1
 

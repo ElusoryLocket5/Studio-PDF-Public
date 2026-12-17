@@ -352,8 +352,7 @@ impl Engine {
             for line in lines {
                 let expected: String = line.text.chars().filter(|c| !c.is_whitespace()).collect();
                 if !compact.contains(&expected) {
-                    return Err(format!(
-                        "Testo OCR non verificabile a pagina {}. Esporta il testo in TXT.",
+                    return Err(crate::localized!("Testo OCR non verificabile a pagina {}. Esporta il testo in TXT." => "Couldn’t verify OCR text on page {}. Export the text to TXT.",
                         index + 1
                     )
                     .into());

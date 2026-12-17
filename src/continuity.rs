@@ -276,11 +276,11 @@ pub(super) fn diagnostic_report() -> Result<String> {
             for kind in ["public.png", "com.adobe.pdf"] {
                 let requestor = responder.validRequestorForSendType_returnType(None, Some(&NSString::from_str(kind)));
                 if requestor.is_none_or(|object| !ptr::eq(&*object, &*controller.receiver as &AnyObject)) {
-                    return Err(format!("Il responder attivo non raggiunge l’importazione di immagini/PDF: responder={:?}, vista={:?}, visibile={}, key={}", responder.class(), attached.view.class(), window.isVisible(), window.isKeyWindow()).into());
+                    return Err(studio_pdf::localized!("Il responder attivo non raggiunge l’importazione di immagini/PDF: responder={:?}, vista={:?}, visibile={}, key={}" => "The active responder can’t import images or PDF files. Responder={:?}, view={:?}, visible={}, key={}", responder.class(), attached.view.class(), window.isVisible(), window.isKeyWindow()).into());
                 }
             }
         }
-        Ok(format!("Continuity Camera: responder installato nella finestra, PNG/PDF {}; dispositivi gestiti da macOS", if controller.receiver.ivars().enabled.get() {"abilitati"} else {"disabilitati nel contesto corrente"}))
+        Ok(studio_pdf::localized!("Continuity Camera: responder installato nella finestra, PNG/PDF {}; dispositivi gestiti da macOS" => "Continuity Camera receiver installed in window, PNG/PDF {}. macOS manages devices.", if controller.receiver.ivars().enabled.get() {crate::language::tr("abilitati")} else {crate::language::tr("disabilitati nel contesto corrente")}))
     })
 }
 
@@ -291,7 +291,7 @@ pub(super) fn append_menu_item(menu: &NSMenu, mtm: MainThreadMarker) {
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Inserisci da iPhone o iPad"),
+            &NSString::from_str(crate::language::tr("Inserisci da iPhone o iPad")),
             None,
             &NSString::from_str(""),
         )
@@ -309,7 +309,9 @@ pub(super) fn append_menu_item(menu: &NSMenu, mtm: MainThreadMarker) {
 pub(super) fn normalize_menu_label(menu: &NSMenu) {
     for item in menu.itemArray() {
         if item.title().to_string().starts_with("<<Import From Device") {
-            item.setTitle(&NSString::from_str("Inserisci da iPhone o iPad"));
+            item.setTitle(&NSString::from_str(crate::language::tr(
+                "Inserisci da iPhone o iPad",
+            )));
         }
     }
 }
@@ -368,7 +370,7 @@ pub(super) fn signature_popup(context: &Context, session: u64, target: Target) -
     let title = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Firma con iPhone o iPad"),
+            &NSString::from_str(crate::language::tr("Firma con iPhone o iPad")),
             None,
             &NSString::from_str(""),
         )
@@ -517,8 +519,10 @@ pub(super) fn heif_from_file(bytes: &[u8]) -> Result<DynamicImage> {
 }
 
 fn decode_source(data: &NSData, primary: bool) -> std::result::Result<DynamicImage, String> {
-    let error =
-        || "L’immagine ricevuta non è leggibile o ha dimensioni non supportate.".to_string();
+    let error = || {
+        crate::language::tr("L’immagine ricevuta non è leggibile o ha dimensioni non supportate.")
+            .to_string()
+    };
     // SAFETY: all Create/Copy results are released locally; NSData is toll-free
     // bridged with CFData. CGFloat is f64 on both supported 64-bit architectures.
     unsafe {

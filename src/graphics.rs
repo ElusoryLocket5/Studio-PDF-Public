@@ -233,6 +233,59 @@ fn modify_form(
     edit: GraphicEdit<'_>,
     insert: &[u8],
 ) -> Result<()> {
+    patch_form(pdf, page, p, g, insert, |data, kinds, m, frame| {
+        let (from, edit) = if let GraphicEdit::Transform(to) = edit {
+            let dest = local_bounds(m, to)?;
+            if frame.is_some() {
+                fit_page_form(p, m, frame, dest)?;
+            }
+            (local_bounds(m, g.bounds)?, GraphicEdit::Transform(dest))
+        } else {
+            (g.bounds, edit)
+        };
+        patch(data, kinds, selected, from, edit, &[], &inks(p, g)?)
+    })
+}
+
+// Grow only the private copy of a page-sized wrapper. A smaller
+// bounding box may be a deliberate mask and must keep clipping.
+pub(super) fn fit_page_form(
+    p: &PdfPage<'_>,
+    m: PdfMatrix,
+    frame: &mut Option<[f32; 4]>,
+    to: [f32; 4],
+) -> Result<()> {
+    let bbox = frame
+        .as_mut()
+        .filter(|b| operations::inside(**b))
+        .ok_or(BLOCKED)?;
+    if !operations::inside(to) {
+        return Err(BLOCKED.into());
+    }
+    let contains =
+        |r: [f32; 4]| (0..2).all(|i| bbox[i] <= r[i] + 0.02 && bbox[i + 2] >= r[i + 2] - 0.02);
+    if !contains(to) {
+        let page = local_bounds(m, visible_box(p).ok_or(BLOCKED)?)?;
+        if !contains(page) {
+            return Err(BLOCKED.into());
+        }
+        for i in 0..2 {
+            bbox[i] = bbox[i].min(to[i]);
+            bbox[i + 2] = bbox[i + 2].max(to[i + 2]);
+        }
+    }
+    Ok(())
+}
+
+// Fork only this invocation of a shared Form. Every other Do still uses the original.
+pub(super) fn patch_form(
+    pdf: &mut Document,
+    page: ObjectId,
+    p: &PdfPage<'_>,
+    g: &Graphic,
+    insert: &[u8],
+    update: impl FnOnce(&[u8], &[u8], PdfMatrix, &mut Option<[f32; 4]>) -> Result<Vec<u8>>,
+) -> Result<()> {
     let index = g.indices[0];
     let (ordinal, count) = draw_index(p, index);
     let mut call = PageDraw::locate(pdf, page, ordinal, count)?;
@@ -245,24 +298,38 @@ fn modify_form(
     let obj = p.objects().get(index)?;
     let inner = obj.as_x_object_form_object().ok_or(BLOCKED)?;
     let kinds = inner.iter().map(|o| kind(&o)).collect::<Vec<_>>();
-    let (from, edit) = if let GraphicEdit::Transform(to) = edit {
-        let m = obj.matrix()?;
-        (
-            local_bounds(m, g.bounds)?,
-            GraphicEdit::Transform(local_bounds(m, to)?),
-        )
-    } else {
-        (g.bounds, edit)
-    };
-    let updated = patch(
-        &content(&form)?,
-        &kinds,
-        selected,
-        from,
-        edit,
-        &[],
-        &inks(p, g)?,
-    )?;
+    let bounds = form
+        .dict
+        .get_deref(b"BBox", pdf)
+        .ok()
+        .and_then(|b| b.as_array().ok())
+        .and_then(|values| {
+            let [l, b, r, t] = values.as_slice() else {
+                return None;
+            };
+            // PDF rectangles can be specified by either pair of opposite
+            // corners. A top-down BBox is common in page-sized Forms.
+            let (x, y, u, v) = (
+                l.as_float().ok()?,
+                b.as_float().ok()?,
+                r.as_float().ok()?,
+                t.as_float().ok()?,
+            );
+            [x, y, u, v].iter().all(|n| n.is_finite()).then_some([
+                x.min(u),
+                y.min(v),
+                x.max(u),
+                y.max(v),
+            ])
+        });
+    let mut expanded = bounds;
+    let updated = update(&content(&form)?, &kinds, obj.matrix()?, &mut expanded)?;
+    if let Some(bbox) = expanded.filter(|_| expanded != bounds) {
+        form.dict.set(
+            "BBox",
+            lopdf::Object::Array(bbox.map(lopdf::Object::Real).into()),
+        );
+    }
     form.set_plain_content(updated);
     form.compress()?;
     let new = pdf.add_object(form);
@@ -326,14 +393,8 @@ impl Engine {
             return Err(BLOCKED.into());
         }
         if let GraphicEdit::Transform(to) = edit {
-            let [l, b, r, t] = view.visible_bounds();
-            if !operations::inside(to)
-                || to[0] < l - 0.01
-                || to[1] < b - 0.01
-                || to[2] > r + 0.01
-                || to[3] > t + 0.01
-            {
-                return Err("Mantieni la grafica all’interno del foglio.".into());
+            if !operations::inside(to) {
+                return Err("Trasformazione non valida.".into());
             }
         }
         if g.kind == GraphicKind::Background
@@ -373,8 +434,16 @@ impl Engine {
         } else {
             let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
             edit_streams(&mut pdf, id, |data| {
+                let prepared = matches!(edit, GraphicEdit::Transform(_)).then(|| {
+                    graphic_stream::isolate_page_clip(
+                        data,
+                        &kinds,
+                        &selected,
+                        view.visible_bounds(),
+                    )
+                });
                 patch(
-                    data,
+                    prepared.as_deref().unwrap_or(data),
                     &kinds,
                     &selected,
                     g.bounds,
@@ -457,7 +526,7 @@ fn shifted([l, b, r, t]: [f32; 4], [x, y]: [f32; 2]) -> [f32; 4] {
     [l + x, b + y, r + x, t + y]
 }
 
-fn element_bounds(view: &Preview, element: &Element) -> Option<[f32; 4]> {
+pub(super) fn element_bounds(view: &Preview, element: &Element) -> Option<[f32; 4]> {
     match element {
         Element::Item(i) => view
             .items
@@ -509,14 +578,8 @@ impl Engine {
         for element in elements {
             let from = element_bounds(&view, element).ok_or(ERROR)?;
             let to = shifted(from, delta);
-            let [l, b, r, t] = view.visible_bounds();
-            if !operations::inside(to)
-                || to[0] < l - 0.02
-                || to[1] < b - 0.02
-                || to[2] > r + 0.02
-                || to[3] > t + 0.02
-            {
-                return Err("Mantieni la selezione all’interno della pagina.".into());
+            if !operations::inside(to) {
+                return Err("Trasformazione non valida.".into());
             }
             wanted.push(to);
             match element {
@@ -569,6 +632,9 @@ impl Engine {
         if !ids.is_empty() {
             edit_streams(&mut pdf, id, |stream| {
                 let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
+                let prepared =
+                    graphic_stream::isolate_page_clip(stream, &kinds, &ids, view.visible_bounds());
+                let stream = prepared.as_ref();
                 let updated = match graphic_stream::translate(stream, &kinds, &ids, delta) {
                     Ok(data) => data,
                     Err(err) => {

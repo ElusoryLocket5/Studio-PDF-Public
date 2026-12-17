@@ -574,8 +574,7 @@ impl Studio {
             font_picker::show_traits(ui, &mut style);
         });
         controls.response.on_disabled_hover_text(
-            "Simbolo del PDF. Il carattere e la dimensione originali sono protetti. \
-             Per cambiare il testo, seleziona la scritta accanto.",
+            crate::language::tr("Simbolo del PDF. Il carattere e la dimensione originali sono protetti. Per cambiare il testo, seleziona la scritta accanto."),
         );
         if protected {
             // DragValue può normalizzare alla sua gamma perfino una misura disabilitata.

@@ -43,7 +43,7 @@ impl Studio {
         let menu = continuity::signature_popup(ctx, session, target);
         if let Some(d) = self.ui.dialog.as_mut() {
             d.extra.signature.notice = match menu {
-                Ok(()) => "Dispositivo assente? Verifica Wi-Fi, Bluetooth e lo stesso account Apple su entrambi i dispositivi.".into(),
+                Ok(()) => crate::language::tr("Dispositivo assente? Verifica Wi-Fi, Bluetooth e lo stesso account Apple su entrambi i dispositivi.").into(),
                 Err(e) => e.to_string(),
             };
         }
@@ -112,7 +112,10 @@ impl Studio {
         }
         let incoming = continuity::drain();
         if !incoming.is_empty() && (self.edit.is_some() || self.ui.dialog.is_some()) {
-            self.status = "Acquisizione ricevuta: termina la modifica aperta per inserirla.".into();
+            self.status = crate::language::tr(
+                "Acquisizione ricevuta: termina la modifica aperta per inserirla.",
+            )
+            .into();
             self.ui.tip = Some(ctx.input(|i| i.time) + 6.);
         }
         self.ui.acquisitions.extend(incoming);
@@ -164,9 +167,9 @@ impl Studio {
                         &image,
                     )?;
                     self.change(ctx, next, if fitted {
-                        "Foto inserita da iPhone o iPad e adattata alla pagina mantenendo le proporzioni. I pixel originali sono conservati."
+                        crate::language::tr("Foto inserita da iPhone o iPad e adattata alla pagina mantenendo le proporzioni. I pixel originali sono conservati.")
                     } else {
-                        "Foto inserita da iPhone o iPad nelle dimensioni originali. Le maniglie mantengono le proporzioni; le misure sono nel pannello Modifica immagine."
+                        crate::language::tr("Foto inserita da iPhone o iPad nelle dimensioni originali. Le maniglie mantengono le proporzioni; le misure sono nel pannello Modifica immagine.")
                     })?;
                     let index = self
                         .engine
@@ -197,7 +200,11 @@ impl Studio {
                         target.page + 1,
                         false,
                     )?;
-                    self.change(ctx, next, "Scansione inserita dopo la pagina corrente.")?;
+                    self.change(
+                        ctx,
+                        next,
+                        crate::language::tr("Scansione inserita dopo la pagina corrente."),
+                    )?;
                     self.refresh(ctx, self.active, target.page + 1)?;
                 }
             }
@@ -224,7 +231,11 @@ impl Studio {
                 self.engine.add_image(&blank, 0, bounds, &image)?
             }
         };
-        self.open_doc(ctx, "Acquisizione da iPhone o iPad", bytes)?;
+        self.open_doc(
+            ctx,
+            crate::language::tr("Acquisizione da iPhone o iPad"),
+            bytes,
+        )?;
         self.docs[self.active].needs_save = true;
         if let Some((bounds, info)) = inserted_image {
             let index = self
@@ -248,14 +259,14 @@ impl Studio {
         }
         self.error = false;
         self.status = if target.document == 0 {
-            "Acquisizione aperta in un nuovo PDF. Salva una copia per conservarla."
+            crate::language::tr("Acquisizione aperta in un nuovo PDF. Salva una copia per conservarla.")
         } else {
-            "La destinazione è cambiata o è stata chiusa. Acquisizione conservata in un nuovo PDF da salvare."
+            crate::language::tr("La destinazione è cambiata o è stata chiusa. Acquisizione conservata in un nuovo PDF da salvare.")
         }.into();
         if image_fitted {
-            self.status.push_str(
+            self.status.push_str(crate::language::tr(
                 " Immagine adattata alla pagina mantenendo le proporzioni e i pixel originali.",
-            );
+            ));
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ pub fn page_numbers(spec: &str, count: i32) -> Result<Vec<i32>> {
             .parse::<i32>()
             .map_err(|_| "Indica numeri di pagina separati da virgole, ad esempio 1, 3-5, 8.")?;
         if !(1..=count).contains(&n) {
-            return Err(format!("La pagina {n} non è compresa fra 1 e {count}.").into());
+            return Err(crate::localized!("La pagina {n} non è compresa fra 1 e {count}." => "Page {n} is outside the range 1 to {count}.").into());
         }
         Ok(n - 1)
     };
@@ -44,7 +44,7 @@ pub fn page_numbers(spec: &str, count: i32) -> Result<Vec<i32>> {
         }
         for page in start..=end {
             if !seen.insert(page) {
-                return Err(format!("La pagina {} compare più volte.", page + 1).into());
+                return Err(crate::localized!("La pagina {} compare più volte." => "Page {} appears more than once.", page + 1).into());
             }
             pages.push(page);
         }
@@ -83,7 +83,7 @@ impl Engine {
                 title: bookmark
                     .title()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Senza titolo".into()),
+                    .unwrap_or_else(|| crate::localization::tr("Senza titolo").into()),
                 page,
                 depth,
             });

@@ -16,7 +16,9 @@ pub(super) fn family_name(face: Typeface) -> &'static str {
     match face {
         Typeface::System(id) | Typeface::Document(id) => fonts::installed()
             .get(id as usize)
-            .map_or("Carattere non disponibile", |font| font.family.as_str()),
+            .map_or(crate::language::tr("Carattere non disponibile"), |font| {
+                font.family.as_str()
+            }),
         Typeface::Regular | Typeface::Bold | Typeface::Italic | Typeface::BoldItalic => "Helvetica",
         Typeface::Times
         | Typeface::TimesBold
@@ -207,14 +209,14 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
             }
             ui.ctx().request_repaint();
         }
-        let mut tip = format!("{} · famiglie, stili e recenti", family_name(style.face));
+        let mut tip = studio_pdf::localized!("{} · famiglie, stili e recenti" => "{} · families, styles and recent fonts", family_name(style.face));
         if ui.ctx().data(|d| {
             d.get_temp::<String>(Id::new("font-recenti-errore"))
                 .is_some()
         }) {
-            tip.push_str(
+            tip.push_str(crate::language::tr(
                 "\nI recenti sono disponibili per questa sessione; salvataggio non riuscito.",
-            );
+            ));
         }
         response.on_hover_text(tip);
         let (lens, click) = ui.allocate_exact_size(vec2(22., 26.), Sense::click());
@@ -237,12 +239,17 @@ pub(super) fn show_family(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<
             16.,
             if enabled { SLATE } else { FADE },
         );
-        click
-            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, "Cerca un carattere"));
+        click.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                enabled,
+                crate::language::tr("Cerca un carattere"),
+            )
+        });
         if click.clicked() {
             open_search(ui.ctx());
         }
-        click.on_hover_text("Cerca un carattere…");
+        click.on_hover_text(crate::language::tr("Cerca un carattere…"));
         return;
     }
     show_search(ui, style, actual);
@@ -317,7 +324,9 @@ fn filtered_rows(ctx: &Context, id: Id, needle: &str) -> Arc<Vec<FontRow>> {
         .filter(|font| needle.is_empty() || font.label().to_lowercase().contains(needle))
         .collect();
     if !standard.is_empty() {
-        rows.push(FontRow::Family("Caratteri standard PDF"));
+        rows.push(FontRow::Family(crate::language::tr(
+            "Caratteri standard PDF",
+        )));
         rows.extend(standard.into_iter().map(FontRow::Standard));
     }
     let rows = Arc::new(rows);
@@ -369,7 +378,7 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             let search = ui.add(
                 TextEdit::singleline(&mut query)
-                    .hint_text("Cerca un carattere o uno stile…")
+                    .hint_text(crate::language::tr("Cerca un carattere o uno stile…"))
                     .desired_width(310.),
             );
             #[cfg(test)]
@@ -387,7 +396,7 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
                 .data_mut(|d| d.insert_temp(search_id, query.clone()));
             if let Some(name) = actual {
                 ui.label(
-                    RichText::new(format!("Nel documento: {name}"))
+                    RichText::new(studio_pdf::localized!("Nel documento: {name}" => "In this document · {name}"))
                         .small()
                         .color(appearance::color(
                             ui.ctx(),
@@ -402,9 +411,9 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
             let rows = filtered_rows(ui.ctx(), search_id.with("risultati"), &needle);
             if rows.is_empty() {
                 ui.add_space(10.);
-                ui.label("Nessun carattere trovato.");
+                ui.label(crate::language::tr("Nessun carattere trovato."));
                 ui.label(
-                    RichText::new("Prova un altro nome o cancella la ricerca.")
+                    RichText::new(crate::language::tr("Prova un altro nome o cancella la ricerca."))
                         .small()
                         .color(appearance::color(
                             ui.ctx(),
@@ -537,7 +546,7 @@ fn show_search(ui: &mut Ui, style: &mut TextStylePdf, actual: Option<&str>) {
     });
     popup
         .response
-        .on_hover_text("Scegli famiglia e stile del carattere");
+        .on_hover_text(crate::language::tr("Scegli famiglia e stile del carattere"));
     if face != style.face {
         remember_font(ui.ctx(), face);
     }
@@ -555,7 +564,7 @@ pub(super) fn show_traits(ui: &mut Ui, style: &mut TextStylePdf) {
             face.available_traits(!bold, italic),
             Button::selectable(bold, RichText::new("B").size(17.).strong()),
         )
-        .on_hover_text("Grassetto nella stessa famiglia");
+        .on_hover_text(crate::language::tr("Grassetto nella stessa famiglia"));
     #[cfg(test)]
     super::interaction::record(ui, "B", bold_button.rect);
     if bold_button.clicked() {
@@ -566,7 +575,7 @@ pub(super) fn show_traits(ui: &mut Ui, style: &mut TextStylePdf) {
             face.available_traits(face.bold(), !italic),
             Button::selectable(italic, RichText::new("I").size(17.).italics()),
         )
-        .on_hover_text("Corsivo nella stessa famiglia");
+        .on_hover_text(crate::language::tr("Corsivo nella stessa famiglia"));
     #[cfg(test)]
     super::interaction::record(ui, "I", italic_button.rect);
     if italic_button.clicked() {
@@ -599,13 +608,15 @@ fn descriptor(face: Typeface) -> Option<String> {
 fn paint_preview(ui: &mut Ui, preview: &mut PreviewState) {
     let Some(name) = descriptor(preview.face) else {
         ui.label(
-            RichText::new("Scegli un font disponibile per vedere l’anteprima.")
-                .small()
-                .color(appearance::color(
-                    ui.ctx(),
-                    SLATE,
-                    appearance::palette(ui.ctx()).secondary_text,
-                )),
+            RichText::new(crate::language::tr(
+                "Scegli un font disponibile per vedere l’anteprima.",
+            ))
+            .small()
+            .color(appearance::color(
+                ui.ctx(),
+                SLATE,
+                appearance::palette(ui.ctx()).secondary_text,
+            )),
         );
         return;
     };
@@ -741,9 +752,10 @@ fn render_preview(name: &str, scale: f64) -> std::result::Result<ColorImage, Str
             }
         }
     }
-    let no_preview = || "Anteprima non disponibile per questo carattere.".to_string();
+    let no_preview =
+        || crate::language::tr("Anteprima non disponibile per questo carattere.").to_string();
     let chars: Vec<u16> = name.encode_utf16().collect();
-    let text: Vec<u16> = SAMPLE.encode_utf16().collect();
+    let text: Vec<u16> = crate::language::tr(SAMPLE).encode_utf16().collect();
     let width = (310. * scale).ceil() as usize;
     let height = (38. * scale).ceil() as usize;
     let mut rgba = vec![0u8; width * height * 4];

@@ -24,11 +24,11 @@ impl ReviewState {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Open => "Da rivedere",
-            Self::Accepted => "Accettato",
-            Self::Rejected => "Rifiutato",
-            Self::Completed => "Completato",
-            Self::Cancelled => "Annullato",
+            Self::Open => crate::localization::tr("Da rivedere"),
+            Self::Accepted => crate::localization::tr("Accettato"),
+            Self::Rejected => crate::localization::tr("Rifiutato"),
+            Self::Completed => crate::localization::tr("Completato"),
+            Self::Cancelled => crate::localization::tr("Annullato"),
         }
     }
     fn pdf(self) -> &'static str {
@@ -65,20 +65,20 @@ pub struct Thread {
 
 fn annotation_type(dict: &Dictionary) -> Option<&'static str> {
     Some(match dict.get(b"Subtype").ok()?.as_name().ok()? {
-        b"Text" => "Nota",
-        b"FreeText" => "Testo libero",
-        b"Highlight" => "Evidenziato",
-        b"Underline" => "Sottolineato",
-        b"StrikeOut" => "Barrato",
-        b"Squiggly" => "Ondulato",
-        b"Ink" => "Disegno",
-        b"Stamp" => "Timbro",
-        b"Circle" => "Ellisse",
-        b"Square" => "Rettangolo",
-        b"Line" => "Linea",
-        b"Polygon" => "Poligono",
-        b"PolyLine" => "Polilinea",
-        b"Caret" => "Inserimento",
+        b"Text" => crate::localization::tr("Nota"),
+        b"FreeText" => crate::localization::tr("Testo libero"),
+        b"Highlight" => crate::localization::tr("Evidenziato"),
+        b"Underline" => crate::localization::tr("Sottolineato"),
+        b"StrikeOut" => crate::localization::tr("Barrato"),
+        b"Squiggly" => crate::localization::tr("Ondulato"),
+        b"Ink" => crate::localization::tr("Disegno"),
+        b"Stamp" => crate::localization::tr("Timbro"),
+        b"Circle" => crate::localization::tr("Ellisse"),
+        b"Square" => crate::localization::tr("Rettangolo"),
+        b"Line" => crate::localization::tr("Linea"),
+        b"Polygon" => crate::localization::tr("Poligono"),
+        b"PolyLine" => crate::localization::tr("Polilinea"),
+        b"Caret" => crate::localization::tr("Inserimento"),
         _ => return None,
     })
 }
@@ -98,7 +98,7 @@ fn text(doc: &Document, d: &Dictionary, key: &[u8]) -> String {
     match value {
         Object::Name(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         Object::String(s, _) if s.len() > 128 * 1024 => {
-            "[… testo eccessivamente lungo …]".to_owned()
+            crate::localization::tr("[… testo eccessivamente lungo …]").to_owned()
         }
         _ => decode_text_string(value).unwrap_or_default(),
     }
@@ -325,7 +325,8 @@ impl Engine {
 }
 
 pub fn review_tsv(threads: &[Thread]) -> String {
-    let mut data = "Discussione\tPagina\tTipo\tAutore\tStato\tContenuto\n".to_string();
+    let mut data = crate::localization::tr("Discussione\tPagina\tTipo\tAutore\tStato\tContenuto\n")
+        .to_string();
     for (i, t) in threads.iter().enumerate() {
         let mut row = |kind: &str, author: &str, state: &str, text: &str| {
             data.push_str(&format!(
@@ -342,9 +343,9 @@ pub fn review_tsv(threads: &[Thread]) -> String {
         for event in &t.events {
             row(
                 if event.state.is_some() {
-                    "Stato"
+                    crate::localization::tr("Stato")
                 } else {
-                    "Risposta"
+                    crate::localization::tr("Risposta")
                 },
                 &event.author,
                 event.state.map_or("", ReviewState::label),

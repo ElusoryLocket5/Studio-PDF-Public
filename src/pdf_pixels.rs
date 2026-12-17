@@ -62,6 +62,17 @@ pub(crate) fn render(
         .render_form_data(annotations);
     configured(page, &config, x, y)
 }
+pub(crate) fn transparent(page: &PdfPage<'_>) -> Result<RgbaImage> {
+    let ([x, y], scale) = fit([page.width().value, page.height().value], 1280, 1280)?;
+    let config = PdfRenderConfig::new()
+        .scale_page_by_factor(scale)
+        .set_format(PdfBitmapFormat::BGRA)
+        .set_clear_color(PdfColor::new(0, 0, 0, 0))
+        .render_annotations(false)
+        .render_form_data(false);
+    configured(page, &config, x, y)
+}
+
 pub(crate) fn exact(page: &PdfPage<'_>, w: i32, h: i32, annotations: bool) -> Result<RgbaImage> {
     checked(w, h)?;
     let config = PdfRenderConfig::new()

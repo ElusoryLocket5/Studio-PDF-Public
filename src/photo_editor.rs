@@ -484,7 +484,10 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
         Operation::Background => {
             let mask = photo_background::remove_background(editor.image()).map_err(|e| {
                 if crate::language::english() {
-                    format!("{e} For a solid background, try “Solid background”.")
+                    format!(
+                        "{detail} For a solid background, try “Solid background”.",
+                        detail = crate::language::message(&e)
+                    )
                 } else {
                     format!("{e} Se lo sfondo è a tinta unita, prova «Sfondo uniforme».")
                 }
@@ -1540,9 +1543,9 @@ impl PhotoEditor {
             let fit = ui.add_enabled(zoom > 1., Button::new(crate::language::tr("Adatta")));
             #[cfg(test)]
             for (name, r) in [
-                ("Riduci foto", &minus),
-                ("Ingrandisci foto", &plus),
-                ("Adatta foto", &fit),
+                (crate::language::tr("Riduci foto"), &minus),
+                (crate::language::tr("Ingrandisci foto"), &plus),
+                (crate::language::tr("Adatta foto"), &fit),
             ] {
                 interaction::record(ui, name, r.rect);
             }
@@ -2050,7 +2053,7 @@ impl Studio {
                     });
                 });
                 if let Some(error)=&state.error {
-                    ui.label(RichText::new(error).color(appearance::ui_color(ui.ctx(),RED)));
+                    ui.label(RichText::new(crate::language::tr(error)).color(appearance::ui_color(ui.ctx(),RED)));
                 } else if state.comparing {
                     ui.label(RichText::new(crate::language::tr("Foto originale. Rilascia per tornare alla modifica.")).color(appearance::ui_color(ui.ctx(),BLUE)));
                 } else if state.filter().is_some() {
@@ -2087,11 +2090,9 @@ impl Studio {
             Outcome::Keep => self.ui.photo_editor = Some(state),
         }
         if self.ui.photo_editor.is_none()
-            && self
-                .ui
-                .update_error
-                .as_ref()
-                .is_some_and(|message| message.contains("editor foto"))
+            && self.ui.update_error.as_ref().is_some_and(|message| {
+                message.contains("editor foto") || message.contains("photo edits")
+            })
         {
             self.ui.update_error = None;
         }

@@ -22,6 +22,25 @@ ufficiale, controllandone il checksum. Non scarica foto o modelli fotografici.
 Il pacchetto generato si trova sotto target; --verifica avvia anche le prove dal
 DMG in sola lettura usando documenti sintetici.
 
+### Apertura dal Finder
+
+Esegui il binario del pacchetto con `--prova-finder` per verificare in
+background la ricezione di un evento Apri documenti di macOS, le anteprime
+di due PDF sintetici e il servizio In lotto. Il controllo usa una sessione
+separata e non apre finestre.
+
+Il test seguente genera 107 pagine con una scansione da 1 MiB per pagina.
+Misura il tempo di risposta del comando e quello di preparazione della prima
+pagina. Verifica le impronte del documento originale e della copia in memoria.
+Il file di prova viene eliminato alla fine. Scegli un valore da 1 a 250.
+Con Cargo il lettore gira nello stesso processo. Per collaudare anche il
+lettore isolato esegui il binario dei test da una cartella temporanea
+`Contents/MacOS` con `Contents/Helpers` e `Contents/Frameworks` del pacchetto.
+
+```sh
+STUDIO_PDF_TEST_SCAN_MIB=107 cargo test --release --locked --features desktop --bin studio-pdf -- --ignored --nocapture opening::tests::finder_scans
+```
+
 Le prove aggiuntive degli strumenti Python usano le dipendenze indicate nei
 file strumenti/requirements*.txt. Si possono eseguire senza credenziali reali:
 

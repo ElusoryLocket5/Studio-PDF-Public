@@ -143,7 +143,8 @@ impl Studio {
             }
         }
         self.selected = None;
-        self.status = "Nessun altro testo modificabile su questa pagina.".into();
+        self.status =
+            crate::language::tr("Nessun altro testo modificabile su questa pagina.").into();
         Ok(())
     }
 }

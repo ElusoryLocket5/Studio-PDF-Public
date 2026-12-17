@@ -65,7 +65,8 @@ impl State {
             }
             "paste" => self.text_input || (self.editable && self.clipboard),
             "selectall" => self.text_input || self.has_document,
-            "character" | "find-replace" => self.editable,
+            "character" | "find-replace" | "outside-next" => self.editable,
+            "outside-return" => self.editable && self.selected,
             "spread" => self.can_spread,
             _ => self.has_document,
         }
@@ -610,6 +611,22 @@ impl Controller {
         controller.add(mtm, &view, "Proprietà", "properties", "2", option);
         controller.add(mtm, &view, "Righello", "ruler", "", cmd);
         controller.add(mtm, &view, "Griglia", "grid", "", cmd);
+        controller.add(
+            mtm,
+            &view,
+            "Seleziona elemento fuori pagina",
+            "outside-next",
+            "",
+            cmd,
+        );
+        controller.add(
+            mtm,
+            &view,
+            "Riporta selezione sul foglio",
+            "outside-return",
+            "",
+            cmd,
+        );
         separator(mtm, &view);
         controller.add(
             mtm,
@@ -741,12 +758,13 @@ pub(super) fn confirm_close(name: &str) -> Result<super::saving::Decision> {
         MainThreadMarker::new().ok_or("La conferma di chiusura richiede il thread principale.")?;
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str(&format!(
-        "Salvare le modifiche a «{name}»?"
-    )));
-    alert.setInformativeText(&NSString::from_str(
-        "Se scegli Non salvare, le modifiche a questo documento andranno perse.",
+    alert.setMessageText(&NSString::from_str(
+        &studio_pdf::localized!("Salvare le modifiche a «{name}»?" => "Save changes to “{name}”?"
+        ),
     ));
+    alert.setInformativeText(&NSString::from_str(crate::language::tr(
+        "Se scegli Non salvare, le modifiche a questo documento andranno perse.",
+    )));
     let save = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Salva")));
     save.setKeyEquivalent(&NSString::from_str("\r"));
     let discard = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Non salvare")));
@@ -1023,8 +1041,7 @@ pub(super) fn diagnostic_report() -> Result<String> {
                 return Err("Instradamento del menu non valido.".into());
             }
         }
-        Ok(format!(
-            "{} menu, {} azioni native instradate, SmartZoom {}",
+        Ok(studio_pdf::localized!("{} menu, {} azioni native instradate, SmartZoom {}" => "{} menus, {} native actions routed, Smart Zoom {}",
             titles.len(),
             controller.dynamic.len(),
             if controller.smart_zoom_monitor.is_some() {
@@ -1189,7 +1206,7 @@ pub(super) fn probe(context: &Context) -> Result<String> {
         let camera_target_before = camera.target();
         // SAFETY: this live target implements the documented NSMenuDelegate selector.
         let _: () = unsafe { msg_send![&*controller.target, menuWillOpen: &*camera_menu] };
-        if camera.title().to_string() != "Inserisci da iPhone o iPad"
+        if camera.title().to_string() != crate::language::tr("Inserisci da iPhone o iPad")
             // SAFETY: exported constant has process lifetime.
             || camera.identifier().as_deref() != Some(unsafe { NSMenuItemImportFromDeviceIdentifier })
             || camera
@@ -1199,18 +1216,18 @@ pub(super) fn probe(context: &Context) -> Result<String> {
             || camera.target().as_deref().map(|target| target as *const AnyObject)
                 != camera_target_before.as_deref().map(|target| target as *const AnyObject)
         {
-            return Err(format!("Normalizzazione della voce Continuity non corretta: titolo={}, id={}, sottomenu={}, azione={}, target={}",
-                camera.title().to_string() == "Inserisci da iPhone o iPad",
+            return Err(studio_pdf::localized!("Normalizzazione della voce Continuity non corretta: titolo={}, id={}, sottomenu={}, azione={}, target={}" => "Incorrect Continuity item normalization. Title={}, ID={}, submenu={}, action={}, target={}",
+                camera.title().to_string() == crate::language::tr("Inserisci da iPhone o iPad"),
                 camera.identifier().as_deref() == Some(unsafe { NSMenuItemImportFromDeviceIdentifier }),
                 camera.submenu().is_some_and(|menu| std::ptr::eq(&*menu, &*camera_child)),
                 camera.action() == camera_action_before,
                 camera.target().as_deref().map(|target| target as *const AnyObject) == camera_target_before.as_deref().map(|target| target as *const AnyObject),
             ).into());
         }
-        camera.setTitle(&NSString::from_str("Inserisci da iPad"));
+        camera.setTitle(&NSString::from_str(crate::language::tr("Inserisci da iPad")));
         // SAFETY: same retained target and menu as above.
         let _: () = unsafe { msg_send![&*controller.target, menuWillOpen: &*camera_menu] };
-        if camera.title().to_string() != "Inserisci da iPad" {
+        if camera.title().to_string() != crate::language::tr("Inserisci da iPad") {
             return Err("Il titolo Continuity già localizzato è stato sostituito.".into());
         }
         for top in controller.menu.itemArray() {
@@ -1220,7 +1237,9 @@ pub(super) fn probe(context: &Context) -> Result<String> {
         }
         Ok(())
     })?;
-    Ok(format!("{report}; scorciatoie, disponibilità e coda azioni verificate; menu contestuale e ambiti testo/oggetti verificati; etichetta Continuity localizzata al primo menuWillOpen (nessun clic simulato)"))
+    Ok(
+        studio_pdf::localized!("{report}; scorciatoie, disponibilità e coda azioni verificate; menu contestuale e ambiti testo/oggetti verificati; etichetta Continuity localizzata al primo menuWillOpen (nessun clic simulato)" => "{report}. Verified shortcuts, availability, action queue, context menu, text and object scopes, and localized Continuity label on first opening."),
+    )
 }
 
 #[cfg(test)]

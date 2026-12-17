@@ -377,3 +377,91 @@ fn grouping_with_a_displaced_table_pointer_keeps_shared_streams() -> Result<()> 
     assert!(e.render_page(&split, 0, 512)? == e.render_page(&valid, 0, 512)?);
     Ok(())
 }
+
+#[test]
+fn rotate_mixed_selection_and_retain_shared_content_groups_and_page_rotation() -> Result<()> {
+    let (e, bytes) = sample()?;
+    for turn in [0, 90, 180, 270] {
+        let mut pdf = Document::load_mem(&bytes)?;
+        let page = *pdf.get_pages().get(&1).unwrap();
+        let dict = pdf.get_dictionary_mut(page)?;
+        dict.set("Rotate", turn);
+        dict.set(
+            "CropBox",
+            lopdf::Object::Array(vec![1.into(), 3.into(), 250.into(), 247.into()]),
+        );
+        let src = save(pdf)?;
+        let items = [Item(1), Item(2), Item(3)];
+        let grouped = e.group_elements(&src, 0, &items, true)?;
+        let before = e.preview(&grouped, 0)?;
+        let after = e.rotate_elements(&grouped, 0, &items, 90.)?;
+        let view = e.preview(&after, 0)?;
+        let area = before.items[3].bounds;
+        let y = (area[3] + 40.) * 0.5;
+        let expected = [75. + 60. - y, y + 75. - 40.];
+        let b = view.items[1].bounds;
+        assert!(((b[0] + b[2]) * 0.5 - expected[0]).abs() < 0.01);
+        assert!(((b[1] + b[3]) * 0.5 - expected[1]).abs() < 0.01);
+        assert_eq!(view.rotation, before.rotation);
+        assert_eq!(view.origin, before.origin);
+        assert_eq!(view.items[4].bounds, before.items[4].bounds);
+        assert_eq!(e.preview(&after, 1)?.rgba, e.preview(&grouped, 1)?.rgba);
+        assert_eq!(e.element_groups(&grouped, 0)?, e.element_groups(&after, 0)?);
+        assert!(e.rotate_elements(&grouped, 0, &items[..1], -90.).is_err());
+        let reverted = e.rotate_elements(&after, 0, &items, -90.)?;
+        assert_eq!(e.preview(&reverted, 0)?.rgba, before.rgba);
+    }
+    Ok(())
+}
+
+#[test]
+fn rotate_isolated_items_at_custom_and_cardinal_angles() -> Result<()> {
+    let (e, src) = sample()?;
+    let before = e.preview(&src, 0)?;
+    for item in [Item(1), Item(2), Item(3), Item(4)] {
+        for angle in [90., -90., 180., 21.5] {
+            let after = e
+                .rotate_elements(&src, 0, std::slice::from_ref(&item), angle)
+                .map_err(|error| format!("{item:?} {angle}: {error}"))?;
+            let view = e.preview(&after, 0)?;
+            assert_eq!(view.items.len(), before.items.len());
+            assert_eq!(view.items[7].bounds, before.items[7].bounds);
+            assert_eq!(e.preview(&after, 1)?.rgba, e.preview(&src, 1)?.rgba);
+        }
+    }
+    assert!(e.rotate_elements(&src, 0, &[Item(7)], 90.).is_err());
+    assert!(e.rotate_elements(&src, 0, &[Item(3)], f32::NAN).is_err());
+    assert!(e.rotate_elements(&src, 0, &[Item(99)], 90.).is_err());
+    Ok(())
+}
+
+#[test]
+fn rotate_only_one_nested_vector() -> Result<()> {
+    let (e, src) = sample()?;
+    let view = e.preview(&src, 0)?;
+    let selection = [view.graphics[0].element()];
+    let other = view.graphics[1].bounds;
+    let rotated = e.rotate_elements(&src, 0, &selection, 90.)?;
+    let after = e.preview(&rotated, 0)?;
+    assert_eq!(after.graphics[1].bounds, other);
+    assert_ne!(after.graphics[0].bounds, view.graphics[0].bounds);
+    assert_eq!(e.preview(&rotated, 1)?.rgba, e.preview(&src, 1)?.rgba);
+    Ok(())
+}
+
+#[test]
+fn rotate_preserves_a_highlight_shared_with_the_other_page() -> Result<()> {
+    let (e, src) = sample()?;
+    let data = e.set_line_marks(src, 0, 3, [true, false, false])?;
+    let mut pdf = Document::load_mem(&data)?;
+    let pages = pdf.get_pages();
+    let annots = pdf.get_dictionary(pages[&1])?.get(b"Annots")?.clone();
+    pdf.get_dictionary_mut(pages[&2])?.set("Annots", annots);
+    let joined = save(pdf)?;
+    let before = e.preview(&joined, 1)?;
+    let rotated = e.rotate_elements(&joined, 0, &[Item(3)], 90.)?;
+    assert_eq!(before.rgba, e.preview(&rotated, 1)?.rgba);
+    assert_eq!(e.line_geometry(&rotated, 0, 3)?.marks, [true, false, false]);
+    assert_eq!(e.line_geometry(&rotated, 1, 3)?.marks, [true, false, false]);
+    Ok(())
+}

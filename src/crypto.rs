@@ -363,7 +363,7 @@ pub fn sign_pdf_checked(
             .args(["-passout", "stdin"]);
         successful(
             run_with_input(cmd, &input.0)?,
-            "Impossibile leggere la chiave di firma",
+            crate::localization::tr("Impossibile leggere la chiave di firma"),
         )?;
     }
 
@@ -469,7 +469,7 @@ pub fn sign_pdf_checked(
     }
     successful(
         run_with_input(cmd, &temporary_password.0)?,
-        "Firma CMS non riuscita",
+        crate::localization::tr("Firma CMS non riuscita"),
     )?;
     drop(temporary_password);
     let cms = fs::read(&signature_file)?;
@@ -542,9 +542,9 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
                 report.integrity_valid = true;
                 report.covers_entire_document = covers;
                 report.detail = if covers {
-                    "Il contenuto firmato coincide con la revisione attuale."
+                    crate::localization::tr("Il contenuto firmato coincide con la revisione attuale.")
                 } else {
-                    "La verifica riguarda una revisione precedente. I dati successivi sono esclusi."
+                    crate::localization::tr("La verifica riguarda una revisione precedente. I dati successivi sono esclusi.")
                 }
                 .into();
                 if let Some(cert) = cert {
@@ -553,13 +553,13 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
                     report.certificate_sha256 = Some(cert.fingerprint);
                     report.signer = cert.description;
                 } else {
-                    report.detail.push_str(
+                    report.detail.push_str(crate::localization::tr(
                         " Certificato non identificabile in modo univoco. Catena non verificata.",
-                    );
+                    ));
                 }
             }
             Err(e) => {
-                report.detail = e.to_string();
+                report.detail = crate::localization::message(e);
             }
         }
         result.push(report);
@@ -629,7 +629,10 @@ fn verify_one(
         .arg(&chain)
         .arg("-out")
         .arg(work.0.join("verificato.bin"));
-    successful(cmd.output()?, "Integrità della firma non valida")?;
+    successful(
+        cmd.output()?,
+        crate::localization::tr("Integrità della firma non valida"),
+    )?;
     // L'assenza del servizio di fiducia non falsifica il risultato matematico CMS.
     Ok((end, certificates::inspect(&signer, &chain).ok()))
 }
@@ -675,7 +678,7 @@ fn public_parts(
             .arg(output);
         successful(
             run_with_input(cmd, &input.0)?,
-            "Certificato o password PKCS#12 non validi",
+            crate::localization::tr("Certificato o password PKCS#12 non validi"),
         )?;
     }
     Ok((bundle, certificate, chain))
@@ -714,11 +717,11 @@ pub const CERTIFICATE_LIMITS: &str =
 impl SignatureVerification {
     pub fn status(&self) -> &'static str {
         if !self.integrity_valid {
-            "Integrità non verificata"
+            crate::localization::tr("Integrità non verificata")
         } else if !self.covers_entire_document {
-            "Integrità valida solo sulla revisione firmata"
+            crate::localization::tr("Integrità valida solo sulla revisione firmata")
         } else {
-            "Integrità valida su tutto il documento"
+            crate::localization::tr("Integrità valida su tutto il documento")
         }
     }
 
@@ -726,8 +729,7 @@ impl SignatureVerification {
     pub fn summary(&self) -> String {
         let mut text = self.status().to_owned();
         if self.integrity_valid {
-            text.push_str(&format!(
-                "\n{}\nRevisione firmata di {} byte",
+            text.push_str(&crate::localized!("\n{}\nRevisione firmata di {} byte" => "\n{}\nSigned revision of {} bytes",
                 self.detail, self.signed_bytes
             ));
             if !self.signer.is_empty() {
@@ -736,7 +738,7 @@ impl SignatureVerification {
             }
         }
         text.push('\n');
-        text.push_str(CERTIFICATE_LIMITS);
+        text.push_str(crate::localization::tr(CERTIFICATE_LIMITS));
         text
     }
 }
@@ -797,9 +799,9 @@ fn signature_appearance(name: &str, rect: [f32; 4]) -> Result<Stream> {
         || name.chars().count() as f32 * 6. > w - 12.
     {
         if w < 132. {
-            "Vedi firma"
+            crate::localization::tr("Vedi firma")
         } else {
-            "Vedi certificato"
+            crate::localization::tr("Vedi certificato")
         }
     } else {
         name

@@ -87,6 +87,9 @@ impl Studio {
             next,
             crate::language::tr("Grafica modificata. Annulla ripristina l’originale."),
         )?;
+        if matches!(edit, GraphicEdit::Transform(_)) {
+            self.note_placement(&[g.element()]);
+        }
         if matches!(edit, GraphicEdit::Photo(_)) {
             // La sostituzione è già stata verificata dal motore. Un eventuale
             // limite nella selezione non deve far ripetere una modifica applicata.
@@ -146,6 +149,8 @@ impl Studio {
                 });
                 ui.separator();
                 ScrollArea::vertical().show(ui,|ui|{
+                    rotation_ui::controls(ui, &mut self.ui.rotation_degrees, act);
+                    ui.separator();
                     if !panel.colors.is_empty(){
                         if g.kind==GraphicKind::Background{
                             ui.small(crate::language::tr("La foto può coprire lo sfondo o prenderne la tinta. Per togliere lo sfondo dentro la foto, apri l’editor della foto e scegli «Rimuovi sfondo automaticamente»."));

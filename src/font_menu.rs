@@ -261,12 +261,17 @@ impl Controller {
         actual: Option<&str>,
         recent: &[Typeface],
     ) -> Self {
-        let menu = new_menu(mtm, "Tipi di carattere");
+        let menu = new_menu(mtm, crate::language::tr("Tipi di carattere"));
         let target = Target::new(mtm);
-        menu.addItem(&routed(mtm, &target, "Cerca un carattere…", Choice::Search));
+        menu.addItem(&routed(
+            mtm,
+            &target,
+            crate::language::tr("Cerca un carattere…"),
+            Choice::Search,
+        ));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         if let Some(name) = actual {
-            section(mtm, &menu, "Nel documento");
+            section(mtm, &menu, crate::language::tr("Nel documento"));
             if let Some(family) = family_for(Typeface::from_name(name)) {
                 add_family(mtm, &menu, &target, &family, selected);
             } else {
@@ -278,7 +283,7 @@ impl Controller {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
         if !recent.is_empty() {
-            section(mtm, &menu, "Tipi di carattere recenti");
+            section(mtm, &menu, crate::language::tr("Tipi di carattere recenti"));
             let mut shown = Vec::new();
             for face in recent {
                 if let Some(family) = family_for(*face) {
@@ -290,12 +295,12 @@ impl Controller {
             }
             menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
-        section(mtm, &menu, "Tutti i tipi di carattere");
+        section(mtm, &menu, crate::language::tr("Tutti i tipi di carattere"));
         for family in installed_families() {
             add_family(mtm, &menu, &target, &family, selected);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        section(mtm, &menu, "Caratteri standard PDF");
+        section(mtm, &menu, crate::language::tr("Caratteri standard PDF"));
         for face in [Typeface::Regular, Typeface::Times, Typeface::Courier] {
             if let Some(family) = family_for(face) {
                 add_family(mtm, &menu, &target, &family, selected);
@@ -341,7 +346,7 @@ pub(super) fn probe() -> Result<String> {
     let items = controller.menu.itemArray();
     if !items
         .iter()
-        .any(|item| item.title().to_string() == "Tipi di carattere recenti")
+        .any(|item| item.title().to_string() == crate::language::tr("Tipi di carattere recenti"))
     {
         return Err("Sezione recenti assente".into());
     }
@@ -375,8 +380,9 @@ pub(super) fn probe() -> Result<String> {
     if controller.target.ivars().selected.get() != Some(Choice::Font(face)) {
         return Err("Scelta del font non instradata".into());
     }
-    Ok(format!(
-        "{} famiglie, titoli nei font reali, recenti, sottomenu e scelta verificati",
-        installed_families().len()
-    ))
+    Ok(
+        studio_pdf::localized!("{} famiglie, titoli nei font reali, recenti, sottomenu e scelta verificati" => "Verified {} families, font previews, recent fonts, submenus and selection",
+            installed_families().len()
+        ),
+    )
 }

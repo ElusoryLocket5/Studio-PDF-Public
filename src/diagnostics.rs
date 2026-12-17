@@ -8,7 +8,7 @@ use studio_pdf::Incident;
 #[path = "diagnostics_transport.rs"]
 mod transport;
 
-const RELEASE: &str = "2.8.1+72";
+const RELEASE: &str = "2.8.2+73";
 
 #[derive(Clone, Copy)]
 struct Platform(u8);
@@ -356,7 +356,7 @@ mod tests {
 
     fn synthetic() -> State {
         State {
-            platform: Platform::checked("2.8.1", "72", 26),
+            platform: Platform::checked("2.8.2", "73", 26),
             ..State::default()
         }
     }
@@ -365,7 +365,7 @@ mod tests {
     fn contratto_chiuso_50_combinazioni_e_nessun_testo_libero() {
         let mut bodies = HashSet::new();
         for major in [13, 14, 15, 26, 27] {
-            let platform = Platform::checked("2.8.1", "72", major).unwrap();
+            let platform = Platform::checked("2.8.2", "73", major).unwrap();
             for code in [
                 Preview,
                 TextBackdrop,
@@ -383,16 +383,16 @@ mod tests {
                 let fields: serde_json::Value = serde_json::from_str(&body).unwrap();
                 assert_eq!(fields.as_object().unwrap().len(), 4);
                 assert_eq!(fields["macos_major"], major);
-                assert_eq!(fields["app"], "2.8.1+72");
+                assert_eq!(fields["app"], "2.8.2+73");
                 assert!(bodies.insert(body));
             }
         }
         assert_eq!(bodies.len(), 50);
-        assert!(bodies.contains(r#"{"app":"2.8.1+72","macos_major":26,"operazione":"modifica_testo","errore":"sfondo_modificato"}"#));
-        assert!(Platform::checked("0.0.0", "72", 26).is_none());
-        assert!(Platform::checked("2.8.1", "069", 26).is_none());
+        assert!(bodies.contains(r#"{"app":"2.8.2+73","macos_major":26,"operazione":"modifica_testo","errore":"sfondo_modificato"}"#));
+        assert!(Platform::checked("0.0.0", "73", 26).is_none());
+        assert!(Platform::checked("2.8.2", "069", 26).is_none());
         for major in [0, 12, 16, 25, 28, 255] {
-            assert!(Platform::checked("2.8.1", "72", major).is_none());
+            assert!(Platform::checked("2.8.2", "73", major).is_none());
         }
     }
 
@@ -408,7 +408,7 @@ mod tests {
         state.offer(unclassified.as_ref(), 1.);
         assert!(state.pending.is_none());
         state.offer(error.as_ref(), 2.);
-        let expected = r#"{"app":"2.8.1+72","macos_major":26,"operazione":"firma","errore":"inserimento_fallito"}"#;
+        let expected = r#"{"app":"2.8.2+73","macos_major":26,"operazione":"firma","errore":"inserimento_fallito"}"#;
         assert_eq!(state.pending.as_ref().unwrap().body, expected);
         assert!(state.take_consent().is_none());
         state.pending.as_mut().unwrap().preview = true;

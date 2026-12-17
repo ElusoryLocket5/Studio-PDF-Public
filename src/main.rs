@@ -50,6 +50,7 @@ mod multiselect;
 mod native_menu;
 mod nudge;
 mod open_events;
+mod opening;
 mod optics;
 mod page_cache;
 mod photo_background;
@@ -57,6 +58,7 @@ mod photo_detail;
 mod photo_editor;
 mod preferences;
 mod review_ui;
+mod rotation_ui;
 mod saving;
 #[cfg(target_os = "macos")]
 mod scanner;
@@ -132,7 +134,10 @@ fn library() -> Result<PathBuf> {
     location
         .filter(|p| p.is_absolute() && p.is_file())
         .ok_or_else(|| {
-            "PDFium assente. Imposta PDFIUM_LIB con il percorso assoluto della libreria.".into()
+            crate::language::tr(
+                "PDFium assente. Imposta PDFIUM_LIB con il percorso assoluto della libreria.",
+            )
+            .into()
         })
 }
 
@@ -228,7 +233,6 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
             .with_titlebar_buttons_shown(true)
             .with_fullsize_content_view(true);
     }
-    language::load();
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -301,6 +305,19 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
 }
 
 fn main() {
+    language::load();
+    // Headless regression probe, isolated from the user's running session.
+    #[cfg(target_os = "macos")]
+    if env::args_os().nth(1).is_some_and(|s| s == "--prova-finder") {
+        match open_events::finder_only() {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // Comandi Rapidi non apre finestre, non acquisisce la sessione e non inoltra i
     // PDF all'eventuale finestra di Studio PDF già aperta.
     let mut args = env::args_os().skip(1);
@@ -349,7 +366,7 @@ fn main() {
         rfd::MessageDialog::new()
             .set_title("Studio PDF")
             .set_level(rfd::MessageLevel::Error)
-            .set_description(e.to_string())
+            .set_description(language::tr(&e.to_string()))
             .show();
     }
 }
@@ -394,6 +411,7 @@ impl Document {
 }
 
 struct View {
+    photo_frames: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
     rotated_text: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
     origin: Vec2,
     rotation: u8,
@@ -471,6 +489,7 @@ impl View {
         let groups = info.groups;
         let mut view = Self {
             group_targets: info.targets,
+            photo_frames: p.photo_frames,
             rotated_text: p.rotated_text,
             texture,
             fields,
@@ -596,6 +615,7 @@ enum Action {
     Format(TextStylePdf, [bool; 3]),
     Load(PathBuf),
     Arrange(studio_pdf::Arrangement),
+    RotateSelection(f32),
     Transform([f32; 4], [f32; 4]),
     MovePhoto(Selection, [f32; 4], [f32; 4]),
     ImageResize([f32; 2]),
@@ -658,6 +678,7 @@ impl Action {
 
 #[derive(Default)]
 struct UiState {
+    rotation_degrees: f32,
     mix: Vec<Element>,
     explicit_multi: bool,
     graphic: Option<graphic_ui::GraphicPanel>,
@@ -701,6 +722,7 @@ struct UiState {
     img_info: Option<studio_pdf::image_layout::ImageInfo>,
     image_edit: Option<image_edit::ImageEdit>,
     photo_editor: Option<photo_editor::PhotoEditor>,
+    pasteboard: rotation_ui::Pasteboard,
     image_editors: std::collections::BTreeMap<(u64, i32, usize), image_edit::ImageEdit>,
     style: TextStylePdf,
     next_marks: [bool; 3],
@@ -803,6 +825,7 @@ enum EditAt {
 }
 
 struct Studio {
+    opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
     recovery: Option<session::Recovery>,
@@ -856,6 +879,7 @@ impl Studio {
         Self {
             #[cfg(unix)]
             instance: None,
+            opening: None,
             session: None,
             session_initialized: false,
             recovery: None,
@@ -901,8 +925,10 @@ impl Studio {
         self.view = None;
         self.reset_page();
         self.selected = Some(self.engine.select_item(&marked, 0, row)?);
-        self.status =
-            "Trascina Roma dal centro della parola per spostare anche i due segni.".into();
+        self.status = crate::language::tr(
+            "Trascina Roma dal centro della parola per spostare anche i due segni.",
+        )
+        .into();
         Ok(())
     }
 
@@ -970,7 +996,7 @@ impl Studio {
         self.change(
             ctx,
             data,
-            "Immagine inserita senza deformazioni. Modifica le dimensioni dal pannello a destra.",
+            crate::language::tr("Immagine inserita senza deformazioni. Modifica le dimensioni dal pannello a destra."),
         )?;
         let index = self
             .engine
@@ -991,7 +1017,7 @@ impl Studio {
         self.ui.tab = 3;
         let natural = info.natural_points();
         if bounds[2] - bounds[0] < natural[0] - 0.1 {
-            self.status = "Immagine adattata alla pagina mantenendo le proporzioni. Tutti i pixel originali sono conservati.".into();
+            self.status = crate::language::tr("Immagine adattata alla pagina mantenendo le proporzioni. Tutti i pixel originali sono conservati.").into();
         }
         Ok(())
     }
@@ -1198,7 +1224,7 @@ impl Studio {
             #[cfg(target_os = "macos")]
             Cmd("reference-window") if !self.ui.empty => {
                 apple::reference_window(&self.current().name, &data, page)?;
-                self.status="Istantanea aperta in sola lettura. Le modifiche successive restano nella finestra principale.".into();
+                self.status=crate::language::tr("Istantanea aperta in sola lettura. Le modifiche successive restano nella finestra principale.").into();
             }
             // Il secondo clic conferma prima la riga in corso. Esc annulla invece la bozza.
             Cmd(name) if name == tool && commands::repeatable(tool) => self.action(ctx, Clear)?,
@@ -1206,7 +1232,11 @@ impl Studio {
             RenameBookmark(index) => {
                 let rows = self.engine.bookmarks(&data)?;
                 let item = rows.get(index).ok_or("Segnalibro assente.")?;
-                let mut d = Dialog::new("bookmark-rename", "Rinomina segnalibro", &item.title);
+                let mut d = Dialog::new(
+                    "bookmark-rename",
+                    crate::language::tr("Rinomina segnalibro"),
+                    &item.title,
+                );
                 d.extra.choice = index;
                 d.text2 = format!("{}:{}", self.current().id, self.current().revision);
                 self.ui.dialog = Some(d);
@@ -1216,7 +1246,7 @@ impl Studio {
             Choose(n) => {
                 self.ui.recent.get(n).cloned().map_or_else(
                     || Err("File non disponibile.".into()),
-                    |path| self.open_path(ctx, path),
+                    |path| self.start_open(ctx, path, None),
                 )?;
             }
             Submit => self.submit(ctx)?,
@@ -1243,8 +1273,10 @@ impl Studio {
                 let edit = self.edit.as_mut().unwrap();
                 edit.marks = self.ui.next_marks;
                 edit.highlight_rgb = self.ui.highlight_rgb;
-                self.status =
-                    "Scrivi sul foglio. Clic fuori o Invio per finire, Esc per annullare.".into();
+                self.status = crate::language::tr(
+                    "Scrivi sul foglio. Clic fuori o Invio per finire, Esc per annullare.",
+                )
+                .into();
                 if tool != "text" {
                     self.ui.draw = "";
                 }
@@ -1266,17 +1298,8 @@ impl Studio {
                 edit.highlight_rgb = rgb;
                 self.ui.highlight_rgb = rgb;
             }
-            Load(path) => self.open_path(ctx, path)?,
-            Open => {
-                if let Some(files) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .pick_files()
-                {
-                    // Come dal Finder, attendi il completamento della richiesta
-                    // di password prima di passare al documento successivo.
-                    open_events::enqueue_paths(files);
-                }
-            }
+            Load(path) => self.start_open(ctx, path, None)?,
+            Open => open_events::select_pdf(open_events::Picker::Open)?,
             Save | SaveAs | SaveCopy => {
                 let mode = match action {
                     SaveAs => saving::Mode::As,
@@ -1292,6 +1315,7 @@ impl Studio {
                 }
                 let next = if i == 0 { 1 } else { i - 1 };
                 self.refresh(ctx, next, self.docs[next].page)?;
+                self.ui.pasteboard.close(self.docs[i].id);
                 self.docs.remove(i);
                 if !self.docs.iter().any(|d| d.history.current() == &data) {
                     self.engine.forget_password(&data);
@@ -1305,6 +1329,7 @@ impl Studio {
                 if !self.allow_close(ctx, false)? {
                     return Ok(());
                 }
+                self.ui.pasteboard.close(self.docs[0].id);
                 self.docs[0] = Document::new("", self.engine.blank()?);
                 self.engine.forget_password(&data);
                 self.ui.home = true;
@@ -1337,9 +1362,9 @@ impl Studio {
                         return Err(e);
                     }
                     self.status = if undo {
-                        "Modifica annullata."
+                        crate::language::tr("Modifica annullata.")
                     } else {
-                        "Modifica ripetuta."
+                        crate::language::tr("Modifica ripetuta.")
                     }
                     .into();
                     self.docs[i].revision = self.docs[i].revision.wrapping_add(1);
@@ -1356,14 +1381,14 @@ impl Studio {
                     .and_then(|s| s.selected_text())
                     .ok_or("Seleziona prima il testo da copiare.")?;
                 ctx.copy_text(value);
-                self.status = "Testo copiato.".into();
+                self.status = crate::language::tr("Testo copiato.").into();
             }
             Copy => {
                 let sel = self
                     .selected
                     .as_ref()
                     .ok_or("Seleziona prima gli oggetti da copiare.")?;
-                self.status = format!("Oggetti copiati negli appunti interni: {}. Apri la scheda di destinazione e premi Incolla.",sel.count());
+                self.status = studio_pdf::localized!("Oggetti copiati negli appunti interni: {}. Apri la scheda di destinazione e premi Incolla." => "Copied {} objects to the internal clipboard. Open the destination tab and choose Paste.",sel.count());
                 self.clip = self.selected.clone();
             }
             #[cfg(target_os = "macos")]
@@ -1373,7 +1398,9 @@ impl Studio {
                 self.action(ctx, Pick(index, true))?;
                 let edit = self.edit.as_mut().ok_or("Testo non modificabile.")?;
                 edit.new = replacement;
-                self.status = "Controlla la correzione e premi Invio. Esc la scarta.".into();
+                self.status =
+                    crate::language::tr("Controlla la correzione e premi Invio. Esc la scarta.")
+                        .into();
             }
             ToggleElement(e) if writable => self.toggle_element(ctx, e)?,
             SelectElements(elements) if writable => self.select_elements(ctx, elements)?,
@@ -1394,8 +1421,7 @@ impl Studio {
                 let sel = self.engine.select_item(&data, page, index)?;
                 let sel = self.engine.expand_groups(sel)?;
                 if sel.is_group() {
-                    self.status = format!(
-                        "Gruppo di {} oggetti. Usa il menu contestuale per separarli.",
+                    self.status = studio_pdf::localized!("Gruppo di {} oggetti. Usa il menu contestuale per separarli." => "Group of {} objects. Use the context menu to ungroup them.",
                         sel.count()
                     );
                     self.ui.image_edit = None;
@@ -1426,10 +1452,14 @@ impl Studio {
                             edit.highlight_rgb = self.ui.highlight_rgb;
                         }
                         self.edit = Some(edit);
-                        self.status = "Modifica la riga. Invio conferma, Esc annulla.".into();
-                    } else {
                         self.status =
-                            "Riga selezionata. Doppio clic per modificare il testo.".into();
+                            crate::language::tr("Modifica la riga. Invio conferma, Esc annulla.")
+                                .into();
+                    } else {
+                        self.status = crate::language::tr(
+                            "Riga selezionata. Doppio clic per modificare il testo.",
+                        )
+                        .into();
                     }
                     self.selected = Some(selection);
                     return Ok(());
@@ -1450,7 +1480,7 @@ impl Studio {
                             }
                         }
                         self.status =
-                            "Tab passa al testo successivo, Maiusc+Tab al precedente. Invio conferma, Esc annulla."
+                            crate::language::tr("Tab passa al testo successivo, Maiusc+Tab al precedente. Invio conferma, Esc annulla.")
                                 .into();
                     }
                     Kind::Text(_) => {
@@ -1461,7 +1491,7 @@ impl Studio {
                             self.ui.highlight_rgb = layout.highlight_rgb;
                         }
                         self.status =
-                            "Doppio clic per scrivere. Per larghezza e altezza, apri Proprietà a destra."
+                            crate::language::tr("Doppio clic per scrivere. Per larghezza e altezza, apri Proprietà a destra.")
                                 .into();
                     }
                     Kind::Image => {
@@ -1469,12 +1499,13 @@ impl Studio {
                         if let Some(editor) = &mut self.ui.image_edit {
                             editor.open = true;
                         }
-                        self.status = "Trascina l’immagine per spostarla. Le maniglie mantengono le proporzioni; le misure sono nel pannello a destra.".into()
+                        self.status = crate::language::tr("Trascina l’immagine per spostarla. Le maniglie mantengono le proporzioni; le misure sono nel pannello a destra.").into()
                     }
                     _ => {
-                        self.status =
-                            "Oggetto selezionato. Doppio clic per modificare una riga di testo."
-                                .into()
+                        self.status = crate::language::tr(
+                            "Oggetto selezionato. Doppio clic per modificare una riga di testo.",
+                        )
+                        .into()
                     }
                 }
             }
@@ -1493,16 +1524,20 @@ impl Studio {
                             && r <= area[2] + 0.5
                             && t <= area[3] + 0.5
                     });
-                self.status = format!(
-                    "Oggetti selezionati: {}. Copia trasferisce gli oggetti interi.",
+                self.status = studio_pdf::localized!("Oggetti selezionati: {}. Copia trasferisce gli oggetti interi." => "{} objects selected. Copy transfers complete objects.",
                     sel.count()
                 );
                 self.selected = Some(sel);
             }
+            RotateSelection(angle) if writable => self.rotate_selection(ctx, angle)?,
             Arrange(how) if writable => {
                 let sel = self.selected.as_ref().ok_or("Selezione assente.")?;
                 let outcome = self.engine.arrange(&data, sel, how)?;
-                self.change(ctx, outcome, "Oggetti disposti sulla pagina.")?;
+                self.change(
+                    ctx,
+                    outcome,
+                    crate::language::tr("Oggetti disposti sulla pagina."),
+                )?;
             }
             MovePhoto(target, from, to) if writable => {
                 // Il pannello laterale cambia l'origine del foglio. Aprirlo solo
@@ -1544,8 +1579,10 @@ impl Studio {
                     );
                 }
                 if resized && locked {
-                    self.status =
-                        "Dimensioni bloccate. Sbloccale dal pannello Modifica immagine.".into();
+                    self.status = crate::language::tr(
+                        "Dimensioni bloccate. Sbloccale dal pannello Modifica immagine.",
+                    )
+                    .into();
                     return Ok(());
                 }
                 let index = sel.indices()[0];
@@ -1577,12 +1614,14 @@ impl Studio {
                 } else {
                     None
                 };
-                self.change(ctx, next, "Selezione trasformata.")?;
+                let elements = self.elements();
+                self.change(ctx, next, crate::language::tr("Selezione trasformata."))?;
+                self.note_placement(&elements);
                 self.selected = moved_group;
                 if let Some((selection, style)) = resized_text {
                     self.selected = Some(selection);
                     self.ui.style = style;
-                    self.status = "Testo ridimensionato.".into();
+                    self.status = crate::language::tr("Testo ridimensionato.").into();
                 }
                 self.ui.image_editors = locks;
                 if image {
@@ -1616,14 +1655,6 @@ impl Studio {
                     return Err("Inserisci misure positive e valide.".into());
                 }
                 let to = [from[0], from[3] - height, from[0] + width, from[3]];
-                let view = self.view.as_ref().unwrap();
-                let page = view.logical_points();
-                if width > page.x + 0.001 || height > page.y + 0.001 {
-                    return Err("Queste dimensioni superano la pagina. Riduci le misure o aumenta il formato della pagina.".into());
-                }
-                let left = to[0].clamp(view.origin.x, view.origin.x + (page.x - width).max(0.));
-                let bottom = to[1].clamp(view.origin.y, view.origin.y + (page.y - height).max(0.));
-                let to = [left, bottom, left + width, bottom + height];
                 self.action(ctx, Transform(from, to))?;
             }
             Replace if writable => {
@@ -1648,7 +1679,7 @@ impl Studio {
                         .filter(|((doc, _, _), _)| *doc == id)
                         .map(|(key, value)| (*key, value.clone()))
                         .collect::<std::collections::BTreeMap<_, _>>();
-                    self.change(ctx, next, "Modifica confermata.")?;
+                    self.change(ctx, next, crate::language::tr("Modifica confermata."))?;
                     let after = self.view.as_ref().map(photos).unwrap_or_default();
                     if before.len() == after.len() {
                         for ((old, a), (new, b)) in before.into_iter().zip(after) {
@@ -1678,8 +1709,7 @@ impl Studio {
                 self.change(
                     ctx,
                     next,
-                    &format!(
-                        "Oggetti incollati: {}. Seleziona l'immagine per spostarla.",
+                    &studio_pdf::localized!("Oggetti incollati: {}. Seleziona l'immagine per spostarla." => "Pasted {} objects. Select the image to move it.",
                         sel.count()
                     ),
                 )?;
@@ -1698,7 +1728,8 @@ impl Studio {
             self.ui.points.clear();
             self.drag_start = None;
             if tool == "text" {
-                self.status = "Fai clic per un’altra casella. Esc per uscire.".into();
+                self.status =
+                    crate::language::tr("Fai clic per un’altra casella. Esc per uscire.").into();
             }
         }
         if self.ui.draw != "select" {
@@ -1720,6 +1751,13 @@ impl Studio {
 
     fn shortcuts(&self, ctx: &Context) -> Option<Action> {
         use Action::*;
+        if self
+            .drag_start
+            .as_ref()
+            .is_some_and(sheet::PagePress::turning)
+        {
+            return None;
+        }
         if self.ui.photo_editor.is_some() || self.ui.settings_open || Popup::is_any_open(ctx) {
             return None;
         }
@@ -2302,6 +2340,7 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         if self.session.is_none()
+            || self.opening_busy()
             || self.session_restore_pending()
             || self.edit.is_some()
             || self.ui.dialog.is_some()
@@ -2334,7 +2373,11 @@ impl Studio {
         };
         // Success or a user-visible open error handles this request. A request
         // that is still blocked by editing/modals is never removed from disk.
-        self.instance.as_ref().unwrap().acknowledge(&request)?;
+        if let Some(job) = &mut self.opening {
+            job.forwarded = Some(request);
+        } else {
+            self.instance.as_ref().unwrap().acknowledge(&request)?;
+        }
         ctx.request_repaint();
         result
     }
@@ -2351,10 +2394,16 @@ impl Studio {
     }
 
     fn ready_for_update(&mut self) -> bool {
+        if self.opening_busy() {
+            return false;
+        }
         if self.ui.photo_editor.is_some() {
             if matches!(self.update_installation_pending(), Ok(true)) {
                 self.ui.update_error = Some(
-                    "Applica o annulla l’editor foto prima di installare l’aggiornamento.".into(),
+                    crate::language::tr(
+                        "Applica o annulla l’editor foto prima di installare l’aggiornamento.",
+                    )
+                    .into(),
                 );
             }
             return false;
@@ -2372,7 +2421,9 @@ impl Studio {
                         Ok(()) => true,
                         Err(error) => {
                             self.ui.settings_open = settings;
-                            self.ui.update_error = Some(format!("Installazione sospesa: {error}"));
+                            self.ui.update_error = Some(
+                                studio_pdf::localized!("Installazione sospesa: {}" => "Installation paused. {}", crate::language::message(&error)),
+                            );
                             false
                         }
                     };
@@ -2417,14 +2468,23 @@ impl Studio {
                 }
             });
         }
+        let opening_at_start = self.opening_busy();
+        if let Err(e) = self.finish_open(ctx) {
+            self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
+            self.status = e.to_string();
+            self.error = true;
+            self.ui.tip = Some(ctx.input(|i| i.time) + 8.);
+        }
         let mut close_for_update = false;
         let mut close_normally = false;
         if self.ui.capture.is_none()
             && self.ui.photo_editor.is_some()
             && ctx.input(|i| i.viewport().close_requested())
         {
-            self.status =
-                "Applica o annulla l’editor foto prima di chiudere o aggiornare l’app.".into();
+            self.status = crate::language::tr(
+                "Applica o annulla l’editor foto prima di chiudere o aggiornare l’app.",
+            )
+            .into();
             self.ui.update_error = Some(self.status.clone());
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
@@ -2443,6 +2503,10 @@ impl Studio {
                     return;
                 }
             };
+            if updating && self.opening_busy() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                return;
+            }
             if updating {
                 // This RawInput can also contain the last typed characters.
                 // Defer the checkpoint until TextEdit and actions consumed it.
@@ -2482,14 +2546,14 @@ impl Studio {
         #[cfg(not(target_os = "macos"))]
         let native_action = None;
         let mut action = native_action.or_else(|| {
-            if self.ui.settings_open || report_active {
+            if self.ui.settings_open || report_active || self.opening_busy() {
                 None
             } else {
                 self.shortcuts(ctx)
             }
         });
         #[cfg(target_os = "macos")]
-        if !self.ui.capture_preferences && !report_active {
+        if !self.ui.capture_preferences && !report_active && !self.opening_busy() {
             self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
         }
         open_events::enqueue_paths(ctx.input(|i| {
@@ -2502,6 +2566,9 @@ impl Studio {
         self.receive_open_requests(
             ctx,
             !report_active
+                && !opening_at_start
+                && !close_for_update
+                && !close_normally
                 && !self.ui.diagnostics.previewing()
                 && !self.ui.capture_preferences
                 && action.is_none()
@@ -2509,7 +2576,7 @@ impl Studio {
                 && self.ui.photo_editor.is_none(),
         );
         self.header(ctx, &mut action);
-        if self.ui.photo_editor.is_none() {
+        if self.ui.photo_editor.is_none() && !self.opening_busy() {
             self.gesture_zoom(ctx);
         }
         if cfg!(target_os = "windows")
@@ -2586,9 +2653,9 @@ impl Studio {
                 } else if !self.ui.empty && self.current().locked {
                     ui.vertical_centered(|ui| {
                         ui.add_space(60.);
-                        ui.heading("Documento protetto della sessione");
-                        ui.label("Il PDF cifrato è conservato. Inserisci nuovamente la password per aprirlo.");
-                        if ui.button("Sblocca documento…").clicked() { self.request_session_unlock(); }
+                        ui.heading(crate::language::tr("Documento protetto della sessione"));
+                        ui.label(crate::language::tr("Il PDF cifrato è conservato. Inserisci nuovamente la password per aprirlo."));
+                        if ui.button(crate::language::tr("Sblocca documento…")).clicked() { self.request_session_unlock(); }
                     });
                 } else if !self.ui.empty {
                     // Cambiando pagina può chiudersi l’ispettore di destra.
@@ -2647,7 +2714,7 @@ impl Studio {
             }
         }
         #[cfg(target_os = "macos")]
-        if self.ui.photo_editor.is_none() {
+        if self.ui.photo_editor.is_none() && !self.opening_busy() {
             self.native_text_context(ctx);
         }
         if self.edit.is_some()
@@ -2655,6 +2722,10 @@ impl Studio {
                 || self.edit.as_ref().map(|e| (e.marks, e.highlight_rgb)) != marks_before)
         {
             ctx.request_repaint();
+        }
+        if self.opening_busy() {
+            action = None;
+            self.opening_ui(ctx);
         }
         if let Some(cmd) = action {
             self.status.clear();
@@ -2678,7 +2749,7 @@ impl Studio {
                     if let Some(owner) = &self.instance {
                         let _ = owner.cancel_closing();
                     }
-                    self.show_startup_error(format!("Chiusura sospesa. {error}"));
+                    self.show_startup_error(studio_pdf::localized!("Chiusura sospesa. {}" => "Closing paused. {}", crate::language::message(&error)));
                 }
             }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -2706,7 +2777,7 @@ impl Studio {
                         if let Some(owner) = &self.instance {
                             let _ = owner.cancel_closing();
                         }
-                        self.show_startup_error(format!("Riavvio sospeso. {error}"));
+                        self.show_startup_error(studio_pdf::localized!("Riavvio sospeso. {}" => "Restart paused. {}", crate::language::message(&error)));
                         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                         return;
                     }
@@ -2722,20 +2793,21 @@ impl Studio {
                     if let Some(store) = &mut self.session {
                         let _ = store.disarm();
                     }
-                    self.show_startup_error(format!(
-                        "Aggiornamento sospeso; documenti e bozza restano aperti: {error}"
+                    self.show_startup_error(studio_pdf::localized!("Aggiornamento sospeso; documenti e bozza restano aperti: {}" => "Update paused. Your documents and draft remain open. {}", crate::language::message(&error)
                     ));
                     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 }
             }
         }
         if let Err(error) = self.complete_session_restore(ctx) {
-            self.show_startup_error(format!("Ripristino non ancora confermato: {error}"));
+            self.show_startup_error(studio_pdf::localized!("Ripristino non ancora confermato: {}" => "Restore not yet confirmed. {}", crate::language::message(&error)));
             return;
         }
         #[cfg(unix)]
-        if let Err(error) = self.receive_instance_requests(ctx) {
-            self.show_startup_error(format!("Apertura nell’istanza esistente: {error}"));
+        if !opening_at_start {
+            if let Err(error) = self.receive_instance_requests(ctx) {
+                self.show_startup_error(studio_pdf::localized!("Apertura nell’istanza esistente: {}" => "Opening in the running app. {}", crate::language::message(&error)));
+            }
         }
         self.autorecover(ctx);
         // Only publish readiness after ALL keyboard, canvas, dialog and command

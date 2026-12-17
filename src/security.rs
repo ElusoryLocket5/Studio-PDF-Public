@@ -31,8 +31,7 @@ pub struct SanitizationReport {
 }
 impl SanitizationReport {
     pub fn summary(&self) -> String {
-        format!(
-            "Metadati: {}; allegati: {}; azioni: {}; annotazioni: {}; campi nascosti: {}; miniature: {}; dati applicativi: {}; oggetti non usati: {}; pagine appiattite: {}.",
+        crate::localized!("Metadati: {}; allegati: {}; azioni: {}; annotazioni: {}; campi nascosti: {}; miniature: {}; dati applicativi: {}; oggetti non usati: {}; pagine appiattite: {}." => "Metadata {} · Attachments {} · Actions {} · Annotations {} · Hidden fields {} · Thumbnails {} · App data {} · Unused objects {} · Flattened pages {}",
             self.metadata, self.attachments, self.actions, self.comments,
             self.hidden_fields, self.thumbnails, self.private_data,
             self.unused_objects, self.flattened_pages

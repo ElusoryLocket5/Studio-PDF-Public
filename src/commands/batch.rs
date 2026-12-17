@@ -68,7 +68,7 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
     }
     let stem = clean_stem(&stem);
     let suffix = if extension == "pdf" {
-        " - compresso"
+        crate::language::tr(" - compresso")
     } else {
         ""
     };
@@ -178,7 +178,7 @@ impl Job {
                 let engine = match Engine::load(&library) {
                     Ok(engine) => engine,
                     Err(error) => {
-                        let _ = sender.send(Event::Report(false, error.to_string()));
+                        let _ = sender.send(Event::Report(false, crate::language::message(error)));
                         let _ = sender.send(Event::End);
                         return;
                     }
@@ -193,7 +193,10 @@ impl Job {
                     }
                     let message = match convert(&engine, &input, &folder, choice, &flag) {
                         Ok(output) => Event::Report(true, format!("{name} → {output}")),
-                        Err(error) => Event::Report(false, format!("{name} · {error}")),
+                        Err(error) => Event::Report(
+                            false,
+                            format!("{name} · {}", crate::language::message(error)),
+                        ),
                     };
                     if sender.send(message).is_err() {
                         return;
@@ -288,14 +291,28 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
         job.draw(ui);
         return;
     }
+    if let Some(picker) = &d.extra.batch_picker {
+        match picker.try_recv() {
+            Ok(paths) => {
+                d.extra.batch_files = paths;
+                d.extra.batch_picker = None;
+            }
+            Err(TryRecvError::Disconnected) => d.extra.batch_picker = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
     workflows::section_title(ui, crate::language::tr("Documenti di origine"));
     ui.horizontal(|ui| {
         if ui.button(crate::language::tr("Scegli PDF…")).clicked() {
-            if let Some(paths) = rfd::FileDialog::new()
-                .add_filter("PDF", &["pdf"])
-                .pick_files()
-            {
-                d.extra.batch_files = paths;
+            let (sender, receiver) = channel();
+            match open_events::select_pdf(open_events::Picker::Batch(sender)) {
+                Ok(()) => {
+                    d.extra.batch_picker = Some(receiver);
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, crate::language::message(error));
+                }
             }
         }
         ui.label(if crate::language::english() {

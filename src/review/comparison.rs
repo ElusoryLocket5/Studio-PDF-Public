@@ -30,20 +30,19 @@ pub struct PageChange {
 impl PageChange {
     pub fn label(&self) -> String {
         match (self.left, self.right) {
-            (Some(l), Some(r)) => format!(
-                "Pagina {} → {} · {}",
+            (Some(l), Some(r)) => crate::localized!("Pagina {} → {} · {}" => "Page {} → {} · {}",
                 l + 1,
                 r + 1,
                 if self.resized {
-                    "dimensioni diverse"
+                    crate::localization::tr("dimensioni diverse")
                 } else if self.text_changed {
-                    "testo modificato"
+                    crate::localization::tr("testo modificato")
                 } else {
-                    "differenza visiva"
+                    crate::localization::tr("differenza visiva")
                 }
             ),
-            (Some(l), None) => format!("Pagina {} rimossa", l + 1),
-            (None, Some(r)) => format!("Pagina {} aggiunta", r + 1),
+            (Some(l), None) => crate::localized!("Pagina {} rimossa" => "Page {} removed", l + 1),
+            (None, Some(r)) => crate::localized!("Pagina {} aggiunta" => "Page {} added", r + 1),
             _ => String::new(),
         }
     }
@@ -66,10 +65,10 @@ impl Comparison {
         let added = self.changes.iter().filter(|c| c.left.is_none()).count();
         let removed = self.changes.iter().filter(|c| c.right.is_none()).count();
         let changed = self.changes.len() - added - removed;
-        format!("Pagine invariate {}   ·   Modificate {changed}   ·   Aggiunte {added}   ·   Rimosse {removed}",self.unchanged)
+        crate::localized!("Pagine invariate {}   ·   Modificate {changed}   ·   Aggiunte {added}   ·   Rimosse {removed}" => "Unchanged {}   ·   Changed {changed}   ·   Added {added}   ·   Removed {removed}",self.unchanged)
     }
     pub fn to_tsv(&self) -> String {
-        let mut text="Pagina originale\tPagina confronto\tDifferenza\tRiga originale\tPrima\tRiga confronto\tDopo\n".to_owned();
+        let mut text=crate::localization::tr("Pagina originale\tPagina confronto\tDifferenza\tRiga originale\tPrima\tRiga confronto\tDopo\n").to_owned();
         for change in &self.changes {
             let page = |p: Option<i32>| p.map(|n| (n + 1).to_string()).unwrap_or_default();
             let header = format!(
@@ -94,7 +93,7 @@ impl Comparison {
                 ));
             }
             if change.abbreviated {
-                text.push_str(&format!("{header} · Estratto parziale\t\t\t\t\n"));
+                text.push_str(&crate::localized!("{header} · Estratto parziale\t\t\t\t\n" => "{header} · Partial extract\t\t\t\t\n"));
             }
         }
         text

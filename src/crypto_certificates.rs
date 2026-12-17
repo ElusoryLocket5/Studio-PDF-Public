@@ -17,16 +17,15 @@ pub enum CertificatePeriod {
 impl CertificatePeriod {
     fn description(self) -> &'static str {
         match self {
-            Self::Current => "nel periodo di validità",
-            Self::Expired => "scaduto",
-            Self::Future => "non ancora valido",
+            Self::Current => crate::localization::tr("nel periodo di validità"),
+            Self::Expired => crate::localization::tr("scaduto"),
+            Self::Future => crate::localization::tr("non ancora valido"),
         }
     }
 
     pub(super) fn check_before_signing(self) -> Result<()> {
         if self != Self::Current {
-            return Err(format!(
-                "Certificato {}. Controlla la data del Mac o scegli un’altra identità.",
+            return Err(crate::localized!("Certificato {}. Controlla la data del Mac o scegli un’altra identità." => "Certificate {}. Check the date on your Mac or choose another identity.",
                 self.description()
             )
             .into());
@@ -194,7 +193,10 @@ pub(super) fn inspect(signer: &Path, chain: &Path) -> Result<Certificate> {
         "-sha256",
         "-fingerprint",
     ]);
-    let output = successful(cmd.output()?, "Certificato del firmatario non leggibile")?;
+    let output = successful(
+        cmd.output()?,
+        crate::localization::tr("Certificato del firmatario non leggibile"),
+    )?;
     let raw = String::from_utf8_lossy(&output.stdout);
     let field = |key: &str| -> Result<&str> {
         let mut values = raw.lines().filter_map(|line| {
@@ -239,12 +241,11 @@ pub(super) fn inspect(signer: &Path, chain: &Path) -> Result<Certificate> {
     }
     let trusted = local_trust(leaf, chain);
     let chain_status = match trusted {
-        Some(true) => "confermata",
-        Some(false) => "non confermata",
-        None => "verifica non disponibile",
+        Some(true) => crate::localization::tr("confermata"),
+        Some(false) => crate::localization::tr("non confermata"),
+        None => crate::localization::tr("verifica non disponibile"),
     };
-    let description = format!(
-        "Intestatario · {}\nEmittente · {}\nNumero di serie · {}\nValido dal · {from}\nValido fino al · {until}\nAlla verifica · {}\nCatena X.509 locale macOS · {chain_status}\nImpronta SHA-256 · {fingerprint}",
+    let description = crate::localized!("Intestatario · {}\nEmittente · {}\nNumero di serie · {}\nValido dal · {from}\nValido fino al · {until}\nAlla verifica · {}\nCatena X.509 locale macOS · {chain_status}\nImpronta SHA-256 · {fingerprint}" => "Subject · {}\nIssuer · {}\nSerial number · {}\nValid from · {from}\nValid until · {until}\nAt verification · {}\nLocal macOS X.509 chain · {chain_status}\nSHA-256 fingerprint · {fingerprint}",
         field("subject")?, field("issuer")?, field("serial")?, period.description()
     );
     Ok(Certificate {

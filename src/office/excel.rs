@@ -230,11 +230,17 @@ impl Data {
                 .flat_map(|r| &r.cells)
                 .any(|c| number(&c.value).is_some());
         if !header {
-            names = (1..=count).map(|i| format!("Colonna {i}")).collect();
+            names = (1..=count)
+                .map(|i| crate::localized!("Colonna {i}" => "Column {i}"))
+                .collect();
         }
         self.row += 1;
         let title = self.row;
-        self.body.push_str(&format!(r#"<row r="{title}"><c r="A{title}" t="inlineStr"><is><t>Pagina {page} · Tabella {index}</t></is></c></row>"#));
+        let caption =
+            crate::localized!("Pagina {page} · Tabella {index}" => "Page {page} · Table {index}");
+        self.body.push_str(&format!(
+            r#"<row r="{title}"><c r="A{title}" t="inlineStr"><is><t>{caption}</t></is></c></row>"#
+        ));
         self.row += 1;
         let start = self.row;
         self.body.push_str(&format!(r#"<row r="{start}">"#));

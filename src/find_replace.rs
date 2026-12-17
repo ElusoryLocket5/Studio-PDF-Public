@@ -309,7 +309,11 @@ impl Task {
                     check()?;
                     scan_page(engine, &source, page, &query, &mut rows).map_err(|e| {
                         if crate::language::english() {
-                            format!("Page {} · {e}", page + 1)
+                            format!(
+                                "Page {} · {detail}",
+                                page + 1,
+                                detail = crate::language::message(&e)
+                            )
                         } else {
                             format!("Pagina {} · {e}", page + 1)
                         }
@@ -338,7 +342,7 @@ impl Task {
                     let (next,fallback)=row.apply(engine,&source).map_err(|e|{
                         let sample=row.line.text.chars().take(32).collect::<String>();
                         let page=row.page+1;
-                        if crate::language::english() { format!("Page {page} · “{sample}” · {e} No changes applied. You can deselect the line and try again.") } else { format!("Pagina {page} · «{sample}» · {e} Nessuna modifica applicata. Puoi deselezionare la riga e riprovare.") }
+                        if crate::language::english() { format!("Page {page} · “{sample}” · {detail} No changes applied. You can deselect the line and try again.", detail=crate::language::message(&e)) } else { format!("Pagina {page} · «{sample}» · {e} Nessuna modifica applicata. Puoi deselezionare la riga e riprovare.") }
                     })?;
                     source = next;
                     substitutions += row.count;
@@ -515,7 +519,10 @@ impl Panel {
             ui.ctx().request_repaint();
         }
         if !self.notice.is_empty() {
-            ui.colored_label(appearance::ui_color(ui.ctx(), RED), &self.notice);
+            ui.colored_label(
+                appearance::ui_color(ui.ctx(), RED),
+                crate::language::tr(&self.notice),
+            );
         }
         let Some(rows) = &mut self.rows else {
             return;

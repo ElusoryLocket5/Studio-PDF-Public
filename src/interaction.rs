@@ -148,6 +148,13 @@ fn home_senza_pdf_blocca_editor_fino_ad_apertura_o_creazione() -> Result<()> {
         repeat: false,
         modifiers: Modifiers::COMMAND,
     }]);
+    assert!(t.studio.opening.is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while t.studio.opening.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.frame(vec![]);
+    }
     t.ok();
     assert!(!t.studio.ui.empty && !t.studio.ui.home);
     assert_eq!(t.studio.docs.len(), 1);
@@ -295,10 +302,9 @@ fn pannello_immagine_converte_cm_e_pixel_senza_ricampionare_con_un_annulla_per_a
     );
 
     let before_invalid_size = t.studio.current().history.current().clone();
-    let page = t.studio.view.as_ref().unwrap().points;
     assert!(t
         .studio
-        .action(&t.ctx, Action::ImageResize([page.x + 10., 40.]))
+        .action(&t.ctx, Action::ImageResize([100_001., 40.]))
         .is_err());
     assert!(Arc::ptr_eq(
         &before_invalid_size,
@@ -417,8 +423,7 @@ fn maniglie_immagine_conservano_proporzioni_e_blocco_dimensioni_consente_solo_sp
         t.studio.current().history.current()
     ));
 
-    // Una misura valida vicino ai bordi viene riposizionata interamente nella
-    // pagina senza tagliare l'immagine o modificarne il rapporto.
+    // Mantiene l'angolo superiore sinistro anche se la foto esce dal foglio.
     t.studio.action(&t.ctx, Action::Pick(0, false))?;
     t.frame(vec![]);
     let from = selected_image_bounds(&t);
@@ -431,9 +436,9 @@ fn maniglie_immagine_conservano_proporzioni_e_blocco_dimensioni_consente_solo_sp
     t.studio
         .action(&t.ctx, Action::ImageResize([width * 1.35, height * 1.35]))?;
     let [l, b, r, top] = selected_image_bounds(&t);
-    assert!(l >= -0.01 && b >= -0.01 && r <= page.x + 0.01 && top <= page.y + 0.01);
-    assert!(b.abs() < 0.01);
-    assert!((r - page.x).abs() < 0.01);
+    assert!(r > page.x && b < 0.);
+    assert!((l - (page.x - width - 1.)).abs() < 0.01);
+    assert!((top - (2. + height)).abs() < 0.01);
     assert!(((r - l) - width * 1.35).abs() < 0.01);
     assert!(((top - b) - height * 1.35).abs() < 0.01);
     assert!(((r - l) / (top - b) - 2.).abs() < 0.001);
@@ -4723,6 +4728,360 @@ fn viste_trascina_sul_foglio_vicino_senza_toccare_il_primo() -> Result<()> {
         );
         t.studio.action(&t.ctx, Action::Undo)?;
         assert!(Arc::ptr_eq(&data, t.studio.current().history.current()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn rotate_clicks_in_image_and_text_properties_respect_lock_and_undo() -> Result<()> {
+    use studio_pdf::image_layout::ImageInfo;
+    let mut t = image_test_pilot()?;
+    t.studio.insert_image(
+        &t.ctx,
+        &image_test_picture(),
+        ImageInfo {
+            pixels: [160, 80],
+            dpi: 72.,
+            dpi_from_file: true,
+        },
+    )?;
+    for _ in 0..6 {
+        t.frame(vec![]);
+    }
+    let before = t.studio.current().history.current().clone();
+    t.tool("Blocca dimensioni");
+    t.tool("+90°");
+    assert!(Arc::ptr_eq(&before, t.studio.current().history.current()));
+    t.tool("Blocca dimensioni");
+    t.tool("+90°");
+    t.ok();
+    let [l, b, r, u] = selected_image_bounds(&t);
+    assert!(((r - l) - 80.).abs() < 0.02 && ((u - b) - 160.).abs() < 0.02);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&before, t.studio.current().history.current()));
+    let data = t
+        .studio
+        .engine
+        .insert_text(&before, 0, [162., 180.], "Test", Default::default())?;
+    t.studio.open_doc(&t.ctx, "Rotazione", data.clone())?;
+    t.studio.action(&t.ctx, Action::Pick(1, false))?;
+    t.studio.action(&t.ctx, Action::Cmd("properties"))?;
+    for _ in 0..6 {
+        t.frame(vec![]);
+    }
+    t.tool("−90°");
+    t.ok();
+    let [l, b, r, u] = t.studio.view.as_ref().unwrap().items[1].bounds;
+    assert!((r - l) < (u - b));
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert!(Arc::ptr_eq(&data, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_knob_rotates_once_undo_escape_and_resize() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    t.studio.insert_image(
+        &t.ctx,
+        &image,
+        studio_pdf::image_layout::ImageInfo::from_image(&image),
+    )?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let knob = |t: &Pilot| {
+        t.ctx
+            .data(|d| d.get_temp::<Pos2>(Id::new(("comando-testo", "Ruota foto"))))
+            .unwrap()
+    };
+    let before = t.studio.current().history.current().clone();
+    let rect = selected_image_screen(&t);
+    let at = knob(&t);
+    assert!((rect.center_top() - vec2(0., 22.)).distance(at) < 0.1);
+    let c = rect.center();
+    let end = c + vec2(c.y - at.y, 0.);
+    t.button(at, true);
+    t.frame(vec![Event::PointerMoved(end)]);
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    t.button(end, false);
+    assert_eq!(t.studio.current().history.current(), &before);
+    t.drag(at, end);
+    t.ok();
+    let turned = selected_image_screen(&t);
+    assert!((turned.width() - rect.height()).abs() < 0.1 && turned.center().distance(c) < 0.1);
+    assert!(knob(&t).distance(end) < 0.1);
+    let corner = turned.right_bottom();
+    t.drag(corner, corner + vec2(10., 20.));
+    t.ok();
+    let resized = selected_image_screen(&t);
+    assert!(resized.width() > turned.width());
+    assert!((resized.height() / resized.width() - 2.).abs() < 0.01);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &before);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_pasteboard_drag_and_recover() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let image = image_test_picture();
+    t.studio.insert_image(
+        &t.ctx,
+        &image,
+        studio_pdf::image_layout::ImageInfo::from_image(&image),
+    )?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = selected_image_screen(&t);
+    let page = t.studio.ui.sheet_rect.unwrap();
+    let outside = pos2(page.left() - rect.width(), rect.center().y);
+    t.drag(rect.center(), outside);
+    t.ok();
+    assert!(
+        t.studio.selected.is_some(),
+        "outward drag failed: {}",
+        t.studio.status
+    );
+    let bounds = selected_image_bounds(&t);
+    assert!(bounds[2] < 0., "{bounds:?}");
+    t.studio.nudge(&t.ctx, [-10., 22.])?;
+    t.studio.action(&t.ctx, Action::Undo)?;
+    t.studio.action(&t.ctx, Action::Cmd("outside-next"))?;
+    assert_eq!(selected_image_bounds(&t), bounds);
+    let doc = t.studio.current();
+    let snapshot = doc.history.current().clone();
+    let layer =
+        t.studio
+            .engine
+            .workspace_layer(&snapshot, 0, &t.studio.elements(), bounds, false, None)?;
+    assert!(layer.pixels().any(|pixel| pixel[3] > 240));
+    t.click(page.center().x, page.top() + 50.);
+    assert!(t.studio.selected.is_none());
+    t.frame(vec![]);
+    let shift = t.studio.ui.sheet_rect.unwrap().min - page.min;
+    t.drag(outside + shift, rect.center() + shift);
+    t.ok();
+    assert!(
+        t.studio.selected.is_some(),
+        "recovery failed, shift={shift:?}, page={page:?} status={}",
+        t.studio.status
+    );
+    assert!(selected_image_screen(&t).center().distance(rect.center()) < 1.);
+    t.studio.open_doc(&t.ctx, "Riaperto", snapshot.clone())?;
+    t.studio.action(&t.ctx, Action::Cmd("outside-next"))?;
+    assert_eq!(selected_image_bounds(&t), bounds);
+    assert_eq!(t.studio.current().history.current(), &snapshot);
+    t.studio.action(&t.ctx, Action::Cmd("outside-return"))?;
+    let [l, b, r, top] = selected_image_bounds(&t);
+    assert!(l > 0. && b > 0. && r < 600. && top < 900.);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &snapshot);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn english_interface_preserves_document_content() -> Result<()> {
+    // Use a separate process because the desktop has one language per process.
+    // Other interaction tests intentionally run in Italian in parallel.
+    const CHILD: &str = "STUDIO_PDF_TEST_ENGLISH";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "interaction::english_interface_preserves_document_content",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()?;
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && log.contains("1 passed"),
+            "{log}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Ok(());
+    }
+    fn text(s: &Shape, out: &mut Vec<String>) {
+        match s {
+            Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            Shape::Vec(group) => group.iter().for_each(|s| text(s, out)),
+            _ => {}
+        }
+    }
+    fn labels(t: &mut Pilot) -> Vec<String> {
+        for _ in 0..6 {
+            t.frame(vec![]);
+        }
+        t.time += 0.035;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 930.))),
+            time: Some(t.time),
+            ..Default::default()
+        };
+        let mut labels = vec![];
+        for s in t.ctx.run(input, |ctx| t.studio.draw(ctx)).shapes {
+            text(&s.shape, &mut labels);
+        }
+        labels
+    }
+    studio_pdf::localization::use_english(true);
+    let mut t = image_test_pilot()?;
+    t.studio.docs[0].name = "Firma".into();
+    let image = image_test_picture();
+    t.studio.insert_image(
+        &t.ctx,
+        &image,
+        studio_pdf::image_layout::ImageInfo::from_image(&image),
+    )?;
+    let snapshot = t.studio.current().history.current().clone();
+    let visible = labels(&mut t);
+    assert!(visible.iter().any(|label| label == "Firma"), "{visible:?}");
+    for expected in ["Edit Image", "Width", "Height", "Keep proportions"] {
+        assert!(
+            visible.iter().any(|s| s == expected),
+            "{expected}: {visible:?}"
+        );
+    }
+    t.studio.action(&t.ctx, Action::Cmd("settings"))?;
+    let settings = labels(&mut t);
+    for expected in [
+        "Settings",
+        "Appearance",
+        "Auto Recovery",
+        "English",
+        "Classic",
+    ] {
+        assert!(
+            settings.iter().any(|s| s == expected),
+            "{expected}: {settings:?}"
+        );
+    }
+    for it in [
+        "Aggiungi testo",
+        "Modifica immagine",
+        "Altezza",
+        "Mantieni proporzioni",
+        "Impostazioni",
+        "Aspetto",
+        "Recupero automatico",
+        "Aggiornamenti",
+        "Stile",
+    ] {
+        assert!(!visible.iter().chain(&settings).any(|s| s == it), "{it}");
+    }
+    let mut untranslated = std::collections::BTreeSet::new();
+    let mut check = |texts: Vec<String>| {
+        for label in texts {
+            let text = label.trim();
+            if text != "Firma" && crate::language::tr(text) != text {
+                untranslated.insert(text.to_string());
+            }
+        }
+    };
+    check(visible);
+    check(settings);
+    for tab in 1usize..(if cfg!(target_os = "macos") { 5 } else { 3 }) {
+        t.ctx
+            .data_mut(|d| d.insert_temp(Id::new("settings-tab"), tab));
+        check(labels(&mut t));
+    }
+    t.studio.ui.settings_open = false;
+    t.studio.open_photo_editor(&t.ctx)?;
+    check(labels(&mut t));
+    t.studio.ui.photo_editor = None;
+    t.studio.action(&t.ctx, Action::Clear)?;
+    for tab in 0..MODULES.len() {
+        t.studio.action(&t.ctx, Action::Tab(tab))?;
+        check(labels(&mut t));
+    }
+    t.studio.ui.esign_directory =
+        Some(std::env::temp_dir().join(format!("studio-en-{}", std::process::id())));
+    for command in [
+        "permissions",
+        "digital",
+        "redapply",
+        "redsearch",
+        "sanitize",
+        "my_signature",
+        "signers",
+        "esignrequest",
+        "inbox",
+        "esignsign",
+        "advanced_convert",
+        "advanced_comment",
+        "measure_settings",
+        "split",
+        "batch",
+        "help",
+        "deletepage",
+        "insert",
+        "move",
+        "margin",
+        "background",
+        "metadata",
+        "unmark",
+        "number",
+        "footer",
+        "watermark",
+        "bates",
+    ] {
+        t.studio.command(&t.ctx, command)?;
+        assert!(t.studio.ui.dialog.is_some(), "{command}");
+        check(labels(&mut t));
+        t.studio.ui.dialog = None;
+    }
+    assert!(untranslated.is_empty(), "{untranslated:?}");
+    assert_eq!(t.studio.current().name, "Firma");
+    assert_eq!(t.studio.current().history.current(), &snapshot);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pasteboard_preserves_text_groups_and_neighbours() -> Result<()> {
+    for group in [false, true] {
+        let ctx = Context::default();
+        let mut app = Studio::new(Engine::load(&library()?)?, false, None);
+        let mut data = app.engine.blank()?;
+        for (line, y) in [("First", 300.), ("Second", 240.), ("Untouched", 110.)] {
+            data = app
+                .engine
+                .insert_text(&data, 0, [110., y], line, TextStylePdf::default())?;
+        }
+        app.open_doc(&ctx, "Pasteboard", data)?;
+        let mut ids = vec![Element::Item(0)];
+        if group {
+            ids.push(Element::Item(1));
+        }
+        app.select_elements(&ctx, ids.clone())?;
+        if group {
+            app.set_group(&ctx, true)?;
+        }
+        let original = app.current().history.current().clone();
+        let neighbour = app.view.as_ref().unwrap().items[2].bounds;
+        let old = app.view.as_ref().unwrap().items[0].bounds;
+        app.nudge(&ctx, [700., -600.])?;
+        let moved = app.view.as_ref().unwrap().items[0].bounds;
+        assert!(moved[0] > 600. && moved[3] < 0.);
+        app.action(&ctx, Action::Clear)?;
+        app.action(&ctx, Action::Cmd("outside-next"))?;
+        assert_eq!(app.elements(), ids);
+        app.action(&ctx, Action::Cmd("outside-return"))?;
+        let view = app.view.as_ref().unwrap();
+        let returned = view.items[0].bounds;
+        assert!(returned[0] > 0. && returned[2] < 600. && returned[1] > 0. && returned[3] < 850.);
+        assert!(((returned[2] - returned[0]) - (old[2] - old[0])).abs() < 0.01);
+        assert_eq!(view.items[2].bounds, neighbour);
+        assert_eq!(app.group_selected(), group);
+        app.action(&ctx, Action::Undo)?;
+        app.action(&ctx, Action::Undo)?;
+        assert_eq!(app.current().history.current(), &original);
     }
     Ok(())
 }

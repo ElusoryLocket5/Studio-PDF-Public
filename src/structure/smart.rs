@@ -383,7 +383,7 @@ fn add_widgets(d: &mut Document, page: i32, new: &[&SmartField]) -> Result<()> {
                 .min(13.)
                 .min((w - 3.) / (f.input.chars().count().max(1) as f32 * 0.68));
             if size < 5. {
-                return Err(format!("Testo troppo lungo per «{}».", f.label).into());
+                return Err(crate::localized!("Testo troppo lungo per «{}»." => "Text too long for “{}”.", f.label).into());
             }
             let ap = appearance(
                 d,

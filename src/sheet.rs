@@ -93,7 +93,7 @@ impl Canvas {
         }
     }
 }
-fn handles(r: Rect) -> [Pos2; 8] {
+pub(super) fn handles(r: Rect) -> [Pos2; 8] {
     [
         r.left_top(),
         r.center_top(),
@@ -127,6 +127,7 @@ fn handle_at(r: Rect, pos: Pos2) -> Option<usize> {
 // La selezione rettangolare resta disponibile partendo dallo spazio vuoto.
 // Il gesto su una foto ne conserva l'indice, anche attraversando altri oggetti.
 enum DragTarget {
+    Turn(Element, Box<rotation_ui::Layers>),
     Area,
     Selected,
     Photo(usize),
@@ -146,6 +147,9 @@ pub(super) struct PagePress {
 }
 
 impl PagePress {
+    pub(super) fn turning(&self) -> bool {
+        matches!(self.target, DragTarget::Turn(..))
+    }
     pub(super) fn area(point: Pos2, sheet: Rect, tool: &'static str) -> Self {
         Self {
             point,
@@ -205,6 +209,17 @@ fn drag_outline(p: &Painter, r: Rect, lift: Option<f32>) {
 // cornice complessiva anche durante il trascinamento della selezione.
 const MAX_INNER_OUTLINES: usize = 16;
 
+pub(super) fn exclude_neighbour(clip: &mut Rect, page: Rect, other: Rect) {
+    if other.left() >= page.right() {
+        clip.max.x = clip.right().min(other.left());
+    } else if other.right() <= page.left() {
+        clip.min.x = clip.left().max(other.right());
+    } else if other.top() >= page.bottom() {
+        clip.max.y = clip.bottom().min(other.top());
+    } else if other.bottom() <= page.top() {
+        clip.min.y = clip.top().max(other.bottom());
+    }
+}
 fn object_bounds(s: &Selection, view: &View, canvas: &Canvas) -> Rect {
     s.indices().iter().fold(Rect::NOTHING, |r, &i| {
         r.union(canvas.screen(view.items[i].bounds))
@@ -684,7 +699,11 @@ impl Studio {
                 .guides(ui.painter(), self.ui.grid, self.ui.rulers);
             }
         }
-        self.active_page_ui(ui, active, layout.scale, layout.turn, action);
+        let mut work = ui.clip_rect();
+        if let Some(other) = self.ui.spread.other {
+            exclude_neighbour(&mut work, active, other);
+        }
+        self.active_page_ui(ui, active, layout.scale, layout.turn, work, action);
     }
 
     pub(super) fn active_page_ui(
@@ -693,6 +712,7 @@ impl Studio {
         rect: Rect,
         scale: f32,
         turn: u8,
+        work: Rect,
         action: &mut Option<Action>,
     ) {
         let Some(view) = &self.view else {
@@ -737,6 +757,15 @@ impl Studio {
             .and_then(Edit::texture)
             .unwrap_or(&view.texture);
         paper(&p, rect, page, turn);
+        let editable =
+            self.modify && !view.read_only && self.ui.angle == 0 && self.ui.draw.is_empty();
+        let outside = if editable {
+            self.ui
+                .pasteboard
+                .paint(&p, &self.docs[self.active], view, &canvas, work)
+        } else {
+            Rect::NOTHING
+        };
         Canvas { scale, ..canvas }.guides(&p, self.ui.grid, self.ui.rulers);
         let scale = canvas.scale;
         if settings_open {
@@ -845,7 +874,126 @@ impl Studio {
                             .is_some_and(|e| e.locked))
             })
         });
-        if let Some(r) = sel {
+        let selected_image = self
+            .selected
+            .as_ref()
+            .filter(|s| s.count() == 1)
+            .map(|s| s.indices()[0])
+            .filter(|&i| matches!(view.items[i].kind, Kind::Image));
+        let grip_element = selected_image
+            .map(Element::Item)
+            .or_else(|| graphic_index.map(|i| view.graphics[i].element()))
+            .filter(|_| {
+                editable && !size_locked && !partial && mix.is_empty() && self.ui.dialog.is_none()
+            });
+        let grips = sel.zip(grip_element.as_ref()).map(|(r, _)| {
+            rotation_ui::Grips::new(
+                r,
+                selected_image.and_then(|i| view.photo_frames.get(&i)),
+                &canvas,
+            )
+        });
+        let grab = |r: Rect, pos: Pos2| {
+            grips.map_or_else(|| handle_at(r, pos), |f| handle_at(f.rect, f.local(pos)))
+        };
+        if let (Some(mut f), Some(element)) = (grips, grip_element) {
+            let painter = p.with_clip_rect(work);
+            let (_, knob) = f.knob(work);
+            let zone = Rect::from_center_size(knob, Vec2::splat(21.)).intersect(work);
+            let (origin, pointer, cancel, snap) = ui.input(|i| {
+                (
+                    i.pointer.press_origin(),
+                    i.pointer.latest_pos(),
+                    i.key_pressed(Key::Escape),
+                    i.modifiers.shift,
+                )
+            });
+            let hit = |pos: Pos2| {
+                zone.contains(pos)
+                    && knob.distance(pos) <= 10.5
+                    && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+            };
+            let hot = pointer.is_some_and(hit) && !Popup::is_any_open(ui.ctx());
+            #[cfg(test)]
+            interaction::record(ui, "Ruota foto", zone);
+            if hot {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+            let pressed = ui.input(|i| i.pointer.primary_pressed())
+                && origin
+                    .or_else(|| {
+                        ui.input(|i| {
+                            i.raw.events.iter().find_map(|e| match e {
+                                Event::PointerButton {
+                                    pressed: true,
+                                    button: PointerButton::Primary,
+                                    pos,
+                                    ..
+                                } => Some(*pos),
+                                _ => None,
+                            })
+                        })
+                    })
+                    .is_some_and(hit);
+            if pressed || self.drag_start.as_ref().is_some_and(PagePress::turning) {
+                let doc = &self.docs[self.active];
+                let end = primary_release(ui, zone, &mut self.drag_start, |start| {
+                    let mut press = PagePress::area(start, rect, "");
+                    let layers = rotation_ui::Layers::start(
+                        ui.ctx(),
+                        doc,
+                        vec![element.clone()],
+                        canvas.pdf(sel.unwrap()),
+                        true,
+                    );
+                    press.target = DragTarget::Turn(element.clone(), Box::new(layers));
+                    press
+                });
+                let Some(press) = self
+                    .drag_start
+                    .as_ref()
+                    .filter(|s| s.sheet == rect && !cancel)
+                else {
+                    self.drag_start = None;
+                    return;
+                };
+                let DragTarget::Turn(id, layers) = &press.target else {
+                    self.drag_start = None;
+                    return;
+                };
+                if id != &element {
+                    self.drag_start = None;
+                    return;
+                }
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                if let Some(cursor) = end.or(pointer) {
+                    let degrees =
+                        rotation_ui::turn_delta(f.rect.center(), press.point, cursor, snap);
+                    if degrees.is_finite() && degrees.abs() > 0.01 {
+                        layers.paint(&painter, &canvas, turn, degrees);
+                        f.angle += degrees.to_radians();
+                        if end.is_some() && action.is_none() {
+                            *action = Some(Action::RotateSelection(degrees));
+                        }
+                        let chip = Rect::from_center_size(cursor + vec2(0., -27.), vec2(64., 22.));
+                        painter.rect_filled(chip, 9, Color32::from_black_alpha(190));
+                        painter.text(
+                            chip.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{degrees:.1}°"),
+                            FontId::proportional(12.),
+                            WHITE,
+                        );
+                    }
+                }
+                f.paint(&painter, hot, true);
+                if end.is_some() || !ui.input(|i| i.pointer.primary_down()) {
+                    self.drag_start = None;
+                }
+                return;
+            }
+            f.paint(&painter, hot, false);
+        } else if let Some(r) = sel {
             // Una sola cornice per i caratteri selezionati della stessa riga.
             // Non estendere il rettangolo alle lettere rimaste fuori dalla selezione.
             let mut rows = std::collections::BTreeMap::<usize, Rect>::new();
@@ -892,8 +1040,15 @@ impl Studio {
             self.drag_start = None;
             return;
         }
+        if self.drag_start.as_ref().is_some_and(PagePress::turning) {
+            self.drag_start = None;
+        }
+        let mut target = rect.expand(6.).union(outside);
+        if let Some(r) = sel.filter(|_| editable) {
+            target = target.union(r.expand(10.).intersect(work));
+        }
         let res = ui.interact(
-            rect.expand(6.),
+            target,
             ui.id().with(("foglio", self.current().page)),
             Sense::click_and_drag(),
         );
@@ -1060,11 +1215,15 @@ impl Studio {
             view.items.iter().enumerate().rposition(|(i, item)| {
                 matches!(item.kind, Kind::Image | Kind::Text(_))
                     && canvas.screen(item.bounds).expand(margin).contains(pos)
-                    && view.rotated_text.get(&i).is_none_or(|quad| {
-                        quad.intersects(
-                            canvas.pdf(Rect::from_center_size(pos, Vec2::splat(2. * margin))),
-                        )
-                    })
+                    && view
+                        .photo_frames
+                        .get(&i)
+                        .or_else(|| view.rotated_text.get(&i))
+                        .is_none_or(|quad| {
+                            quad.intersects(
+                                canvas.pdf(Rect::from_center_size(pos, Vec2::splat(2. * margin))),
+                            )
+                        })
             })
         };
         let hit = |pos| {
@@ -1082,12 +1241,12 @@ impl Studio {
         // Una didascalia inclusa nell’icona è parte dell’icona. Una foto
         // sopra il fondino conserva la priorità, salvo selezione esplicita.
         let graphic_at = |pos: Pos2| {
-            if !canvas.rect.contains(pos) {
+            if !canvas.rect.contains(pos) && !editable {
                 return None;
             }
             let foreground = hit(pos);
             let on_text = foreground.is_some_and(|i| matches!(view.items[i].kind, Kind::Text(_)));
-            let point = canvas.point(pos);
+            let point = canvas.unproject(pos);
             view.graphics
                 .iter()
                 .enumerate()
@@ -1187,7 +1346,7 @@ impl Studio {
                 .filter(|_| {
                     mix.is_empty() && !partial && (signature.is_some() || under(pos).is_none())
                 })
-                .and_then(|r| handle_at(r, pos))
+                .and_then(|r| grab(r, pos))
             {
                 ui.ctx().set_cursor_icon(if size_locked {
                     CursorIcon::NotAllowed
@@ -1285,104 +1444,98 @@ impl Studio {
                 .drag_start
                 .take()
                 .filter(|s| s.sheet == rect && s.tool == tool);
-            let release = primary_release(
-                ui,
-                rect.expand(6.).intersect(ui.clip_rect()),
-                &mut start,
-                |a| {
-                    let mut press = PagePress::area(a, rect, tool);
-                    if !tool.is_empty() {
+            let release = primary_release(ui, target.intersect(work), &mut start, |a| {
+                let mut press = PagePress::area(a, rect, tool);
+                if !tool.is_empty() {
+                    return press;
+                }
+                if let Some((i, r)) = signature.filter(|(_, r)| handle_at(*r, a).is_some()) {
+                    press.target = DragTarget::Signature(i, r, true);
+                    return press;
+                }
+                if let Some(i) = under(a) {
+                    if view.fields[i].movable_signature() {
+                        press.target =
+                            DragTarget::Signature(i, canvas.screen(view.fields[i].rect), false);
+                    }
+                    return press;
+                }
+                // Solo le maniglie già visibili possono iniziare un ridimensionamento.
+                if !partial && mix.is_empty() && sel.is_some_and(|r| grab(r, a).is_some()) {
+                    press.target = DragTarget::Selected;
+                    return press;
+                }
+                if let Some(elements) = together_at(a) {
+                    if let Some(bounds) = multi_bounds(&elements) {
+                        press.target = DragTarget::Together(elements, bounds);
                         return press;
                     }
-                    if let Some((i, r)) = signature.filter(|(_, r)| handle_at(*r, a).is_some()) {
-                        press.target = DragTarget::Signature(i, r, true);
-                        return press;
+                }
+                // Il riquadro di una forma vuota o inclinata può includere
+                // altre forme o testo anche quando è già selezionata.
+                let direct = graphic_at(a);
+                if graphic_index.is_some_and(|i| {
+                    if view.graphics[i].kind == GraphicKind::Shape {
+                        direct == Some(i)
+                    } else {
+                        sel.is_some_and(|r| r.contains(a))
                     }
-                    if let Some(i) = under(a) {
-                        if view.fields[i].movable_signature() {
-                            press.target =
-                                DragTarget::Signature(i, canvas.screen(view.fields[i].rect), false);
-                        }
-                        return press;
+                }) {
+                    press.target = DragTarget::Selected;
+                    return press;
+                }
+                if let Some(i) = direct {
+                    press.target = DragTarget::Graphic(i);
+                    return press;
+                }
+                let front = hit_with_margin(a, 0.);
+                let selected = self.selected.as_ref().filter(|_| !partial);
+                // Una didascalia sovrapposta resta modificabile con un clic.
+                // Un trascinamento diretto sulla foto non deve invece aprire
+                // un riquadro di selezione che cattura anche la didascalia.
+                let photo = front.and_then(|i| {
+                    if matches!(view.items[i].kind, Kind::Image) {
+                        return Some(i);
                     }
-                    // Solo le maniglie già visibili possono iniziare un ridimensionamento.
-                    if !partial && mix.is_empty() && sel.is_some_and(|r| handle_at(r, a).is_some())
-                    {
-                        press.target = DragTarget::Selected;
-                        return press;
-                    }
-                    if let Some(elements) = together_at(a) {
-                        if let Some(bounds) = multi_bounds(&elements) {
-                            press.target = DragTarget::Together(elements, bounds);
-                            return press;
-                        }
-                    }
-                    // Il riquadro di una forma vuota o inclinata può includere
-                    // altre forme o testo anche quando è già selezionata.
-                    let direct = graphic_at(a);
-                    if graphic_index.is_some_and(|i| {
-                        if view.graphics[i].kind == GraphicKind::Shape {
-                            direct == Some(i)
-                        } else {
-                            sel.is_some_and(|r| r.contains(a))
-                        }
+                    if selected.is_some_and(|s| {
+                        s.indices().contains(&i) && (s.count() == 1 || s.is_group())
                     }) {
-                        press.target = DragTarget::Selected;
-                        return press;
+                        return None;
                     }
-                    if let Some(i) = direct {
-                        press.target = DragTarget::Graphic(i);
-                        return press;
-                    }
-                    let front = hit_with_margin(a, 0.);
-                    let selected = self.selected.as_ref().filter(|_| !partial);
-                    // Una didascalia sovrapposta resta modificabile con un clic.
-                    // Un trascinamento diretto sulla foto non deve invece aprire
-                    // un riquadro di selezione che cattura anche la didascalia.
-                    let photo = front.and_then(|i| {
-                        if matches!(view.items[i].kind, Kind::Image) {
-                            return Some(i);
+                    let caption = canvas.screen(view.items[i].bounds);
+                    view.items[..i].iter().rposition(|item| {
+                        if !matches!(item.kind, Kind::Image) {
+                            return false;
                         }
-                        if selected.is_some_and(|s| {
-                            s.indices().contains(&i) && (s.count() == 1 || s.is_group())
-                        }) {
-                            return None;
-                        }
-                        let caption = canvas.screen(view.items[i].bounds);
-                        view.items[..i].iter().rposition(|item| {
-                            if !matches!(item.kind, Kind::Image) {
-                                return false;
-                            }
-                            let r = canvas.screen(item.bounds);
-                            r.contains_rect(caption) && !r.contains_rect(rect.shrink(1.))
-                        })
+                        let r = canvas.screen(item.bounds);
+                        r.contains_rect(caption) && !r.contains_rect(rect.shrink(1.))
+                    })
+                });
+                if let Some(i) = photo {
+                    // Un riquadro accidentale non equivale a Raggruppa.
+                    let already = selected.is_some_and(|s| {
+                        (s.count() == 1 || s.is_group()) && s.indices().contains(&i)
                     });
-                    if let Some(i) = photo {
-                        // Un riquadro accidentale non equivale a Raggruppa.
-                        let already = selected.is_some_and(|s| {
-                            (s.count() == 1 || s.is_group()) && s.indices().contains(&i)
-                        });
-                        press.target = if already {
-                            DragTarget::Selected
-                        } else {
-                            DragTarget::Photo(i)
-                        };
-                    } else if selected.is_some_and(|s| {
-                        front.map_or_else(
-                            || {
-                                s.indices().iter().any(|&i| {
-                                    (!s.is_group() || !matches!(view.items[i].kind, Kind::Path))
-                                        && canvas.screen(view.items[i].bounds).contains(a)
-                                })
-                            },
-                            |i| s.indices().contains(&i),
-                        )
-                    }) {
-                        press.target = DragTarget::Selected;
-                    }
-                    press
-                },
-            );
+                    press.target = if already {
+                        DragTarget::Selected
+                    } else {
+                        DragTarget::Photo(i)
+                    };
+                } else if selected.is_some_and(|s| {
+                    front.map_or_else(
+                        || {
+                            s.indices().iter().any(|&i| {
+                                (!s.is_group() || !matches!(view.items[i].kind, Kind::Path))
+                                    && canvas.screen(view.items[i].bounds).contains(a)
+                            })
+                        },
+                        |i| s.indices().contains(&i),
+                    )
+                }) {
+                    press.target = DragTarget::Selected;
+                }
+                press
+            });
             self.drag_start = start;
             if ui.input(|input| input.pointer.primary_pressed()) {
                 self.ui.points.clear();
@@ -1405,7 +1558,13 @@ impl Studio {
                     release.or_else(|| ui.input(|i| i.pointer.latest_pos())),
                 ) {
                     let a = press.point;
-                    let end = rect.clamp(z);
+                    let end = if tool.is_empty()
+                        && !matches!(press.target, DragTarget::Area | DragTarget::Signature(..))
+                    {
+                        z
+                    } else {
+                        rect.clamp(z)
+                    };
                     // Risolvi i gruppi una sola volta e solo dopo la soglia del clic.
                     if let DragTarget::Photo(i) = press.target {
                         let doc = &self.docs[self.active];
@@ -1432,7 +1591,7 @@ impl Studio {
                         DragTarget::Together(_, r) | DragTarget::Moving(_, r) => Some(*r),
                         DragTarget::Graphic(i) => Some(canvas.screen(view.graphics[*i].bounds)),
                         DragTarget::Signature(_, r, false) => Some(*r),
-                        DragTarget::Selected => sel.filter(|r| handle_at(*r, a).is_none()),
+                        DragTarget::Selected => sel.filter(|r| grab(*r, a).is_none()),
                         _ => None,
                     };
                     let moving = moving.filter(|_| a.distance(end) > threshold);
@@ -1496,7 +1655,7 @@ impl Studio {
                             }
                         }
                         drag_outline(&p, to, lift);
-                        if done && to != *bounds && rect.expand(1.).contains_rect(to) {
+                        if done && to != *bounds {
                             *action = Some(Action::MoveTogether(
                                 elements.clone(),
                                 Canvas::delta(
@@ -1509,13 +1668,13 @@ impl Studio {
                         let r = canvas.screen(view.graphics[i].bounds);
                         let to = r.translate(end - a);
                         drag_outline(&p, to, lift);
-                        if done && to != r && rect.expand(1.).contains_rect(to) {
+                        if done && to != r {
                             *action = Some(Action::GraphicMove(i, canvas.pdf(to)));
                         }
                     } else if let DragTarget::Moving(target, r) = &press.target {
                         let to = r.translate(end - a);
                         drag_outline(&p, to, lift);
-                        if done && to != *r && rect.expand(1.).contains_rect(to) {
+                        if done && to != *r {
                             *action = Some(Action::MovePhoto(
                                 target.clone(),
                                 canvas.pdf(*r),
@@ -1546,14 +1705,33 @@ impl Studio {
                                             |e| e.original_ratio(),
                                         )
                                 });
-                                drag_to(r, a, end, ratio, size_locked)
+                                if let Some(f) =
+                                    grips.filter(|f| f.angle != 0. && grab(r, a).is_some())
+                                {
+                                    let ratio = f.rect.width() / f.rect.height();
+                                    drag_to(
+                                        f.rect,
+                                        f.local(a),
+                                        f.local(end),
+                                        Some(ratio),
+                                        size_locked,
+                                    )
+                                    .map(|d| {
+                                        Rect::from_center_size(
+                                            f.world(d.center()),
+                                            r.size() * (d.width() / f.rect.width()),
+                                        )
+                                    })
+                                } else {
+                                    drag_to(r, a, end, ratio, size_locked)
+                                }
                             }
                             .map(|d| (r, d))
                         })
                     {
                         if to.is_positive() {
                             drag_outline(&p, to, lift);
-                            if done && to != r && rect.expand(1.).contains_rect(to) {
+                            if done && to != r {
                                 *action = Some(if let Some(i) = graphic_index {
                                     Action::GraphicMove(i, canvas.pdf(to))
                                 } else {
@@ -1729,6 +1907,9 @@ impl Studio {
         }
         if !cfg!(target_os = "macos") || cfg!(test) {
             res.context_menu(|ui| {
+                if self.modify && !view.read_only && !self.elements().is_empty() {
+                    ui.add_enabled_ui(!self.rotation_locked(), |ui| rotation_ui::menu(ui, action));
+                }
                 if !self.ui.mix.is_empty() {
                     self.group_button(ui, action);
                     if ui.button(crate::language::tr("Deseleziona")).clicked() {

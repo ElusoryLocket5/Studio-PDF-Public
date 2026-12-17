@@ -30,7 +30,7 @@ fn filename(name: &str) -> String {
         .collect();
     let name = safe.trim().trim_matches('.');
     let stem = if name.is_empty() {
-        "Documento"
+        crate::language::tr("Documento")
     } else {
         name.get(name.len().saturating_sub(4)..)
             .filter(|s| s.eq_ignore_ascii_case(".pdf"))
@@ -126,7 +126,7 @@ fn item(mtm: MainThreadMarker, picker: Option<&NSSharingServicePicker>) -> Retai
             disabled
         }
     };
-    item.setTitle(&NSString::from_str("Condividi…"));
+    item.setTitle(&NSString::from_str(crate::language::tr("Condividi…")));
     item
 }
 

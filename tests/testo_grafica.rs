@@ -696,3 +696,32 @@ fn visual_table_edits_preserve_all_cell_boundaries_and_neighbours() -> Result<()
     assert_eq!(Document::load_mem(history.current())?.get_pages().len(), 2);
     Ok(())
 }
+
+#[test]
+fn rotate_title_only_across_shared_streams_preserving_bullet_and_subtitle() -> Result<()> {
+    let e = engine()?;
+    for split in [true, false] {
+        let source = sample(split, 0)?;
+        let title = line(&e, &source, 0, "Title")?;
+        let before = e.preview(&source, 0)?;
+        let rotated = e.rotate_elements(&source, 0, &[studio_pdf::Element::Item(title)], 90.)?;
+        let after = e.preview(&rotated, 0)?;
+        for (index, (a, b)) in before.items.iter().zip(&after.items).enumerate() {
+            if index == title {
+                assert_ne!(a.bounds, b.bounds);
+            } else {
+                assert_eq!(a.bounds, b.bounds);
+            }
+        }
+        assert_eq!(e.preview(&rotated, 1)?.rgba, e.preview(&source, 1)?.rgba);
+        assert_eq!(
+            line(&e, &rotated, 0, "Subtitle")?,
+            line(&e, &source, 0, "Subtitle")?
+        );
+        let clipped = sample(split, 4)?;
+        assert!(e
+            .rotate_elements(&clipped, 0, &[studio_pdf::Element::Item(title)], 90.)
+            .is_err());
+    }
+    Ok(())
+}

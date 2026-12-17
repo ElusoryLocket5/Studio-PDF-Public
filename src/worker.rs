@@ -127,6 +127,7 @@ enum Request {
     Find(String),
     Preview(i32, bool),
     Render(i32, i32),
+    Layer(i32, Vec<Element>, [f32; 4], bool),
     Count,
     Sizes,
     Rotations,
@@ -204,8 +205,10 @@ fn valid(p: &Preview) -> bool {
                     .as_ref()
                     .is_none_or(|(name, sz)| name.len() <= 8192 && sz.is_finite())
         })
+        && p.photo_frames.len() <= n
         && p.rotated_text
             .iter()
+            .chain(&p.photo_frames)
             .all(|(i, q)| *i < n && q.0.iter().all(|pair| finite(pair)))
         && info.unit > 0.
         && info.unit <= 75000.
@@ -373,7 +376,7 @@ impl<'a> Session<'a> {
         }
         self.send(&frame)?;
         let max = match req {
-            Request::Count | Request::Render(..) | Request::Batch(..) => 1024,
+            Request::Count | Request::Render(..) | Request::Layer(..) | Request::Batch(..) => 1024,
             _ => META,
         };
         let answer = loop {
@@ -441,6 +444,21 @@ impl<'a> Session<'a> {
             _ => Err(BAD.into()),
         }
     }
+    pub(crate) fn layer(
+        &mut self,
+        page: i32,
+        elements: &[Element],
+        bounds: [f32; 4],
+        background: bool,
+    ) -> Result<RgbaImage> {
+        let Reply::Image(w @ 1..=1280, h @ 1..=1280) =
+            self.request(Request::Layer(page, elements.to_vec(), bounds, background))?
+        else {
+            return Err(BAD.into());
+        };
+        let rgba = self.receive(pdf_pixels::input(w, h)?, true)?;
+        Ok(RgbaImage::from_raw(w, h, rgba).ok_or(BAD)?)
+    }
     pub(crate) fn render(&mut self, page: i32, width: i32) -> Result<RgbaImage> {
         let Reply::Image(w, h) = self.request(Request::Render(page, width))? else {
             return Err(BAD.into());
@@ -507,6 +525,13 @@ fn process(e: &Engine, bytes: &[u8], job: Request) -> Result<(Reply, Vec<u8>)> {
         Request::Count => Ok((Reply::Count(e.page_count(bytes)?), vec![])),
         Request::Sizes => Ok((Reply::Sizes(e.page_sizes(bytes)?), vec![])),
         Request::Rotations => Ok((Reply::Rotations(e.page_rotations(bytes)?), vec![])),
+        Request::Layer(page, elements, bounds, background) => {
+            let bitmap = e.workspace_layer(bytes, page, &elements, bounds, background, None)?;
+            Ok((
+                Reply::Image(bitmap.width(), bitmap.height()),
+                bitmap.into_raw(),
+            ))
+        }
         Request::Render(page, width) => {
             let bitmap = e.render_page(bytes, page, width)?;
             Ok((

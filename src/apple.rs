@@ -186,8 +186,7 @@ mod reference {
                 view.goToPage(&page);
             }
         }
-        window.setTitle(&NSString::from_str(&format!(
-            "{name}.pdf — Istantanea in sola lettura"
+        window.setTitle(&NSString::from_str(&studio_pdf::localized!("{name}.pdf — Istantanea in sola lettura" => "{name}.pdf — Read-Only Snapshot"
         )));
         window.setContentView(Some(&view));
         window.center();
@@ -228,7 +227,7 @@ mod reference {
     }
     pub(crate) fn probe() -> Result<()> {
         open(
-            "Prova Studio PDF",
+            crate::language::tr("Prova Studio PDF"),
             include_bytes!("../output/pdf/A-origine.pdf"),
             0,
         )?;

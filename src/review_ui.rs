@@ -359,7 +359,10 @@ impl ComparePanel {
             ui.colored_label(
                 appearance::ui_color(ui.ctx(), RED),
                 if crate::language::english() {
-                    format!("Comparison unavailable. {error}")
+                    format!(
+                        "Comparison unavailable. {detail}",
+                        detail = crate::language::message(error)
+                    )
                 } else {
                     format!("Confronto non disponibile. {error}")
                 },
@@ -435,7 +438,10 @@ impl ComparePanel {
                     Ok(images) => images.show(ui, change),
                     Err(message) => {
                         ui.label(if crate::language::english() {
-                            format!("Preview unavailable. {message}")
+                            format!(
+                                "Preview unavailable. {detail}",
+                                detail = crate::language::message(&message)
+                            )
                         } else {
                             format!("Anteprima non disponibile. {message}")
                         });
@@ -980,7 +986,7 @@ impl Studio {
                 }
                 if c == "review_export_comments" {
                     return save_report(
-                        "Revisione commenti.tsv",
+                        crate::language::tr("Revisione commenti.tsv"),
                         review::review_tsv(&panel.threads),
                     );
                 }

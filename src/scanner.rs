@@ -132,7 +132,7 @@ define_class!(
                 if devices.len() == 1 {
                     self.ivars().popup.selectItemAtIndex(0);
                     unsafe { self.ivars().view.set_device(Some(device)) };
-                    self.message("Scegli le impostazioni e premi Scansiona. Puoi acquisire più pagine.");
+                    self.message(crate::language::tr("Scegli le impostazioni e premi Scansiona. Puoi acquisire più pagine."));
                 }
             }
         }
@@ -152,14 +152,14 @@ define_class!(
                 unsafe { self.ivars().view.set_device(Some(device)) };
             } else {
                 self.ivars().popup.setEnabled(false);
-                self.message("Nessuno scanner disponibile. Collega o accendi uno scanner compatibile con macOS.");
+                self.message(crate::language::tr("Nessuno scanner disponibile. Collega o accendi uno scanner compatibile con macOS."));
             }
         }
 
         #[unsafe(method(deviceBrowserDidEnumerateLocalDevices:))]
         unsafe fn enumerated(&self, _browser: &DeviceBrowser) {
             if self.ivars().devices.borrow().is_empty() {
-                self.message("Nessuno scanner locale trovato. Collega uno scanner o attendi la ricerca in rete.");
+                self.message(crate::language::tr("Nessuno scanner locale trovato. Collega uno scanner o attendi la ricerca in rete."));
             }
         }
     }
@@ -174,11 +174,11 @@ define_class!(
             error: Option<&NSError>,
         ) {
             if let Some(error) = error {
-                self.message(&format!("Scansione non riuscita: {}", error.localizedDescription()));
+                self.message(&studio_pdf::localized!("Scansione non riuscita: {}" => "Scan failed. {}", error.localizedDescription()));
                 return;
             }
             let Some(data) = data else {
-                self.message("Lo scanner non ha restituito la pagina acquisita.");
+                self.message(crate::language::tr("Lo scanner non ha restituito la pagina acquisita."));
                 return;
             };
             match page_from_scan(data) {
@@ -186,9 +186,9 @@ define_class!(
                     let mut pages = self.ivars().pages.borrow_mut();
                     pages.push(page);
                     self.ivars().import.setEnabled(true);
-                    self.message(&format!("Pagine acquisite: {}. Continua a scansionare oppure scegli Importa scansioni.", pages.len()));
+                    self.message(&studio_pdf::localized!("Pagine acquisite: {}. Continua a scansionare oppure scegli Importa scansioni." => "{} pages scanned. Continue scanning or choose Import Scans.", pages.len()));
                 }
-                Err(error) => self.message(&format!("Impossibile importare la scansione: {error}")),
+                Err(error) => self.message(&studio_pdf::localized!("Impossibile importare la scansione: {}" => "Couldn’t import the scan. {}", crate::language::message(&error))),
             }
         }
 
@@ -267,13 +267,15 @@ pub fn scan() -> Result<Option<Vec<u8>>> {
         return Err("I componenti scanner di macOS non sono disponibili.".into());
     }
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Scansione in PDF"));
+    alert.setMessageText(&NSString::from_str(crate::language::tr("Scansione in PDF")));
     alert.setInformativeText(&NSString::from_str(
-        "Seleziona lo scanner, scegli anteprima, risoluzione e formato del foglio. Le pagine acquisite verranno aperte in un nuovo PDF.",
+        crate::language::tr("Seleziona lo scanner, scegli anteprima, risoluzione e formato del foglio. Le pagine acquisite verranno aperte in un nuovo PDF."),
     ));
-    let import = alert.addButtonWithTitle(&NSString::from_str("Importa scansioni"));
+    let import = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr(
+        "Importa scansioni",
+    )));
     import.setEnabled(false);
-    alert.addButtonWithTitle(&NSString::from_str("Annulla"));
+    alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Annulla")));
     let content = NSView::initWithFrame(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0., 0.), NSSize::new(860., 550.)),
@@ -289,7 +291,9 @@ pub fn scan() -> Result<Option<Vec<u8>>> {
         NSRect::new(NSPoint::new(0., 42.), NSSize::new(860., 468.)),
     );
     let status = NSTextField::wrappingLabelWithString(
-        &NSString::from_str("Ricerca degli scanner locali e di rete…"),
+        &NSString::from_str(crate::language::tr(
+            "Ricerca degli scanner locali e di rete…",
+        )),
         mtm,
     );
     status.setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(860., 36.)));
@@ -301,8 +305,8 @@ pub fn scan() -> Result<Option<Vec<u8>>> {
         let _: () = msg_send![&*view, setHasDisplayModeSimple: true];
         let _: () = msg_send![&*view, setHasDisplayModeAdvanced: true];
         let _: () = msg_send![&*view, setMode: 1_isize];
-        let _: () = msg_send![&*view, setScanControlLabel: &*NSString::from_str("Scansiona")];
-        let _: () = msg_send![&*view, setOverviewControlLabel: &*NSString::from_str("Anteprima")];
+        let _: () = msg_send![&*view, setScanControlLabel: &*NSString::from_str(crate::language::tr("Scansiona"))];
+        let _: () = msg_send![&*view, setOverviewControlLabel: &*NSString::from_str(crate::language::tr("Anteprima"))];
         content.addSubview(&popup);
         content.addSubview(&view);
         content.addSubview(&status);
