@@ -1,20 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.5</title><pubDate>Thu, 17 Dec 2026 20:58:07 GMT</pubDate><description>Studio PDF 2.8.5 · Build 77
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.6</title><pubDate>Thu, 17 Dec 2026 21:25:18 GMT</pubDate><description>Studio PDF 2.8.6 · Build 78
 
 English
 
-- Studio PDF prepares up to two nearby pages for editing while you read. Visible pages take priority, and switching documents or editing clears the old previews.
-- Selecting text, photos and graphics in large PDFs reuses information from the page reader. Text changes are previewed after a short pause while you type.
-- Dragging the rotation handle snaps near quarter turns. You can still enter an exact angle.
-- A light trackpad tap selects an object on another visible page in a spread or in either scrolling direction.
+- Move text, photos and graphics faster in large PDFs. Studio PDF prepares the new preview while it checks the edit.
+- The next move can reuse checks on unchanged data. Studio PDF still verifies the page before showing the result.
+- Undo more consecutive moves in large files. Where possible, the history keeps only the blocks that changed, within the same memory budget.
 
 Italiano
 
-- Mentre leggi, Studio PDF prepara fino a due pagine vicine per la modifica. Le pagine visibili hanno la precedenza. Se modifichi il PDF o cambi documento, le vecchie anteprime vengono scartate.
-- Nei PDF pesanti, la selezione di testi, foto e grafiche riutilizza le informazioni già lette. L’anteprima del testo si aggiorna dopo una breve pausa nella digitazione.
-- Trascinando la maniglia, la rotazione si aggancia vicino ai multipli di 90°. Puoi sempre inserire un angolo preciso.
-- Un tocco leggero sul trackpad seleziona un oggetto su un’altra pagina visibile nelle viste affiancata, verticale e orizzontale.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.5/Studio-PDF-2.8.5-aggiornamento.zip" length="35150858" type="application/octet-stream" sparkle:version="77" sparkle:shortVersionString="2.8.5" sparkle:edSignature="1VLQENDK3cQsZG7vdxzmLMkzgnMQEBT3DBSRO7u7DrgW35iPHF1wIHrYSlzAQA17EdciAMM6LF7EYsog4oBTAw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: vEEewZEO6+CTBbDo++5UzGs04c5zmGGD2aOGneNgjvBY3Sfqc2dTFvzxl8jsNXY9L1H2f8uDmhpNzfaaPxN2Bw==
-length: 2378
+- Spostare testi, foto e grafiche nei PDF pesanti è più veloce. Studio PDF prepara la nuova anteprima mentre controlla la modifica.
+- Per gli spostamenti successivi, Studio PDF riutilizza le verifiche sui dati rimasti identici e controlla la pagina prima di mostrare il risultato.
+- Puoi annullare più spostamenti consecutivi nei file grandi. Quando possibile, la cronologia conserva solo i blocchi modificati, con lo stesso limite di memoria.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.6/Studio-PDF-2.8.6-aggiornamento.zip" length="35136932" type="application/octet-stream" sparkle:version="78" sparkle:shortVersionString="2.8.6" sparkle:edSignature="tFIfTDPz03AOFPIrtZVY5kzIPCkMmvKx6PmfQGl8G3BLTecpKX+7J9JmPU94BpZWuBjvx6Nqi5BFchl7z5/kBA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 6avNOvVZ09NQYhs/QGvlLzSxvCQ2iJLXWztQ62wJZSHs6fOdWhtDORYT1I3Lor2Fh07XToF9vDAzzMBlEmvNBg==
+length: 2055
 -->
