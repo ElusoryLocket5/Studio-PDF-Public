@@ -465,3 +465,103 @@ fn rotate_preserves_a_highlight_shared_with_the_other_page() -> Result<()> {
     assert_eq!(e.line_geometry(&rotated, 1, 3)?.marks, [true, false, false]);
     Ok(())
 }
+
+#[test]
+fn transfer_mixed_group_preserves_both_pages_and_fonts() -> Result<()> {
+    let (e, src) = sample()?;
+    let base = e.preview(&src, 0)?;
+    let elements = [Item(1), Item(2), Item(3), base.graphics[2].element()];
+    let data = e.group_elements(&src, 0, &elements, true)?;
+    let translate = [1., 0., 0., 1., -4., 60.];
+    assert!(e
+        .transfer_elements(&data, 0, 1, &elements[..2], translate)
+        .is_err());
+    let (next, moved) = e.transfer_elements(&data, 0, 1, &elements, translate)?;
+    assert_eq!(e.element_groups(&next, 1)?, vec![moved.clone()]);
+    assert!(e.element_groups(&next, 0)?.is_empty());
+    let out = e.preview(&next, 1)?;
+    let old_count = base.items.len();
+    assert_eq!(out.items.len(), old_count + 6);
+    assert!(out.items[old_count].photo_form);
+    assert!(matches!(&out.items[old_count+2].kind,studio_pdf::Kind::Text(s) if s=="Text"));
+    assert_eq!(e.object_count(&next, 0)?, old_count - 6);
+    let (back, _) = e.transfer_elements(&next, 1, 0, &moved, [1., 0., 0., 1., 4., -60.])?;
+    for page in [0, 1] {
+        assert!(e.render_page(&back, page, 512)? == e.render_page(&src, page, 512)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn transfer_text_and_photo_with_resource_collisions_and_rotated_destination() -> Result<()> {
+    let (e, src) = sample()?;
+    let mut pdf = Document::load_mem(&src)?;
+    let dest = pdf.get_pages()[&2];
+    let other_font =
+        pdf.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"});
+    let res = pdf
+        .get_dictionary_mut(dest)?
+        .get_mut(b"Resources")?
+        .as_dict_mut()?;
+    res.get_mut(b"Font")?.as_dict_mut()?.set("F", other_font);
+    let d = pdf.get_dictionary_mut(dest)?;
+    d.set("Rotate", 90);
+    d.set("UserUnit", 2);
+    let data = save(pdf)?;
+    let original = e.preview(&data, 0)?;
+    let result = e
+        .transfer_elements(
+            &data,
+            0,
+            1,
+            &[Item(2), Item(3)],
+            [0., 0.5, -0.5, 0., 150., 50.],
+        )?
+        .0;
+    let new = e.preview(&result, 1)?;
+    let n = original.items.len();
+    assert_eq!(new.items.len(), n + 2);
+    assert_eq!(new.rotation, 1);
+    assert!(matches!(new.items[n].kind, studio_pdf::Kind::Image));
+    assert!(matches!(&new.items[n+1].kind,studio_pdf::Kind::Text(t) if t=="Text"));
+    assert_eq!(
+        new.items[n + 1].font.as_ref().unwrap().0,
+        original.items[3].font.as_ref().unwrap().0
+    );
+    assert_ne!(
+        new.items[n + 1].font.as_ref().unwrap().0,
+        new.items[3].font.as_ref().unwrap().0
+    );
+    assert_eq!(new.items[n].bounds, [110., 95., 130., 115.]);
+    Ok(())
+}
+
+#[test]
+fn transfer_single_nested_logo_and_group_without_changing_shared_form() -> Result<()> {
+    for linked in [false, true] {
+        let (e, src) = sample()?;
+        let view = e.preview(&src, 0)?;
+        let mut elements = vec![view.graphics[0].element()];
+        let untouched = vec![Item(1), view.graphics[1].element()];
+        let src = e.group_elements(&src, 0, &untouched, true)?;
+        let src = if linked {
+            elements.push(Item(3));
+            e.group_elements(&src, 0, &elements, true)?
+        } else {
+            src
+        };
+        let (next, moved) =
+            e.transfer_elements(&src, 0, 1, &elements, [1., 0., 0., 1., 0., -50.])?;
+        assert_eq!(e.preview(&next, 0)?.graphics.len(), 2);
+        let after = e.preview(&next, 1)?;
+        assert_eq!(after.graphics.len(), 4);
+        assert!(after.graphics.iter().any(|g| moved.contains(&g.element())));
+        assert_eq!(e.element_groups(&next, 0)?.len(), 1);
+        assert_eq!(e.element_groups(&next, 1)?.len(), usize::from(linked));
+        let (back, _) = e.transfer_elements(&next, 1, 0, &moved, [1., 0., 0., 1., 0., 50.])?;
+        for page in [0, 1] {
+            assert!(e.render_page(&back, page, 512)? == e.render_page(&src, page, 512)?);
+        }
+    }
+    Ok(())
+}

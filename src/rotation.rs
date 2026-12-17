@@ -81,7 +81,11 @@ fn enclosed(bounds: [f32; 4], page: [f32; 4]) -> bool {
         && bounds[3] <= page[3] + 0.02
 }
 
-fn verify_object(original: &PdfPageObject<'_>, saved: &PdfPageObject<'_>, m: Matrix) -> Result<()> {
+pub(super) fn verify_object(
+    original: &PdfPageObject<'_>,
+    saved: &PdfPageObject<'_>,
+    m: Matrix,
+) -> Result<()> {
     // Checking all six coefficients catches rotation of a square whose bounds
     // would be indistinguishable from an untouched or mirrored original.
     let expected = product(m, matrix(original.matrix()?));

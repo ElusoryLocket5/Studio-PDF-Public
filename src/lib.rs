@@ -19,6 +19,7 @@ pub mod image_layout;
 mod image_move;
 mod incident;
 mod rotation;
+mod transfer;
 pub use incident::Incident;
 mod office;
 mod photo_object;

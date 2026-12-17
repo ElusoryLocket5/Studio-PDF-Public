@@ -63,7 +63,7 @@ enum Job {
 }
 
 enum Output {
-    Raster(ColorImage),
+    Raster(Option<ColorImage>, Option<Job>),
     Activate(Box<View>),
 }
 
@@ -75,6 +75,7 @@ struct Pending {
 impl Job {
     fn start(
         self,
+        following: Vec<(i32, i32)>,
         ctx: &Context,
         bytes: &Snapshot,
         access: Option<&studio_pdf::ReadAccess>,
@@ -95,38 +96,39 @@ impl Job {
         let _ = std::thread::Builder::new()
             .name("Pagina continua".into())
             .spawn(move || {
-                let render = || -> Result<Output> {
+                let render = || -> Result<()> {
                     let engine = Engine::load(&library()?)?;
                     if let Some(access) = access {
                         access.attach(&engine);
                     }
                     match self {
                         Job::Raster(page, width) => {
-                            let image = engine.render_page(&data, page as i32, width)?;
-                            if image.len() > MAX_BYTES {
-                                return Err("Anteprima troppo grande.".into());
-                            }
-                            let size = [image.width() as usize, image.height() as usize];
-                            Ok(Output::Raster(ColorImage::from_rgba_unmultiplied(
-                                size,
-                                image.as_raw(),
-                            )))
+                            let requests = std::iter::once((page as i32, width))
+                                .chain(following.iter().copied());
+                            let mut next = following.iter();
+                            engine.render_strip(&data, requests, |_, image| {
+                                let raster = image.filter(|im| im.len() <= MAX_BYTES).map(|im| {
+                                    ColorImage::from_rgba_unmultiplied(
+                                        [im.width() as usize, im.height() as usize],
+                                        im.as_raw(),
+                                    )
+                                });
+                                let more = next.next().map(|&(i, w)| Job::Raster(i as usize, w));
+                                let live = tx.send(Output::Raster(raster, more)).is_ok();
+                                context.request_repaint();
+                                live
+                            })?;
                         }
                         Job::Activate(page) => {
                             let preview = engine.preview(&data, page as i32)?;
-                            Ok(Output::Activate(Box::new(View::from_preview(
-                                &context,
-                                &engine,
-                                &data,
-                                page as i32,
-                                preview,
-                            ))))
+                            let view =
+                                View::from_preview(&context, &engine, &data, page as i32, preview);
+                            let _ = tx.send(Output::Activate(Box::new(view)));
                         }
                     }
+                    Ok(())
                 };
-                if let Ok(result) = render() {
-                    let _ = tx.send(result);
-                }
+                let _ = render();
                 drop(tx);
                 drop(guard);
                 context.request_repaint();
@@ -187,6 +189,13 @@ impl Reader {
         Ok(reader)
     }
 
+    pub(super) fn focus_without_scroll(&mut self, page: i32) {
+        if self.flow.is_some() {
+            self.expected = Some(page as usize);
+            self.following = false;
+        }
+    }
+
     fn same(&self, source: Option<&Snapshot>) -> bool {
         self.source
             .as_ref()
@@ -239,20 +248,32 @@ impl Reader {
                     return Some(*view);
                 }
             }
-            Ok(Output::Raster(image)) => {
+            Ok(Output::Raster(image, next)) => {
                 if let Job::Raster(page, _) = pending.job {
                     if page != active && range.contains(&page) {
-                        let bytes = image.pixels.len() * 4;
-                        if self.room(page, bytes) {
-                            self.visible.insert(
-                                page,
-                                Some(ctx.load_texture(
-                                    "Pagina continua",
-                                    image,
-                                    TextureOptions::LINEAR,
-                                )),
-                            );
+                        if let Some(image) = image {
+                            if self.room(page, image.pixels.len() * 4) {
+                                self.visible.insert(
+                                    page,
+                                    Some(ctx.load_texture(
+                                        "Pagina continua",
+                                        image,
+                                        TextureOptions::LINEAR,
+                                    )),
+                                );
+                            }
+                        } else {
+                            self.visible.entry(page).or_insert(None);
                         }
+                    }
+                }
+                if let Some(job @ Job::Raster(page, _)) = next {
+                    if range.contains(&page) {
+                        self.pending = Some(Pending {
+                            job,
+                            rx: pending.rx,
+                        });
+                        ctx.request_repaint();
                     }
                 }
             }
@@ -262,7 +283,7 @@ impl Reader {
             }
             Err(TryRecvError::Disconnected) => match pending.job {
                 Job::Raster(page, _) if range.contains(&page) => {
-                    self.visible.insert(page, None);
+                    self.visible.entry(page).or_insert(None);
                 }
                 Job::Activate(page) if page == current => self.failed_page = Some(page),
                 _ => {}
@@ -288,7 +309,7 @@ impl Reader {
         self.bytes_used() - old + bytes <= MAX_BYTES
     }
 
-    fn raster_job(
+    fn raster_jobs(
         &self,
         range: Range<usize>,
         shown: Range<usize>,
@@ -296,14 +317,14 @@ impl Reader {
         current: usize,
         density: f32,
         refine: bool,
-    ) -> Option<Job> {
+    ) -> Vec<(i32, i32)> {
         // Anche la pagina più alta è limitata a tre volte la larghezza.
         // Se cresce il numero di fogli visibili, sostituire prima le
         // anteprime troppo grandi, conservandole fino al risultato nuovo.
         let per_page = MAX_BYTES / range.len().max(1);
         let free = MAX_BYTES - self.bytes_used();
         let limit = ((per_page / 12) as f32).sqrt().clamp(16., 1400.);
-        range
+        let mut jobs: Vec<_> = range
             .filter(|&i| i != active)
             .filter_map(|i| {
                 let p = &self.pages[i];
@@ -331,10 +352,22 @@ impl Reader {
                     }
                     _ => return None,
                 };
-                Some(((priority, i.abs_diff(current)), Job::Raster(i, target)))
+                Some(((priority, i.abs_diff(current)), (i as i32, target)))
             })
-            .min_by_key(|(priority, _)| *priority)
-            .map(|(_, job)| job)
+            .collect();
+        jobs.sort_unstable();
+        // Keep the viewport ahead of prefetch, with a bounded queue. During
+        // a zoom-out, shrink the previous textures before filling free slots.
+        let mut slots = free / per_page.max(1);
+        jobs.into_iter()
+            .filter_map(|((priority, _), request)| {
+                if priority == 0 || priority == 2 {
+                    slots = slots.checked_sub(1)?;
+                }
+                Some(request)
+            })
+            .take(8)
+            .collect()
     }
 }
 
@@ -480,7 +513,20 @@ impl Studio {
         let mut clicked = false;
         if action.is_none() && !self.ui.diagnostics.previewing() {
             for &(index, rect) in &shown {
-                if index != active && self.activate_visible_page(ui, index as i32, rect) {
+                if index == active {
+                    continue;
+                }
+                let revision = self.current().revision;
+                let prior = self.view.as_ref().map(|v| v.texture.clone());
+                if self.activate_visible_page(ui, index as i32, rect) {
+                    if self.current().revision == revision {
+                        let reader = &mut self.ui.continuous;
+                        reader.visible.remove(&index);
+                        if let Some(texture) = prior.filter(|t| reader.room(active, t.byte_size()))
+                        {
+                            reader.visible.insert(active, Some(texture));
+                        }
+                    }
                     active = index;
                     clicked = true;
                     break;
@@ -561,18 +607,25 @@ impl Studio {
             }
         }
         if reader.pending.is_none() {
+            let mut following = Vec::new();
             if job.is_none() {
-                job = reader.raster_job(
-                    range,
-                    first..limit,
-                    active,
-                    current,
-                    layout.scale * ui.pixels_per_point(),
-                    now >= reader.idle_after,
-                );
+                let mut batch = reader
+                    .raster_jobs(
+                        range,
+                        first..limit,
+                        active,
+                        current,
+                        layout.scale * ui.pixels_per_point(),
+                        now >= reader.idle_after,
+                    )
+                    .into_iter();
+                job = batch
+                    .next()
+                    .map(|(i, width)| Job::Raster(i as usize, width));
+                following.extend(batch);
             }
             if let Some(job) = job {
-                reader.pending = job.start(ui.ctx(), &bytes, reader.access.as_ref());
+                reader.pending = job.start(following, ui.ctx(), &bytes, reader.access.as_ref());
             }
         }
         let page = &reader.pages[active];
@@ -606,19 +659,40 @@ impl Studio {
             }
         }
         if ui.is_rect_visible(rect.expand(6.)) || self.edit.is_some() || self.drag_start.is_some() {
-            let mut work = ui.clip_rect();
-            for &(i, other) in &shown {
-                if i != active {
-                    sheet::exclude_neighbour(&mut work, rect, other);
-                }
-            }
-            self.active_page_ui(ui, rect, layout.scale, turn, work, action);
+            let neighbours = shown
+                .iter()
+                .filter(|(i, _)| *i != active)
+                .map(|&(i, rect)| (i as i32, rect))
+                .collect::<Vec<_>>();
+            self.active_page_ui(ui, rect, layout.scale, turn, &neighbours, action);
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_prioritizes_every_visible_sheet_before_preloading_neighbours() {
+        let mut reader = Reader::default();
+        for index in 0..15 {
+            reader.pages.push(PageBox {
+                index,
+                turn: 0,
+                points: vec2(612., 792.),
+                offset: 792. * index as f32,
+            });
+        }
+        let jobs = reader.raster_jobs(1..8, 2..7, 3, 4, 0.65, true);
+        let pages: Vec<_> = jobs.iter().map(|(i, _)| *i).collect();
+        assert_eq!(pages, [4, 5, 2, 6, 1, 7]);
+        let total: usize = jobs
+            .iter()
+            .map(|&(_, w)| 12 * w as usize * w as usize)
+            .sum();
+        assert!(total <= MAX_BYTES);
+        assert_eq!(reader.raster_jobs(0..15, 1..14, 1, 13, 0.65, true).len(), 8);
+    }
+
     #[test]
     fn riduzione_delle_anteprime_senza_superare_il_budget() {
         let ctx = Context::default();
@@ -643,7 +717,12 @@ mod tests {
         // Il primo lavoro libera spazio ridimensionando un'anteprima.
         // Le altre pagine visibili possono quindi entrare nella stessa memoria.
         let mut n = 0;
-        while let Some(job) = reader.raster_job(0..15, 0..14, 0, 7, 3., true) {
+        while let Some((page, width)) = reader
+            .raster_jobs(0..15, 0..14, 0, 7, 3., true)
+            .into_iter()
+            .next()
+        {
+            let job = Job::Raster(page as usize, width);
             n += 1;
             assert!(n <= 24, "Ricalcolo ripetuto a vista ferma");
             let Job::Raster(i, width) = job else {
@@ -655,7 +734,7 @@ mod tests {
             let image = ColorImage::filled([width as usize, 3 * width as usize], WHITE);
             let (tx, rx) = mpsc::sync_channel(1);
             reader.pending = Some(Pending { job, rx });
-            assert!(tx.send(Output::Raster(image)).is_ok());
+            assert!(tx.send(Output::Raster(Some(image), None)).is_ok());
             assert!(reader.collect(&ctx, 0..15, 7, 0).is_none());
             assert!(reader.bytes_used() <= MAX_BYTES);
         }
@@ -685,7 +764,10 @@ mod tests {
         assert!(reader.pending.is_some());
         app.change(&ctx, updated.clone(), "Ruotata")?;
         assert!(tx
-            .send(Output::Raster(ColorImage::filled([1, 1], WHITE)))
+            .send(Output::Raster(
+                Some(ColorImage::filled([1, 1], WHITE)),
+                None
+            ))
             .is_err());
         assert_eq!(app.ui.continuous.flow, Some(Flow::Vertical));
         assert!(app.ui.continuous.same(Some(&updated)));

@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.8.2   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.3   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.3
+
+I cataloghi PDF pesanti si aprono più rapidamente e occupano meno memoria. Il lettore carica i dati della pagina quando servono.
+
+Nello scorrimento orizzontale e verticale le pagine visibili si caricano insieme. Per proseguire usa la rotella o il trackpad. In queste due viste le frecce in basso sono nascoste.
+
+Trascina una foto, un testo, un logo, un gruppo compatibile o una firma a mano su un’altra pagina visibile. Rilascia sul foglio per trasferire la selezione o nel margine grigio per lasciarla associata alla pagina di partenza. Con ⌘Z annulli lo spostamento su entrambe le pagine.
 
 NOVITÀ DELLA VERSIONE 2.8.2
 

@@ -1219,6 +1219,7 @@ pub fn translate(s: &str) -> &str {
         "Non ci sono elementi fuori pagina." => "There are no objects outside the page.",
         "Elemento fuori pagina selezionato. Trascinalo oppure usa Vista → Riporta selezione sul foglio." => "Off-page object selected. Drag it or use View → Bring Selection Back to Page.",
         "Selezione ruotata." => "Selection rotated.",
+        "Impossibile trasferire la selezione. Entrambe le pagine sono rimaste invariate." => "The selection could not be moved. Both pages are unchanged.",
         "Impossibile isolare la rotazione della selezione. Documento invariato." => "The selection could not be rotated independently. The document is unchanged.",
         "Per ruotare l’intero gruppo seleziona tutti i suoi elementi." => "Select all members of the group to rotate it.",
         "Sblocca le dimensioni dell’immagine prima di ruotarla." => "Unlock the image dimensions before rotating it.",

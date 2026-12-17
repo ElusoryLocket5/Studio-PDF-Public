@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.2/Studio-PDF-2.8.2-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.2 per Mac · DMG universale"></a>
-  <a href="#novità-della-282"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.2"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.3 per Mac · DMG universale"></a>
+  <a href="#novità-della-283"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.3"></a>
 </p>
 
 ## Perché Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Primi passi
 
-Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.2/Studio-PDF-2.8.2-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
+Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
 
 > [!NOTE]
-> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.2/Studio-PDF-2.8.2.sha256).
+> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3.sha256).
 > Se al primo avvio macOS non può verificare lo sviluppatore e ti fidi della copia, scegli **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**. [Guida alla sicurezza di Apple](https://support.apple.com/it-it/102445).
 
 **Prova una modifica.** Scegli **☰ → Apri i due esempi**. Passa alla scheda **A-origine** e seleziona **Modifica**. Fai doppio clic su una riga, correggi il testo e premi <kbd>Invio</kbd>. Con **File → Salva una copia…** ottieni un PDF separato.
@@ -55,14 +55,11 @@ Scegli lo stile in **Studio PDF → Impostazioni… → Aspetto**. Gli strumenti
 | :---: | :---: |
 | [![Studio PDF con la barra in stile Classico](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF con la barra in stile Liquid Glass](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## Novità della 2.8.2
+## Novità della 2.8.3
 
-- I PDF aperti dal Finder si caricano in background. Per i file più pesanti puoi controllare l’avanzamento e premere Esc o Annulla. La nuova scheda compare quando la prima pagina è pronta.
-- Corretto un arresto durante la scelta di un PDF con gesti del trackpad in corso. Apri, Unisci e In lotto usano il selettore di macOS senza interrompere la gestione dei gesti.
-- Seleziona testo, foto, grafica o un gruppo compatibile e scegli Ruota selezione con il tasto destro. Nelle proprietà puoi anche indicare l’angolo in gradi. Un valore positivo ruota in senso orario.
-- Trascina la maniglia circolare sopra la foto per ruotarla. Tieni premuto Maiuscole per procedere a scatti di 15°. Esc interrompe il gesto e ⌘Z annulla la rotazione.
-- Trascina un elemento oltre il bordo per appoggiarlo nel margine grigio. Alla riapertura del PDF puoi usare **Vista → Seleziona elemento fuori pagina** e **Vista → Riporta selezione sul foglio**. Il contenuto esterno resta nel file. In stampa si vede solo la parte sul foglio.
-- La lingua inglese si applica ai comandi di modifica, ai menu, alle finestre, ai messaggi di errore e alle notifiche di aggiornamento. Il testo dei documenti e i nomi dei file restano nella lingua originale.
+- I cataloghi PDF pesanti si aprono più rapidamente e occupano meno memoria. Il lettore carica i dati della pagina quando servono.
+- Nello scorrimento orizzontale e verticale le pagine visibili si caricano insieme. Per proseguire usa la rotella o il trackpad. In queste due viste le frecce in basso sono nascoste.
+- Trascina una foto, un testo, un logo, un gruppo compatibile o una firma a mano su un’altra pagina visibile. Rilascia sul foglio per trasferire la selezione o nel margine grigio per lasciarla associata alla pagina di partenza. Con ⌘Z annulli lo spostamento su entrambe le pagine.
 
 [Cronologia completa](CHANGELOG.md) · [Tutte le versioni e le impronte di verifica](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

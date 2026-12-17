@@ -397,6 +397,72 @@ impl Engine {
         self.save_groups(&after, page, sets)
     }
 
+    /// The two pages must change together, including indices of groups left
+    /// behind. Only move complete groups, retaining separate group identities.
+    pub(super) fn transfer_groups(
+        &self,
+        sel: &Selection,
+        after: Snapshot,
+        page: i32,
+        start: usize,
+        elements: &[Element],
+        partial: &std::collections::BTreeMap<usize, Graphic>,
+    ) -> Result<(Snapshot, Vec<Element>)> {
+        let old = groups(&sel.snapshot, sel.page)?;
+        let mut dest = groups(&sel.snapshot, page)?;
+        let mut moved = vec![elements.to_vec()];
+        let map = |i| {
+            sel.indices
+                .binary_search(&i)
+                .map(|pos| start + pos)
+                .map_err(|_| -> Box<dyn std::error::Error> { INVALID.into() })
+        };
+        let map_parts = |sets: &mut Sets, moving: bool| -> Result<()> {
+            for e in sets.iter_mut().flatten() {
+                if let Element::Graphic { indices, children } = e {
+                    if let Some(g) = indices.first().and_then(|i| partial.get(i)) {
+                        for i in children {
+                            let which = g.children.binary_search(i);
+                            *i = if moving {
+                                which.ok().ok_or(PARTIAL)?
+                            } else {
+                                *i - which.err().ok_or(PARTIAL)?
+                            };
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        map_parts(&mut moved, true)?;
+        remap(&mut moved, map)?;
+        let mut out = after;
+        if !old.is_empty() {
+            let (mut incoming, mut left): (Sets, Sets) = old
+                .into_iter()
+                .partition(|g| g.iter().all(|e| elements.contains(e)));
+            map_parts(&mut incoming, true)?;
+            map_parts(&mut left, false)?;
+            remap(&mut incoming, map)?;
+            dest.extend(incoming);
+            let removed: Vec<_> = sel
+                .indices
+                .iter()
+                .filter(|i| !partial.contains_key(i))
+                .copied()
+                .collect();
+            remap(&mut left, |i| {
+                let pos = removed.binary_search(&i).err().ok_or(PARTIAL)?;
+                Ok(i - pos)
+            })?;
+            out = self.save_groups(&out, sel.page, left)?;
+        }
+        if !dest.is_empty() {
+            out = self.save_groups(&out, page, dest)?;
+        }
+        Ok((out, moved.remove(0)))
+    }
+
     pub(super) fn groups_after_paste(
         &self,
         before: &[u8],

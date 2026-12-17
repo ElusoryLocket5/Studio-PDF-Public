@@ -1,5 +1,14 @@
 # Componenti e campioni
 
+- In `vendor/lopdf` si trovano i sorgenti di lopdf 0.38.0 con licenza MIT,
+  il README originale e il manifesto senza gli esempi e le dipendenze di test.
+  In `src/parser/mod.rs` la lettura di un oggetto indiretto parte dal suo
+  offset verificato. Questo evita di contare le righe di tutto il prefisso
+  per ogni voce dell’indice. Restano invariati gli offset assoluti dei flussi.
+  Il nuovo metodo di sola lettura `Reader::read_index` in `src/reader.rs`
+  consente di consultare i flussi dal PDF in memoria senza duplicarli.
+  Salvataggi e documenti cifrati usano il caricamento completo.
+
 - Le dipendenze Rust sono fissate in Cargo.lock; le relative licenze sono in
   strumenti/Licenze-Rust.txt.
 - Il packaging usa Sparkle 2.11.0 dalla distribuzione ufficiale verificata e ne

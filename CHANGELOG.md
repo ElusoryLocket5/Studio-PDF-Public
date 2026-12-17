@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.3
+
+**English**
+
+- Large PDF catalogs open faster and use less memory. The reader loads data for the current page as needed.
+- In horizontal and vertical scrolling views, visible pages load together. Scroll with the mouse or trackpad to continue reading. The bottom page arrows are hidden in both views.
+- Drag a picture, text, logo, compatible group or handwritten signature onto another visible page. Release over the page to move the selection, or over the gray margin to keep it on its original page. Press ⌘Z to undo the move on both pages.
+
+**Italiano**
+
+- I cataloghi PDF pesanti si aprono più rapidamente e occupano meno memoria. Il lettore carica i dati della pagina quando servono.
+- Nello scorrimento orizzontale e verticale le pagine visibili si caricano insieme. Per proseguire usa la rotella o il trackpad. In queste due viste le frecce in basso sono nascoste.
+- Trascina una foto, un testo, un logo, un gruppo compatibile o una firma a mano su un’altra pagina visibile. Rilascia sul foglio per trasferire la selezione o nel margine grigio per lasciarla associata alla pagina di partenza. Con ⌘Z annulli lo spostamento su entrambe le pagine.
+
 ## 2.8.2
 
 **English**

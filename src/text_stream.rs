@@ -9,7 +9,7 @@ pub(super) fn kinds(p: &PdfPage<'_>) -> Vec<u8> {
     p.objects().iter().map(|o| graphics::kind(&o)).collect()
 }
 
-fn content(pdf: &Document, id: lopdf::ObjectId) -> Result<Vec<u8>> {
+pub(super) fn content(pdf: &Document, id: lopdf::ObjectId) -> Result<Vec<u8>> {
     let mut buffer = Vec::new();
     for stream in overlays::streams(pdf, id)? {
         let data = image_move::content(pdf.dereference(&stream)?.1.as_stream()?)?;
@@ -91,7 +91,7 @@ impl Spacing {
         page: i32,
         p: &PdfPage<'_>,
     ) -> Result<std::collections::HashMap<usize, String>> {
-        let doc = crate::pdf_index::load(bytes)?;
+        let doc = crate::pdf_index::inspect_only(bytes, Some(page))?;
         let id = structure::page_id(&doc, page)?;
         let fonts = doc.get_page_fonts(id)?;
         let mut encodings = std::collections::HashMap::new();

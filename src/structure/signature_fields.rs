@@ -166,3 +166,60 @@ fn studio_placeholder(d: &Document, field: &Field) -> bool {
             .any(|label| field_body(field.rect, label).is_ok_and(|body| body.as_bytes() == bytes))
     })
 }
+
+impl Engine {
+    /// Move only a previously recognized ink signature or an independent,
+    /// unsigned widget. Keep its field ID, AcroForm membership and appearance.
+    pub fn transfer_signature(
+        &self,
+        bytes: &Snapshot,
+        from: i32,
+        to: i32,
+        field: &Field,
+        rect: [f32; 4],
+    ) -> Result<Snapshot> {
+        if from == to || !field.movable_signature() || !self.allows_replacement(bytes)? {
+            return Err("Campo firma protetto o già firmato.".into());
+        }
+        let original = self.editable(bytes)?;
+        let mut doc = crypto::unsigned_document(bytes)?;
+        let old = page_id(&doc, from)?;
+        let target = page_id(&doc, to)?;
+        if old == target {
+            return Err("Pagina non valida.".into());
+        }
+        let id = field.id;
+        let candidates = if field.ink_signature {
+            self.ink_signatures(bytes, from)?
+        } else {
+            self.fields(bytes, from)?
+        };
+        if !candidates
+            .iter()
+            .any(|f| f.id == id && f.movable_signature())
+        {
+            return Err("Seleziona un campo firma vuoto.".into());
+        }
+        let matches = |v: &Object| v.as_reference().ok() == Some(id);
+        for &page in doc.get_pages().values() {
+            let refs = read_list(&doc, doc.get_dictionary(page)?, b"Annots")?;
+            if refs.iter().filter(|v| matches(v)).count() != usize::from(page == old) {
+                return Err("Il campo firma è condiviso fra più annotazioni.".into());
+            }
+        }
+        let mut refs = read_list(&doc, doc.get_dictionary(old)?, b"Annots")?;
+        refs.retain(|v| !matches(v));
+        doc.get_dictionary_mut(old)?.set("Annots", refs);
+        let mut refs = read_list(&doc, doc.get_dictionary(target)?, b"Annots")?;
+        refs.push(Object::Reference(id));
+        doc.get_dictionary_mut(target)?.set("Annots", refs);
+        doc.get_dictionary_mut(id)?.set("P", target);
+        let next = self.write_structured(doc, original.pages().len())?;
+        let edit = SignatureFieldEdit::Place(rect);
+        if field.ink_signature {
+            self.edit_ink_signature(&next, to, id, edit)
+        } else {
+            self.edit_signature_field(&next, to, id, edit)
+        }
+    }
+}

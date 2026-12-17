@@ -495,6 +495,22 @@ pub fn batch(
 fn read_frame(io: &mut UnixStream, limit: usize) -> Result<Vec<u8>> {
     let mut size = [0; 4];
     io.read_exact(&mut size)?;
+    read_payload(io, size, limit)
+}
+
+// End of a strip is a clean socket close between requests. A partial length
+// or payload is still an error and must never be treated as a completed job.
+fn next_request(io: &mut UnixStream) -> Result<Option<Request>> {
+    let mut size = [0; 4];
+    if io.read(&mut size[..1])? == 0 {
+        return Ok(None);
+    }
+    io.read_exact(&mut size[1..])?;
+    Ok(Some(serde_json::from_slice(&read_payload(
+        io, size, 65536,
+    )?)?))
+}
+fn read_payload(io: &mut UnixStream, size: [u8; 4], limit: usize) -> Result<Vec<u8>> {
     let len = u32::from_le_bytes(size) as usize;
     if len > limit {
         return Err(BAD.into());
@@ -509,7 +525,12 @@ fn write_frame(io: &mut UnixStream, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn process(e: &Engine, bytes: &[u8], job: Request) -> Result<(Reply, Vec<u8>)> {
+fn process<'a>(
+    e: &'a Engine,
+    bytes: &'a [u8],
+    job: Request,
+    strip: &mut Option<pdfium_render::prelude::PdfDocument<'a>>,
+) -> Result<(Reply, Vec<u8>)> {
     match job {
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp) => {
@@ -533,7 +554,10 @@ fn process(e: &Engine, bytes: &[u8], job: Request) -> Result<(Reply, Vec<u8>)> {
             ))
         }
         Request::Render(page, width) => {
-            let bitmap = e.render_page(bytes, page, width)?;
+            if strip.is_none() {
+                *strip = Some(e.open(bytes)?);
+            }
+            let bitmap = Engine::render_open_page(strip.as_ref().ok_or(BAD)?, page, width)?;
             Ok((
                 Reply::Image(bitmap.width(), bitmap.height()),
                 bitmap.into_raw(),
@@ -603,15 +627,18 @@ pub fn serve() -> Result<()> {
         e.1.borrow_mut()
             .insert(Sha256::digest(&bytes).into(), password);
     }
-    loop {
-        let req: Request = serde_json::from_slice(&read_frame(&mut io, 65536)?)?;
+    let mut strip = None;
+    while let Some(req) = next_request(&mut io)? {
         let keep = matches!(req, Request::Render(..));
+        if !keep {
+            strip = None;
+        }
         let preview = matches!(req, Request::Preview(..));
         let opening = preview || matches!(req, Request::Count);
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
-        let (reply, payload) = match process(&e, &bytes, req) {
+        let (reply, payload) = match process(&e, &bytes, req, &mut strip) {
             Ok(ok) => ok,
             Err(error) => (Reply::failure(opening, preview, error.as_ref()), Vec::new()),
         };
@@ -630,11 +657,26 @@ pub fn serve() -> Result<()> {
             return Ok(());
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_closure_only_between_complete_frames() -> Result<()> {
+        for cut in 0..5 {
+            let (mut client, mut worker) = UnixStream::pair()?;
+            client.write_all(&[1, 0, 0, 0][..cut])?;
+            drop(client);
+            if cut == 0 {
+                assert!(next_request(&mut worker)?.is_none());
+            } else {
+                assert!(next_request(&mut worker).is_err());
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn preview_failure_preserves_only_the_code_and_password_has_priority() -> Result<()> {
         use crate::Incident;

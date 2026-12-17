@@ -624,6 +624,7 @@ enum Action {
     ToggleElement(Element),
     SelectElements(Vec<Element>),
     MoveTogether(Vec<Element>, [f32; 2]),
+    DropOnPage(sheet::PageDrop),
     Nudge([f32; 2]),
     GraphicMove(usize, [f32; 4]),
     GraphicColor([u8; 3], [u8; 3]),
@@ -1049,10 +1050,20 @@ impl Studio {
     }
 
     fn change(&mut self, ctx: &Context, data: Snapshot, message: &str) -> Result<()> {
+        self.change_at(ctx, data, self.current().page, message)
+    }
+
+    fn change_at(
+        &mut self,
+        ctx: &Context,
+        data: Snapshot,
+        requested: i32,
+        message: &str,
+    ) -> Result<()> {
         self.pause_update_installation();
         let doc = &mut self.docs[self.active];
         // Non aggiornare la cronologia finché la nuova pagina non si può visualizzare.
-        let (preview, page) = self.engine.navigation_preview(&data, doc.page)?;
+        let (preview, page) = self.engine.navigation_preview(&data, requested)?;
         let view = View::from_preview(ctx, &self.engine, &data, page, preview);
         doc.history.apply(data);
         // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
@@ -1405,6 +1416,7 @@ impl Studio {
             ToggleElement(e) if writable => self.toggle_element(ctx, e)?,
             SelectElements(elements) if writable => self.select_elements(ctx, elements)?,
             Nudge(delta) if writable => self.nudge(ctx, delta)?,
+            DropOnPage(drop) if writable => self.drop_on_page(ctx, drop)?,
             MoveTogether(elements, delta) if writable => {
                 self.move_together(ctx, elements, delta)?
             }

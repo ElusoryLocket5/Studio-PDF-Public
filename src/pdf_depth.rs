@@ -14,6 +14,7 @@ const LIMIT: &str = "La struttura del PDF supera i limiti di elaborazione. Docum
 const CYCLE: &str = "Il PDF contiene un riferimento ricorsivo non sicuro. Documento invariato.";
 const DEPTH: usize = 48;
 const MAX_OBJECTS: usize = 500_000;
+const TOKENS: usize = 16_000_000;
 const STREAM: usize = 64 * 1024 * 1024;
 
 thread_local! {
@@ -69,8 +70,8 @@ pub(crate) fn before_open(bytes: &[u8], password: Option<&str>) -> Result<()> {
     if budget.locked {
         return Err(crate::worker::Locked.into());
     }
-    let doc = crate::pdf_index::parse(bytes)?;
-    inspect(&doc, &mut budget)?;
+    let (doc, input) = crate::pdf_index::parse_structure(bytes)?;
+    inspect_index(&doc, input, &mut budget)?;
     remember(id);
     Ok(())
 }
@@ -92,7 +93,7 @@ impl Budget<'_> {
             password: None,
             locked: false,
             remaining: 256 * 1024 * 1024,
-            tokens: 16_000_000,
+            tokens: TOKENS,
             objects: MAX_OBJECTS,
         }
     }
@@ -123,7 +124,7 @@ fn space(b: u8) -> bool {
 fn delimiter(b: u8) -> bool {
     space(b) || b"()<>[]{}/%".contains(&b)
 }
-fn name(raw: &[u8]) -> Vec<u8> {
+pub(super) fn name(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -470,7 +471,7 @@ fn dictionary<'a>(
     }
 }
 
-fn commands(s: &Stream, budget: &mut Budget) -> Result<Vec<Vec<u8>>> {
+fn commands(s: &Stream, payload: &[u8], budget: &mut Budget) -> Result<Vec<Vec<u8>>> {
     let filters = if s.dict.has(b"Filter") {
         s.filters().map_err(|_| UNSAFE)?
     } else {
@@ -491,23 +492,37 @@ fn commands(s: &Stream, budget: &mut Budget) -> Result<Vec<Vec<u8>>> {
     if filters.len() > 8 {
         return Err(LIMIT.into());
     }
-    let mut data = budget.decoded(&s.content, false)?;
+    // L'input compresso è già limitato dal file. Addebita ciascuna uscita
+    // decodificata una sola volta, comprese le fasi intermedie dei filtri.
+    if payload.len() > STREAM {
+        return Err(LIMIT.into());
+    }
+    if filters.is_empty() {
+        budget.remaining = budget.remaining.checked_sub(payload.len()).ok_or(LIMIT)?;
+        return syntax(payload, false, budget);
+    }
+    let mut data = std::borrow::Cow::Borrowed(payload);
     for filter in filters {
-        match filter {
-            b"FlateDecode" | b"Fl" => data = budget.decoded(&data, true)?,
+        let decoded = match filter {
+            b"FlateDecode" | b"Fl" => budget.decoded(&data, true)?,
             b"ASCII85Decode" | b"A85" if data.len() <= STREAM / 4 => {
-                let mut ascii = Stream::new(Dictionary::new(), data);
+                let mut ascii = Stream::new(Dictionary::new(), data.into_owned());
                 ascii.dict.set("Filter", "ASCII85Decode");
-                data = ascii.decompressed_content().map_err(|_| UNSAFE)?;
-                budget.remaining = budget.remaining.checked_sub(data.len()).ok_or(LIMIT)?;
+                let out = ascii.decompressed_content().map_err(|_| UNSAFE)?;
+                budget.remaining = budget.remaining.checked_sub(out.len()).ok_or(LIMIT)?;
+                out
             }
             _ => return Err(UNSAFE.into()),
-        }
+        };
+        data = std::borrow::Cow::Owned(decoded);
     }
     syntax(&data, false, budget)
 }
 
 fn inspect(doc: &Document, budget: &mut Budget) -> Result<()> {
+    inspect_index(doc, None, budget)
+}
+fn inspect_index(doc: &Document, input: Option<&[u8]>, budget: &mut Budget) -> Result<()> {
     if doc.objects.len() > MAX_OBJECTS {
         return Err(LIMIT.into());
     }
@@ -543,7 +558,10 @@ fn inspect(doc: &Document, budget: &mut Budget) -> Result<()> {
                 if !encrypted
                     && s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form") =>
             {
-                calls.insert(id, commands(s, budget)?);
+                calls.insert(
+                    id,
+                    commands(s, crate::pdf_index::payload(doc, input, s)?, budget)?,
+                );
                 if let Some(res) = dictionary(doc, &s.dict, b"Resources")? {
                     // Con un dizionario proprio, anche vuoto, non si eredita quello del chiamante.
                     tables.insert(id, dictionary(doc, res, b"XObject")?);
@@ -560,7 +578,18 @@ fn inspect(doc: &Document, budget: &mut Budget) -> Result<()> {
     }
     let mut streams = BTreeSet::new();
     let mut todo = tables.keys().map(|&id| (id, id)).collect::<Vec<_>>();
+    // I documenti lunghi possono avere molti flussi brevi. Mantieni il
+    // tetto per foglio e un secondo tetto per il lavoro totale, senza
+    // azzerare mai i limiti di byte, archi o oggetti fra una pagina e l'altra.
+    let mut left = budget.tokens
+        + pages
+            .len()
+            .saturating_sub(1)
+            .saturating_mul(128_000)
+            .min(3 * TOKENS);
     for page in pages {
+        let available = left.min(TOKENS);
+        budget.tokens = available;
         let mut current = page;
         for _ in 0..96 {
             let Ok(dict) = doc.get_dictionary(current) else {
@@ -580,11 +609,15 @@ fn inspect(doc: &Document, budget: &mut Budget) -> Result<()> {
         for id in contents {
             if streams.insert(id) && !calls.contains_key(&id) {
                 if let Ok(s) = doc.get_object(id).and_then(Object::as_stream) {
-                    calls.insert(id, commands(s, budget)?);
+                    calls.insert(
+                        id,
+                        commands(s, crate::pdf_index::payload(doc, input, s)?, budget)?,
+                    );
                 }
             }
             todo.push((id, page));
         }
+        left -= available - budget.tokens;
     }
     // Le risorse possono essere ereditate. Visita ogni coppia (flusso, contesto)
     // una sola volta e segui solo gli operatori Do, mai tutte le voci del dizionario.
@@ -699,12 +732,25 @@ mod tests {
     }
 
     #[test]
+    fn flate_is_charged_once_and_cannot_exceed_the_budget() {
+        let data = b"q 0 0 1 1 re f Q ".repeat(512);
+        let mut compressed = Stream::new(dictionary! {}, data.clone());
+        compressed.compress().unwrap();
+        assert!(compressed.dict.has(b"Filter"));
+        let mut budget = Budget::new();
+        budget.remaining = data.len();
+        commands(&compressed, &compressed.content, &mut budget).unwrap();
+        assert_eq!(budget.remaining, 0);
+        budget.remaining = data.len() - 1;
+        assert!(commands(&compressed, &compressed.content, &mut budget).is_err());
+    }
+    #[test]
     fn unverifiable_document_or_content_is_not_forwarded() {
         assert!(before_pdfium(b"%PDF-1.6\n%%EOF").is_err());
         let s = Stream::new(dictionary! {"Filter"=>"UnknownFilter"}, Vec::new());
-        assert!(commands(&s, &mut Budget::new()).is_err());
+        assert!(commands(&s, &s.content, &mut Budget::new()).is_err());
         let bad = Stream::new(dictionary! {"Filter"=>"FlateDecode"}, vec![9; 256]);
-        assert!(commands(&bad, &mut Budget::new()).is_err());
+        assert!(commands(&bad, &bad.content, &mut Budget::new()).is_err());
     }
     #[test]
     fn encrypted_compressed_stream_requires_password_then_checks_depth() -> Result<()> {

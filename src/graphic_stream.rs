@@ -9,7 +9,7 @@ fn space(b: u8) -> bool {
     matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
 }
 
-fn skip(data: &[u8], i: &mut usize) {
+pub(super) fn skip(data: &[u8], i: &mut usize) {
     while let Some(&b) = data.get(*i) {
         if space(b) {
             *i += 1;
@@ -25,7 +25,7 @@ fn skip(data: &[u8], i: &mut usize) {
 
 // Stringhe, nomi, dizionari e array (compresi gli array TJ) sono opachi.
 // Non cercare mai operatori dentro un operando o nei dati delle immagini inline.
-fn token(data: &[u8], i: &mut usize, depth: u8) -> Result<()> {
+pub(super) fn token(data: &[u8], i: &mut usize, depth: u8) -> Result<()> {
     if depth > 64 {
         return Err(UNSAFE.into());
     }
@@ -111,6 +111,7 @@ fn values(m: Matrix) -> Result<String> {
 enum Edit<'a> {
     IsolatePageClip([f32; 4]),
     Remove(&'a [u8]),
+    Suppress,
     Insert(&'a [u8]),
     Fill([u8; 3]),
     Stroke([u8; 3]),
@@ -163,6 +164,19 @@ pub(super) fn patch(
         selected,
         color.map_or(Edit::Remove(insert), Edit::Fill),
     )
+}
+
+/// Build a new layer. Suppress every unselected paint without touching
+/// the graphics stack or clipping paths. The caller verifies the exact
+/// count, matrices and clips of all surviving objects before committing.
+pub(super) fn extract(data: &[u8], kinds: &[u8], selected: &[usize]) -> Result<Vec<u8>> {
+    let others: Vec<_> = (0..kinds.len())
+        .filter(|i| selected.binary_search(i).is_err())
+        .collect();
+    if others.is_empty() {
+        return Ok(data.to_vec());
+    }
+    edit(data, kinds, &others, Edit::Suppress)
 }
 
 pub(super) fn stroke(
@@ -689,8 +703,16 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 replace(i..i, b"\nQ\n")?;
             }
             Edit::Fill(_) => {}
-            Edit::Remove(_) if kind == b'p' => replace(at..i, b" n ")?,
-            Edit::Remove(_) if matches!(kind, b'd' | b't') => replace(start..i, b" ")?,
+            Edit::Remove(_) | Edit::Suppress if kind == b'p' => replace(at..i, b" n ")?,
+            Edit::Suppress
+                if kind == b't' && (state.render_mode >= 4 || !matches!(op, b"Tj" | b"TJ")) =>
+            {
+                return Err(UNSAFE.into())
+            }
+            Edit::Suppress if kind == b's' => replace(start..i, b" ")?,
+            Edit::Remove(_) | Edit::Suppress if matches!(kind, b'd' | b't') => {
+                replace(start..i, b" ")?
+            }
             Edit::Text {
                 matrix,
                 color,

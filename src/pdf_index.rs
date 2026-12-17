@@ -7,6 +7,96 @@ pub(crate) fn load(bytes: &[u8]) -> crate::Result<Document> {
     crate::pdf_depth::load(bytes, parse)
 }
 
+// Only used for inspection, never passed to a writer. Read each stream
+// directly from the validated snapshot. Keep the full parser for encrypted
+// documents, small inputs and files that require index recovery.
+pub(super) fn parse_structure(bytes: &[u8]) -> crate::Result<(Document, Option<&[u8]>)> {
+    if bytes.len() < 16 * 1024 * 1024 {
+        return Ok((parse(bytes)?, None));
+    }
+    index(bytes)
+}
+
+fn index(bytes: &[u8]) -> crate::Result<(Document, Option<&[u8]>)> {
+    let reader = lopdf::Reader {
+        buffer: bytes,
+        document: Document::new(),
+        encryption_state: None,
+        raw_objects: Default::default(),
+    };
+    match reader.read_index() {
+        Ok(doc) if doc.is_encrypted() || doc.encryption_state.is_some() => Ok((doc, None)),
+        Ok(doc) => {
+            let at = bytes
+                .windows(5)
+                .position(|w| w == b"%PDF-")
+                .ok_or("PDF non valido.")?;
+            Ok((doc, Some(&bytes[at..])))
+        }
+        Err(lopdf::Error::Parse(_) | lopdf::Error::Xref(_)) => Ok((parse(bytes)?, None)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn payload<'a>(
+    doc: &Document,
+    input: Option<&'a [u8]>,
+    stream: &'a lopdf::Stream,
+) -> crate::Result<&'a [u8]> {
+    let (Some(bytes), Some(start)) = (input, stream.start_position) else {
+        return Ok(&stream.content);
+    };
+    let len = usize::try_from(stream.dict.get_deref(b"Length", doc)?.as_i64()?)?;
+    bytes
+        .get(start..)
+        .and_then(|b| b.get(..len))
+        .ok_or_else(|| "PDF non valido.".into())
+}
+
+pub(super) fn inspect_only(bytes: &[u8], page: Option<i32>) -> crate::Result<Document> {
+    crate::pdf_depth::before_pdfium(bytes)?;
+    let (mut doc, input) = parse_structure(bytes)?;
+    if let (Some(page), Some(input)) = (page, input) {
+        read_text_resources(&mut doc, input, page)?;
+    }
+    Ok(doc)
+}
+
+// Text spacing requires only this page's operators and character maps.
+// Do not load other pages, photos, attachment data or font programs.
+fn read_text_resources(doc: &mut Document, input: &[u8], page: i32) -> crate::Result<()> {
+    let id = crate::structure::page_id(doc, page)?;
+    let mut ids = std::collections::BTreeSet::new();
+    for stream in crate::overlays::streams(doc, id)? {
+        if let (Some(id), _) = doc.dereference(&stream)? {
+            ids.insert(id);
+        }
+    }
+    for font in doc.get_page_fonts(id)?.values() {
+        for name in [b"ToUnicode".as_slice(), b"Encoding"] {
+            if let Ok(value) = font.get(name) {
+                if let (Some(id), lopdf::Object::Stream(_)) = doc.dereference(value)? {
+                    ids.insert(id);
+                }
+            }
+        }
+    }
+    let mut left = 64usize << 20;
+    for id in ids {
+        let stream = doc.get_object(id)?.as_stream()?;
+        if stream.start_position.is_none() {
+            continue;
+        }
+        let data = payload(doc, Some(input), stream)?;
+        left = left.checked_sub(data.len()).ok_or("PDF non valido.")?;
+        let data = data.to_vec();
+        let stream = doc.get_object_mut(id)?.as_stream_mut()?;
+        stream.content = data;
+        stream.start_position = None;
+    }
+    Ok(())
+}
+
 pub(crate) fn exact(bytes: &[u8]) -> crate::Result<Document> {
     crate::pdf_depth::load(bytes, |b| Ok(Document::load_mem(b)?))
 }
@@ -152,6 +242,55 @@ mod tests {
         out.extend_from_slice(format!("startxref\n{}\n%%EOF\n% comment\n", offset + 9).as_bytes());
         [b"% prefix\n".as_slice(), &out].concat()
     }
+    #[test]
+    fn inspection_borrows_the_correct_stream_and_only_materializes_the_requested_page(
+    ) -> crate::Result<()> {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = Document::load_mem(include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+        let first = doc.get_pages()[&1];
+        let content = b"q 0.1 0.2 0.3 rg 2 3 4 5 re f Q\n".repeat(12);
+        let mut stream = Stream::new(dictionary! {}, content.clone());
+        stream.compress()?;
+        let data = doc.add_object(stream);
+        doc.get_dictionary_mut(first)?.set("Contents", data);
+        let image = doc.add_object(Stream::new(
+            dictionary! {"Type"=>"XObject","Subtype"=>"Image"},
+            vec![121; 4096],
+        ));
+        doc.get_dictionary_mut(first)?.set("Probe", image);
+        for kind in [
+            lopdf::xref::XrefType::CrossReferenceTable,
+            lopdf::xref::XrefType::CrossReferenceStream,
+        ] {
+            doc.reference_table.cross_reference_type = kind;
+            let mut raw = vec![];
+            doc.save_to(&mut raw)?;
+            let bytes = [b"% prefix\n".as_slice(), &raw].concat();
+            let (mut indexed, input) = index(&bytes)?;
+            let input = input.ok_or("index")?;
+            let s = indexed.get_object(data)?.as_stream()?;
+            assert!(s.content.is_empty());
+            assert_eq!(
+                payload(&indexed, Some(input), s)?,
+                doc.get_object(data)?.as_stream()?.content
+            );
+            assert!(payload(&indexed, Some(&input[..10]), s).is_err());
+            read_text_resources(&mut indexed, input, 0)?;
+            assert_eq!(
+                indexed
+                    .get_object(data)?
+                    .as_stream()?
+                    .decompressed_content()?,
+                content
+            );
+            assert!(indexed.get_object(image)?.as_stream()?.content.is_empty());
+            assert!(
+                matches!(parse(&bytes)?.get_object(image)?,Object::Stream(s) if s.content.len()==4096)
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn displaced_pointer_requires_a_complete_single_revision() {
         let bytes = fixture();

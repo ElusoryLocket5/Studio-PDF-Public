@@ -232,7 +232,7 @@ fn units(bytes: &[u8]) -> Vec<f32> {
     {
         return vec![];
     }
-    let Ok(doc) = crate::pdf_index::load(bytes) else {
+    let Ok(doc) = crate::pdf_index::inspect_only(bytes, None) else {
         return vec![];
     };
     doc.page_iter().map(|id| page_unit(&doc, id)).collect()
@@ -358,11 +358,22 @@ impl Engine {
         &self,
         bytes: &[u8],
         pages: &[i32],
+        deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
+    ) -> Result<()> {
+        self.render_strip(bytes, pages.iter().map(|&page| (page, 174)), deliver)
+    }
+
+    /// One parser session per viewport. Send each sheet as soon as it is
+    /// available and stop when the reader moves on to a different revision.
+    pub fn render_strip(
+        &self,
+        bytes: &[u8],
+        pages: impl IntoIterator<Item = (i32, i32)>,
         mut deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
     ) -> Result<()> {
         if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
-            for &page in pages {
-                let image = worker.render(page, 174)?;
+            for (page, width) in pages {
+                let image = worker.render(page, width)?;
                 if !deliver(page, Some(image)) {
                     break;
                 }
@@ -370,8 +381,8 @@ impl Engine {
             return Ok(());
         }
         let d = self.open(bytes)?;
-        for &page in pages {
-            let image = Self::render_open_page(&d, page, 174).ok();
+        for (page, width) in pages {
+            let image = Self::render_open_page(&d, page, width).ok();
             if !deliver(page, image) {
                 break;
             }
@@ -379,7 +390,11 @@ impl Engine {
         Ok(())
     }
 
-    fn render_open_page(d: &PdfDocument<'_>, page: i32, width: i32) -> Result<RgbaImage> {
+    pub(super) fn render_open_page(
+        d: &PdfDocument<'_>,
+        page: i32,
+        width: i32,
+    ) -> Result<RgbaImage> {
         if !(0..d.pages().len()).contains(&page) || !(16..=crate::pdf_pixels::SIDE).contains(&width)
         {
             return Err("Pagina o dimensioni non valide.".into());

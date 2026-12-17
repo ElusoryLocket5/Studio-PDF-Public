@@ -699,11 +699,24 @@ impl Studio {
                 .guides(ui.painter(), self.ui.grid, self.ui.rulers);
             }
         }
-        let mut work = ui.clip_rect();
-        if let Some(other) = self.ui.spread.other {
-            exclude_neighbour(&mut work, active, other);
-        }
-        self.active_page_ui(ui, active, layout.scale, layout.turn, work, action);
+        // The active side can have changed on this very press.
+        let neighbour = self.ui.spread.other.map(|rect| {
+            let left = self.ui.spread.left;
+            let index = if self.current().page == left {
+                left + 1
+            } else {
+                left
+            };
+            (index, rect)
+        });
+        self.active_page_ui(
+            ui,
+            active,
+            layout.scale,
+            layout.turn,
+            neighbour.as_slice(),
+            action,
+        );
     }
 
     pub(super) fn active_page_ui(
@@ -712,9 +725,13 @@ impl Studio {
         rect: Rect,
         scale: f32,
         turn: u8,
-        work: Rect,
+        neighbours: &[(i32, Rect)],
         action: &mut Option<Action>,
     ) {
+        let mut work = ui.clip_rect();
+        for &(_, rect_other) in neighbours {
+            exclude_neighbour(&mut work, rect, rect_other);
+        }
         let Some(view) = &self.view else {
             return;
         };
@@ -1600,6 +1617,69 @@ impl Studio {
                     } else {
                         None
                     };
+                    // A true drop is determined by the pointer, not by an
+                    // overlapping bounding box. Keep grey margins editable
+                    // and never send a move to a comparison document.
+                    let destination = moving.and_then(|bounds| {
+                        if self.ui.compare
+                            || !ui.clip_rect().contains(z)
+                            || ui.ctx().layer_id_at(z) != Some(ui.layer_id())
+                        {
+                            return None;
+                        }
+                        neighbours
+                            .iter()
+                            .find(|(_, other)| other.contains(z))
+                            .map(|&(page, other)| (page, other, bounds))
+                    });
+                    if let Some((page, other, bounds)) = destination {
+                        p.rect_stroke(
+                            other,
+                            0,
+                            Stroke::new(1.5_f32, appearance::accent(ui.ctx())),
+                            StrokeKind::Inside,
+                        );
+                        let placed = bounds.translate(z - a);
+                        drag_outline(&p, placed, lift);
+                        if done {
+                            let items = |s: &Selection| {
+                                DropItems::Objects(
+                                    s.indices().iter().copied().map(Element::Item).collect(),
+                                )
+                            };
+                            let payload = match &press.target {
+                                DragTarget::Signature(i, _, false) => {
+                                    Some(DropItems::Signature(*i, placed))
+                                }
+                                DragTarget::Moving(s, _) => Some(items(s)),
+                                DragTarget::Graphic(i) => {
+                                    Some(DropItems::Objects(vec![view.graphics[*i].element()]))
+                                }
+                                DragTarget::Together(v, _) => Some(DropItems::Objects(v.clone())),
+                                DragTarget::Selected => {
+                                    if let Some(i) = graphic_index {
+                                        Some(DropItems::Objects(vec![view.graphics[i].element()]))
+                                    } else {
+                                        self.selected.as_ref().map(items)
+                                    }
+                                }
+                                _ => None,
+                            };
+                            *action = payload.map(|payload| {
+                                Action::DropOnPage(PageDrop {
+                                    page,
+                                    sheet: other,
+                                    payload,
+                                    pointer: z,
+                                    anchor: canvas.unproject(a),
+                                    rotation: canvas.rotation,
+                                    scale: canvas.scale,
+                                })
+                            });
+                            self.drag_start = None;
+                        }
+                        return;
+                    }
                     let end = if let Some(bounds) = moving.filter(|_| !free_drag) {
                         let refs = press.guides.get_or_insert_with(|| {
                             let items = |s: &Selection| {
@@ -2098,4 +2178,102 @@ fn foglio_e_colori_originali_in_entrambe_le_modalita() {
         }
     }
     assert!(uploaded);
+}
+
+enum DropItems {
+    Objects(Vec<Element>),
+    Signature(usize, Rect),
+}
+pub(super) struct PageDrop {
+    page: i32,
+    sheet: Rect,
+    payload: DropItems,
+    pointer: Pos2,
+    anchor: [f32; 2],
+    rotation: u8,
+    scale: f32,
+}
+
+impl PageDrop {
+    fn matrix(&self, target: &Canvas) -> [f64; 6] {
+        let [x, y] = self.anchor.map(f64::from);
+        let [u, v] = target.unproject(self.pointer).map(f64::from);
+        let scale = f64::from(self.scale) / f64::from(target.scale);
+        let [a, b] = match (target.rotation + 4 - self.rotation) % 4 {
+            1 => [0., scale],
+            2 => [-scale, 0.],
+            3 => [0., -scale],
+            _ => [scale, 0.],
+        };
+        [a, b, -b, a, u - a * x + b * y, v - b * x - a * y]
+    }
+}
+
+impl Studio {
+    pub(super) fn drop_on_page(&mut self, ctx: &Context, drop: PageDrop) -> Result<()> {
+        let current = self.current();
+        let snapshot = current.history.current();
+        let src = current.page;
+        let dest = drop.page;
+        if self.ui.compare || src == dest || !drop.sheet.contains(drop.pointer) {
+            return Ok(());
+        }
+        let preview = self.engine.preview(snapshot, dest)?;
+        if preview.read_only {
+            return Err("Pagina in sola lettura.".into());
+        }
+        let upright = self.ui.upright && preview.rotation % 2 == 1;
+        let target = Canvas {
+            origin: Vec2::from(preview.origin),
+            rotation: if self.ui.upright { 0 } else { preview.rotation },
+            rect: drop.sheet,
+            scale: drop.sheet.width() / preview.points[usize::from(upright)],
+        };
+        let matrix = drop.matrix(&target);
+        let (next, moved, widget) = match drop.payload {
+            DropItems::Objects(elements) => {
+                let (data, moved) = self
+                    .engine
+                    .transfer_elements(snapshot, src, dest, &elements, matrix)?;
+                (data, moved, None)
+            }
+            DropItems::Signature(index, rect) => {
+                let field = self
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.fields.get(index))
+                    .ok_or("Pagina assente.")?;
+                let data =
+                    self.engine
+                        .transfer_signature(snapshot, src, dest, field, target.pdf(rect))?;
+                (data, vec![], Some(field.id))
+            }
+        };
+        self.change_at(ctx, next, dest, crate::language::tr("Selezione spostata."))?;
+        self.ui.continuous.focus_without_scroll(dest);
+        if let Some(id) = widget {
+            self.ui.signature_widget = self.view.as_ref().and_then(|v| {
+                v.fields
+                    .iter()
+                    .position(|f| f.id == id && f.movable_signature())
+            });
+        } else {
+            self.note_placement(&moved);
+            // Reselection is optional. A new combination of paths may be
+            // recognized as one graphic after the move.
+            let selectable = self.view.as_ref().is_some_and(|v| {
+                moved.iter().all(|e| match e {
+                    Element::Item(i) => *i < v.items.len(),
+                    _ => v.graphic_index(e).is_some(),
+                })
+            });
+            if selectable && self.select_elements(ctx, moved).is_err() {
+                self.selected = None;
+                self.ui.mix.clear();
+                self.ui.graphic = None;
+            }
+        }
+        ctx.request_repaint();
+        Ok(())
+    }
 }

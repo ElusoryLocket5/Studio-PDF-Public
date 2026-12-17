@@ -2157,79 +2157,81 @@ impl Studio {
                         }
                     });
             }
-            let page = self.current().page;
-            let pages = self.view.as_ref().map_or(1, |v| v.pages);
-            let x = (w - 186. - (w * 0.062).max(46.))
-                - if self.ui.properties || self.ui.search_open {
-                    270.
-                } else {
-                    0.
-                };
-            Area::new("indicatore".into())
-                .fixed_pos(pos2(x, h - 36. - (h * 0.05).clamp(16., 71.)))
-                .movable(false)
-                .show(ctx, |ui| {
-                    let r = ui.allocate_exact_size(vec2(186., 36.), Sense::hover()).0;
-                    let classic_col = if ui.rect_contains_pointer(r) {
-                        INK
+            if self.ui.continuous.flow.is_none() {
+                let page = self.current().page;
+                let pages = self.view.as_ref().map_or(1, |v| v.pages);
+                let x = (w - 186. - (w * 0.062).max(46.))
+                    - if self.ui.properties || self.ui.search_open {
+                        270.
                     } else {
-                        Color32::from_gray(128)
+                        0.
                     };
-                    let colors = appearance::palette(ctx);
-                    let col = appearance::color(ctx, classic_col, colors.secondary_text);
-                    appearance::record_region(ctx, r, 18., glass::Role::Floating);
-                    if !appearance::glass_surface(ui.painter(), r, 18., colors.status) {
-                        ui.painter().rect(
-                            r,
-                            18,
-                            colors.status,
-                            (1., colors.edge),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    if control(
-                        ui,
-                        box_at(r.left() + 2., r.top() + 2., 32., 32.),
-                        "prev",
-                        "Pagina precedente",
-                        self.page_step(-1).is_some(),
-                        false,
-                    ) {
-                        *act = self.page_step(-1);
-                    }
-                    let edit = ui.put(
-                        box_at(r.left() + 48., r.top() + 7., 34., 24.),
-                        TextEdit::singleline(&mut self.ui.goto)
-                            .font(FontId::proportional(15.))
-                            .text_color(col)
-                            .frame(false),
-                    );
-                    if edit.lost_focus() {
-                        if let Ok(k) = self.ui.goto.parse::<i32>() {
-                            if k > 0 && k <= pages {
-                                *act = Some(Action::Page(k - 1));
-                            }
+                Area::new("indicatore".into())
+                    .fixed_pos(pos2(x, h - 36. - (h * 0.05).clamp(16., 71.)))
+                    .movable(false)
+                    .show(ctx, |ui| {
+                        let r = ui.allocate_exact_size(vec2(186., 36.), Sense::hover()).0;
+                        let classic_col = if ui.rect_contains_pointer(r) {
+                            INK
+                        } else {
+                            Color32::from_gray(128)
+                        };
+                        let colors = appearance::palette(ctx);
+                        let col = appearance::color(ctx, classic_col, colors.secondary_text);
+                        appearance::record_region(ctx, r, 18., glass::Role::Floating);
+                        if !appearance::glass_surface(ui.painter(), r, 18., colors.status) {
+                            ui.painter().rect(
+                                r,
+                                18,
+                                colors.status,
+                                (1., colors.edge),
+                                StrokeKind::Inside,
+                            );
                         }
-                        self.ui.goto = (page + 1).to_string();
-                    }
-                    label(
-                        ui.painter(),
-                        r.center() + vec2(6., 0.),
-                        &format!("/  {pages}"),
-                        15.,
-                        col,
-                    );
-                    if control(
-                        ui,
-                        box_at(r.right() - 34., r.top() + 2., 32., 32.),
-                        "next",
-                        "Pagina successiva",
-                        self.page_step(1).is_some(),
-                        false,
-                    ) {
-                        *act = self.page_step(1);
-                    }
-                });
+                        if control(
+                            ui,
+                            box_at(r.left() + 2., r.top() + 2., 32., 32.),
+                            "prev",
+                            "Pagina precedente",
+                            self.page_step(-1).is_some(),
+                            false,
+                        ) {
+                            *act = self.page_step(-1);
+                        }
+                        let edit = ui.put(
+                            box_at(r.left() + 48., r.top() + 7., 34., 24.),
+                            TextEdit::singleline(&mut self.ui.goto)
+                                .font(FontId::proportional(15.))
+                                .text_color(col)
+                                .frame(false),
+                        );
+                        if edit.lost_focus() {
+                            if let Ok(k) = self.ui.goto.parse::<i32>() {
+                                if k > 0 && k <= pages {
+                                    *act = Some(Action::Page(k - 1));
+                                }
+                            }
+                            self.ui.goto = (page + 1).to_string();
+                        }
+                        label(
+                            ui.painter(),
+                            r.center() + vec2(6., 0.),
+                            &format!("/  {pages}"),
+                            15.,
+                            col,
+                        );
+                        if control(
+                            ui,
+                            box_at(r.right() - 34., r.top() + 2., 32., 32.),
+                            "next",
+                            "Pagina successiva",
+                            self.page_step(1).is_some(),
+                            false,
+                        ) {
+                            *act = self.page_step(1);
+                        }
+                    });
+            }
             let mixed = !self.ui.mix.is_empty();
             let signature = self.ui.signature_widget.is_some();
             let prepare_text = !mixed

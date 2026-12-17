@@ -5085,3 +5085,81 @@ fn pasteboard_preserves_text_groups_and_neighbours() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> {
+    for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
+        let mut t = viste_pilot(mode, 3)?;
+        let e = &t.studio.engine;
+        let old = t.studio.current().history.current();
+        let data = e.add_image(old, 0, [100., 550., 300., 650.], &image_test_picture())?;
+        let data = e.add_image(
+            &data,
+            1,
+            [60., 250., 260., 350.],
+            &image_test_picture().grayscale(),
+        )?;
+        let data = e.insert_text(&data, 2, [10., 90.], "Intatto", TextStylePdf::default())?;
+        let third = e.render_page(&data, 2, 350)?;
+        let dest = e.render_page(&data, 1, 350)?;
+        t.studio.change(&t.ctx, data.clone(), "Foto")?;
+        for _ in 0..4 {
+            t.frame(vec![]);
+        }
+        let indicator = t.ctx.memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .iter()
+                .any(|id| id.id == Id::new("indicatore"))
+        });
+        assert_eq!(indicator, mode == "spread", "{mode}");
+        let delta = |r: Rect| {
+            if mode == "continuous-vertical" {
+                vec2(0., r.height() + 20.)
+            } else {
+                vec2(r.width() + 20., 0.)
+            }
+        };
+        let r = t.studio.ui.sheet_rect.unwrap();
+        // Non prendere la foto al centro. Anche il punto di presa deve restare fisso.
+        let a = r.left_bottom() + vec2(164., -615.) / 3.;
+        let b = a + delta(r) + vec2(9., 7.);
+        assert!(
+            t.studio.ui.canvas_viewport.unwrap().contains(b),
+            "{mode} {b:?}"
+        );
+        t.drag(a, b);
+        t.ok();
+        assert_eq!(t.studio.current().page, 1, "{mode}");
+        let first = t.studio.current().history.current().clone();
+        assert_eq!(t.studio.engine.object_count(&first, 0)?, 0);
+        assert_eq!(t.studio.engine.object_count(&first, 1)?, 2);
+        let after = selected_image_bounds(&t);
+        for (x, wanted) in after.into_iter().zip([127., 529., 327., 629.]) {
+            assert!((x - wanted).abs() < 0.1, "{mode} {after:?}");
+        }
+        let r = t.studio.ui.sheet_rect.unwrap();
+        let center = selected_image_screen(&t).center();
+        let goal = center - delta(r);
+        assert!(
+            t.studio.ui.canvas_viewport.unwrap().contains(goal),
+            "{mode} {goal:?}"
+        );
+        t.drag(center, goal);
+        t.ok();
+        let second = t.studio.current().history.current().clone();
+        assert_eq!(t.studio.current().page, 0, "{mode}");
+        assert_eq!(t.studio.engine.object_count(&second, 0)?, 1);
+        assert_eq!(t.studio.engine.object_count(&second, 1)?, 1);
+        assert!(t.studio.engine.render_page(&second, 1, 350)? == dest);
+        assert!(t.studio.engine.render_page(&second, 2, 350)? == third);
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(t.studio.current().history.current(), &first));
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(t.studio.current().history.current(), &data));
+        t.studio.action(&t.ctx, Action::Redo)?;
+        assert!(Arc::ptr_eq(t.studio.current().history.current(), &first));
+    }
+    Ok(())
+}

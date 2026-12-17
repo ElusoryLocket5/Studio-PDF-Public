@@ -1648,8 +1648,6 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lopdf"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7184fdea2bc3cd272a1acec4030c321a8f9875e877b3f92a53f2f6033fdc289"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -2813,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "studio-pdf"
-version = "2.8.2"
+version = "2.8.3"
 dependencies = [
  "block2 0.6.2",
  "eframe",

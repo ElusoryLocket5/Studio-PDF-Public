@@ -270,6 +270,32 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn transfer_ink_and_unsigned_widget_preserves_identity() -> Result<()> {
+        let e = engine()?;
+        let src = base()?;
+        let data = e.place_signature_profile(&src, 0, RECT, &ink())?;
+        let field = &e.ink_signatures(&data, 0)?[0];
+        let to = [30., 20., 190., 126.];
+        let next = e.transfer_signature(&data, 0, 1, field, to)?;
+        assert!(e.ink_signatures(&next, 0)?.is_empty());
+        let target = &e.ink_signatures(&next, 1)?[0];
+        assert_eq!((target.id, target.rect), (field.id, to));
+        assert!(e.transfer_signature(&next, 0, 1, field, to).is_err());
+        let back = e.transfer_signature(&next, 1, 0, target, RECT)?;
+        for page in [0, 1] {
+            assert!(e.render_page(&data, page, 400)? == e.render_page(&back, page, 400)?);
+        }
+        let doc = e.annotate(&src, 0, Mark::SignatureField, RECT, "Accettazione", &[])?;
+        let widget = &e.fields(&doc, 0)?[0];
+        let moved = e.transfer_signature(&doc, 0, 1, widget, to)?;
+        assert!(e.fields(&moved, 0)?.is_empty());
+        let check = &e.fields(&moved, 1)?[0];
+        assert_eq!((check.id, check.rect), (widget.id, to));
+        assert!(check.movable_signature());
+        Ok(())
+    }
+
     fn ink() -> Profile {
         Profile {
             name: "Prova".into(),
