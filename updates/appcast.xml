@@ -1,10 +1,32 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.3.0</title><pubDate>Wed, 16 Dec 2026 23:17:37 GMT</pubDate><description>Le firme tracciate con Trackpad o Disegna si possono selezionare anche dopo la riapertura del PDF. Trascina per spostarle, usa le frecce o scegli Riduci e Ingrandisci. Le maniglie conservano le proporzioni. Funziona anche sulle firme compatibili delle versioni precedenti e lascia protette le firme digitali.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.4.0</title><pubDate>Thu, 17 Dec 2026 00:21:48 GMT</pubDate><description>Studio PDF legge le anteprime, le miniature e le ricerche nel pacchetto Mac in un processo isolato. Lo stesso vale per le sei operazioni in lotto. I raster richiesti a PDFium sono limitati a 4.096 pixel per lato e 16 megapixel. Le anteprime si adattano al limite. Se una conversione richiede una risoluzione esatta superiore, scegli meno DPI.
 
-Durante la modifica di una riga di testo, Tab e Maiusc+Tab passano alla riga successiva o precedente della stessa pagina. I gruppi restano separati. Se un controllo impedisce la modifica, la bozza rimane nell’editor.
+Le bozze e la cronologia locale sono riservate al tuo utente del Mac. Gli allegati estratti ricevono la quarantena di macOS. Per eliminare dati riservati usa Protezione → Applica redazione. Il comando Sbianca copre soltanto l’area visibile.
 
-In OCR → Solo testo puoi rileggere il testo riconosciuto da Apple Vision, filtrare le righe con numeri o con correzioni, ripristinare una riga, copiare il testo o esportare il TXT. Le correzioni lasciano invariato il PDF.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.3.0/Studio-PDF-2.3.0-aggiornamento.zip" length="22006915" type="application/octet-stream" sparkle:version="64" sparkle:shortVersionString="2.3.0" sparkle:edSignature="ib1AHNkGwGOB/h9RAqPqEQWUath8s3essuUS7f/+GI+uoXm4HSj8EF1r7AQcPk+cPWC4xvL2uu84JhE1EhmQAA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 1Dmv35AVthMQB/qHG5Yx9Fi9y/IEWaGBERsG58urFZfw3YDFOM539Oe110WPLvgI+C7RvHMlljqGZB7Wv6BQBA==
-length: 1940
+A partire da questa versione, l’app controlla in memoria la firma dell’aggiornamento prima di consegnare l’archivio a Sparkle. Non servono account o token.
+
+Nei PDF cifrati il messaggio di sola lettura include Autorizza modifica… Con la password del proprietario puoi aprire una copia modificabile in una nuova scheda. La copia e le sue bozze locali sono prive di cifratura. I documenti con firma digitale restano protetti.
+
+Se il puntatore all’indice è spostato, l’editor può recuperare in memoria una tabella completa e verificabile. La selezione segue anche i ritagli decentrati delle pagine ruotate.
+
+In Vista scegli Pagina singola, Pagine affiancate, Scorrimento continuo verticale oppure Scorrimento continuo orizzontale. Con Raddrizza pagine ruotate leggi e modifichi il foglio in verticale senza cambiare la rotazione salvata nel PDF. Quando passi a Modifica ritrovi la pagina attiva.
+
+Seleziona testo evidenzia il passaggio trascinato. Usa Copia o ⌘C per metterlo negli appunti. Il doppio clic seleziona la parola. In Modifica, le lettere separate con font e posizione compatibili formano una riga. Se il carattere del documento non è disponibile, l’editor propone in anteprima una sostituzione compatibile, con preferenza per Arial. Le righe originali restano invariate finché non confermi.
+
+Puoi selezionare e spostare forme, curve e gruppi ritagliati. In Proprietà trovi anche l’elenco Elementi grafici per raggiungere forme sovrapposte e sfondi. Le curve si selezionano sul tratto visibile. L’editor conserva la trasparenza delle foto e la compilazione protegge bordi e sfondi dei moduli compatibili.
+
+Da Commento → Avanzato → Rivedi commenti puoi modificare testo e riquadro di note e annotazioni di testo libero compatibili. Da Segnalibri puoi rinominare le voci e, nella sezione Allegati, estrarre o sostituire i file incorporati senza aprirli. Sono supportati allegati fino a 32 MiB senza compressione o con compressione Flate.
+
+Aggiungi testo resta attivo dopo Invio. Fai clic dove vuoi scrivere la prossima riga. Per uscire, premi di nuovo Aggiungi testo oppure usa Esc. Il secondo clic sul pulsante conferma la riga, Esc annulla quella ancora in modifica. Puoi digitare e correggere più spazi consecutivi.
+
+Anche gli strumenti compatibili per commenti, disegno, campi modulo, spunte e croci restano attivi per altri inserimenti. Ogni inserimento ha il proprio Annulla. La posa delle firme resta singola per evitare duplicati accidentali.
+
+In Modifica immagine usa le frecce a sinistra di Larghezza e Altezza per cambiare subito la misura di un punto, pixel o centimetro. Puoi anche digitare un valore con la virgola e confermare con Invio, passando a un altro campo o scegliendo Applica. Mantieni proporzioni collega le due misure. Ogni modifica confermata può essere annullata.
+
+Dal Finder seleziona uno o più PDF e scegli Servizi → Elabora in lotto con Studio PDF… Controlla l’elenco, scegli l’operazione e premi Avvia. Se necessario, abilita il servizio in Impostazioni di Sistema → Tastiera → Abbreviazioni da tastiera → Servizi.
+
+Nel pannello In lotto → Finder e Comandi Rapidi trovi uno script da copiare nell’azione Esegui script shell. Passa i file come argomenti. Puoi comprimere, estrarre testo oppure esportare in Word, Excel e PowerPoint, come testo o immagini. Ogni esecuzione crea una cartella separata per i risultati e lascia intatti gli originali.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.4.0/Studio-PDF-2.4.0-aggiornamento.zip" length="33778539" type="application/octet-stream" sparkle:version="65" sparkle:shortVersionString="2.4.0" sparkle:edSignature="Skd19dI3VAJ0pgtolsrmoYeOw8RfkU2h8jg2pbUjIqEIRO03ncfLGQA0cJgIcLrNpOz4kmtmZktLLDmu0OLbBg==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: qN/w1pNqoGk7r0JjLDVvZ9ZdRJztVNo48y4dTVuUG1lcnQNkYEeNS4fdICoZUlaCJ7yr5yJgU0TduYV288e0Aw==
+length: 5211
 -->
