@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="48" viewBox="0 0 184 48" role="img" aria-labelledby="name">
+  <title id="name">What’s new</title>
+  <rect x="1" y="1" width="182" height="46" rx="23" fill="#FFF5EE" stroke="#E3AE99" stroke-width="1.25"/>
+  <text x="81" y="30" text-anchor="middle" fill="#702539" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700">What’s new</text>
+  <path d="M147 30l12-12m-12 0h12v12" fill="none" stroke="#A31536" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

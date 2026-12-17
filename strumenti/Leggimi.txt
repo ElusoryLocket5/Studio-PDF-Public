@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.6.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.7.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.7.0
+
+In Impostazioni → Privacy puoi scegliere se preparare rapporti di errore sul Mac. La funzione è disattivata all’inizio. Per gli errori riconosciuti puoi esaminare la versione dell’app, la versione principale di macOS e due codici per operazione ed errore. Puoi copiare il rapporto sul Mac o scartarlo. Il documento, il percorso, la firma e il testo dell’errore restano esclusi.
+
+L’invio è disabilitato in questa versione. L’eventuale attivazione richiederà una nuova versione dopo la revisione del servizio e un consenso specifico per ogni rapporto.
 
 NOVITÀ DELLA VERSIONE 2.6.0
 

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title description">
+  <title id="title">Studio PDF</title>
+  <desc id="description">PDF editor for macOS 13 and later on Apple silicon and Intel. A landscape picture is selected on the page, with the pointer at a resize handle.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1=".4" x2="1" y2=".6">
+      <stop stop-color="#FFF8EE"/><stop offset=".46" stop-color="#FFE7D8"/><stop offset="1" stop-color="#FFA273"/>
+    </linearGradient>
+    <linearGradient id="dawn" x1="0" y1=".5" x2="1" y2="0">
+      <stop stop-color="#FFC380"/><stop offset=".58" stop-color="#FF835F"/><stop offset="1" stop-color="#DE365E"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1=".1" x2="1" y2=".6">
+      <stop stop-color="#FF9162"/><stop offset=".62" stop-color="#DC3154"/><stop offset="1" stop-color="#852A63"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".6" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFF4E8"/>
+    </linearGradient>
+    <linearGradient id="icon" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#F44D57"/><stop offset="1" stop-color="#AA092D"/>
+    </linearGradient>
+    <linearGradient id="land" x2=".4" y2="1">
+      <stop stop-color="#94D6DC"/><stop offset="1" stop-color="#F2F9DE"/>
+    </linearGradient>
+    <clipPath id="frame"><path d="M24 0H1056Q1080 0 1080 24V233C812 402 558 245 329 282C183 306 105 316 0 277V24Q0 0 24 0Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M0 0H1080V320H0Z"/>
+    <circle cx="874" cy="145" r="248" fill="#FFF5C9" opacity=".37"/>
+    <path d="M0 261C271 308 446 265 675 106S981 78 1080 17V320H0Z" fill="url(#dawn)"/>
+    <path d="M0 244C308 317 439 249 685 83S968 55 1080 4" fill="none" stroke="#FFF" stroke-opacity=".78" stroke-width="1.8"/>
+    <path d="M0 263C252 337 457 216 647 207C823 199 961 216 1080 73V320H0Z" fill="url(#wave)"/>
+    <path d="M0 293C314 307 432 185 701 226C912 258 1046 172 1100 93" fill="none" stroke="#FFF" stroke-opacity=".4" stroke-width="1.75"/>
+    <g transform="translate(786 37) rotate(12 98 115)">
+      <rect x="0" y="0" width="196" height="234" rx="14" fill="#FFFFFF" fill-opacity=".29" stroke="#FFF3E8" stroke-width="2"/>
+      <path d="M153 35h19m-19 15h19m-19 15h19m-19 15h19" stroke="#FFF" stroke-width="5" stroke-linecap="round" opacity=".7"/>
+    </g>
+    <g transform="translate(706 29) rotate(-8 105 120)">
+      <rect x="6" y="10" width="211" height="245" rx="13" fill="#652643" opacity=".15"/>
+      <rect x="0" y="0" width="211" height="245" rx="13" fill="url(#paper)" stroke="#FFF" stroke-width="2"/>
+      <rect x="21" y="22" width="69" height="8" rx="4" fill="#B71C3E"/>
+      <rect x="21" y="41" width="148" height="5" rx="2.5" fill="#C5C6D0"/>
+      <g transform="translate(22 66)">
+        <path d="M0 0h167v98H0z" fill="url(#land)"/>
+        <circle cx="119" cy="29" r="16" fill="#FFA342"/>
+        <path d="M0 75 54 19 131 98H0Z" fill="#238885"/>
+        <path d="M0 82 66 58 99 72 167 41V98H0Z" fill="#17344D"/>
+        <g stroke="#1564D5" stroke-width="2">
+          <rect x="-4" y="-4" width="175" height="106" fill="none"/>
+          <g fill="#FFF"><circle cx="-4" cy="-4" r="4.3"/><circle cx="171" cy="-4" r="4.3"/><circle cx="-4" cy="102" r="4.3"/><circle cx="171" cy="102" r="4.3"/></g>
+        </g>
+      </g>
+      <path d="M24 191H174M24 205H181M24 219H121" stroke="#B6BBC7" stroke-width="5" fill="none" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(864 183) rotate(-11)">
+      <path d="M0 0 48 31 27 34 39 61 24 68 13 40 0 56Z" fill="#17283F" stroke="#FFF" stroke-linejoin="round" stroke-width="4"/>
+    </g>
+    <g transform="translate(65 68)">
+      <rect x="0" y="0" width="80" height="80" rx="18" fill="url(#icon)"/>
+      <path d="M21 11H45L58 24V67H21Z" fill="#FFF"/>
+      <path d="M45 11V24H58" fill="#FFD4D2"/>
+      <path d="M27 32H49" stroke="#D6304B" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M27 39H48M27 46H43M27 53H37" stroke="#B4BDCA" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M41 57 60 35Q62 33 65 36Q68 38 66 41L46 62 39 64Z" fill="#24384F"/>
+      <path d="M41 57 46 62 39 64Z" fill="#95A3BB"/>
+    </g>
+    <g font-family="-apple-system, Helvetica Neue, Arial, sans-serif" fill="#19273D">
+      <text x="169" y="134" font-size="80" font-weight="700" letter-spacing="-3">Studio PDF</text>
+      <text x="66" y="190" font-size="29" font-weight="500" letter-spacing="-.5">PDF editor for macOS</text>
+      <g fill="#FFFFFF" fill-opacity=".72" stroke="#E3B8A0">
+        <rect x="66" y="211" width="128" height="35" rx="17.5"/>
+        <rect x="205" y="211" width="141" height="35" rx="17.5"/>
+        <rect x="357" y="211" width="74" height="35" rx="17.5"/>
+      </g>
+      <g fill="#73313B" font-size="17" font-weight="600" text-anchor="middle">
+        <text x="130" y="235">macOS 13+</text>
+        <text x="275.5" y="235">Apple silicon</text>
+        <text x="394" y="235">Intel</text>
+      </g>
+    </g>
+  </g>
+</svg>
