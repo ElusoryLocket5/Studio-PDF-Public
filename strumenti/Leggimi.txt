@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.5.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.6.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.6.0
+
+Studio PDF segue Aumenta contrasto e Riduci movimento di macOS. Usa Home e Fine oppure ⌘↑ e ⌘↓ per passare alla prima o all’ultima pagina quando non stai scrivendo. Le miniature hanno un indicatore di selezione da tastiera.
+
+Per rendere più rapido il ritorno alle pagine già viste, Studio PDF conserva fino a due anteprime aggiuntive della stessa revisione, entro 32 MiB di texture. Il cambio di documento o una modifica rende inutilizzabili le anteprime precedenti.
 
 NOVITÀ DELLA VERSIONE 2.5.0
 
