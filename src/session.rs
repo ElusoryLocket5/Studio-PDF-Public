@@ -172,6 +172,8 @@ struct Manifest {
     zoom: f32,
     width_fit: bool,
     facing: bool,
+    #[serde(default)]
+    layout: Option<SavedLayout>,
     angle: u8,
     home: bool,
     empty: bool,
@@ -188,6 +190,51 @@ struct Marker {
     schema: u32,
     generation: String,
     manifest_sha256: String,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedLayout {
+    upright: bool,
+    spread_left: Option<i32>,
+    flow: Option<continuous::Flow>,
+}
+impl SavedLayout {
+    fn capture(studio: &Studio) -> Self {
+        studio.current().pending_layout.unwrap_or(Self {
+            upright: studio.ui.upright,
+            spread_left: studio.ui.facing.then_some(studio.ui.spread.left),
+            flow: studio.ui.continuous.flow,
+        })
+    }
+
+    pub(super) fn restore(self, studio: &mut Studio) {
+        studio.ui.upright = self.upright;
+        studio.ui.continuous = Default::default();
+        studio.start_spread();
+        let Some(view) = &studio.view else { return };
+        if studio.ui.facing {
+            let active = studio.current().page;
+            if let Some(left) = self.spread_left.filter(|&left| {
+                (0..view.pages - 1).contains(&left) && (active == left || active == left + 1)
+            }) {
+                studio.ui.spread.left = left;
+            }
+        } else if let Some(flow) = self.flow {
+            // Geometry is optional. Failed previews must never prevent draft recovery.
+            let name = match flow {
+                continuous::Flow::Vertical => "continuous-vertical",
+                continuous::Flow::Horizontal => "continuous-horizontal",
+            };
+            studio.ui.continuous = continuous::Reader::new(
+                &studio.engine,
+                studio.current().history.current(),
+                name,
+                self.upright,
+            )
+            .unwrap_or_default();
+        }
+    }
 }
 
 pub(super) struct Restored {
@@ -233,6 +280,11 @@ impl Restored {
         studio.ui.width_fit = self.manifest.width_fit;
         studio.ui.facing = self.manifest.facing;
         studio.ui.angle = self.manifest.angle;
+        if studio.current().locked {
+            studio.docs[studio.active].pending_layout = self.manifest.layout;
+        } else {
+            self.manifest.layout.unwrap_or_default().restore(studio);
+        }
         studio.error = false;
         studio.status =
             "Sessione ripristinata dopo l’aggiornamento; le modifiche non salvate sono conservate."
@@ -310,6 +362,7 @@ impl SnapshotJob {
             zoom: studio.zoom,
             width_fit: studio.ui.width_fit,
             facing: studio.ui.facing,
+            layout: Some(SavedLayout::capture(studio)),
             angle: studio.ui.angle,
             home: studio.ui.home,
             empty: studio.ui.empty,
@@ -813,6 +866,7 @@ impl Store {
             "documents":docs,"active":studio.active,"zoom":studio.zoom,"width_fit":studio.ui.width_fit,"facing":studio.ui.facing,"angle":studio.ui.angle,"home":studio.ui.home,
             "empty":studio.ui.empty,"tab":studio.ui.tab,"modify":studio.modify,
             "sidebar":SavedSidebar::capture(studio),
+            "layout":SavedLayout::capture(studio),
             "style":SavedStyle::capture(studio.ui.style),"edit":studio.edit.as_ref().map(|edit|edit.persisted(studio.ui.style)),
         }))?))
     }
@@ -1030,10 +1084,7 @@ impl Store {
                     return Err("Conteggio pagine della sessione diverso dallo snapshot.".into())
                 }
                 Err(error) => {
-                    if !error.is::<studio_pdf::worker::Locked>()
-                        && (studio_pdf::worker::packaged()?
-                            || !studio_pdf::crypto::encrypted(&current)?)
-                    {
+                    if !error.is::<studio_pdf::worker::Locked>() {
                         return Err(error);
                     }
                     // AES-encrypted object streams can hide the page tree from
@@ -1049,10 +1100,7 @@ impl Store {
             // encrypted and will require authentication again after relaunch.
             if !identical {
                 if let Err(error) = engine.page_count(&baseline) {
-                    if !error.is::<studio_pdf::worker::Locked>()
-                        && (studio_pdf::worker::packaged()?
-                            || !studio_pdf::crypto::encrypted(&baseline)?)
-                    {
+                    if !error.is::<studio_pdf::worker::Locked>() {
                         return Err("Baseline PDF della sessione non valida.".into());
                     }
                 }
@@ -2361,6 +2409,47 @@ mod tests {
     }
 
     #[test]
+    fn update_restores_flow_and_active_right_page() -> Result<()> {
+        let directory = TestDirectory::new("layout")?;
+        let ctx = Context::default();
+        let mut original = app()?;
+        let mut bytes = original.engine.blank()?;
+        for _ in 0..2 {
+            bytes = original
+                .engine
+                .page_op(&bytes, 0, studio_pdf::PageOp::Blank)?;
+        }
+        original.open_doc(&ctx, "Viste", bytes)?;
+        original.action(&ctx, Action::Page(1))?;
+        original.action(&ctx, Action::Cmd("upright"))?;
+        let mut store = Store::open(directory.session())?;
+        for command in ["continuous-horizontal", "continuous-vertical", "spread"] {
+            let key = Store::fingerprint(&original)?;
+            original.action(&ctx, Action::Cmd(command))?;
+            if command == "spread" {
+                original.ui.spread.left = 0;
+            }
+            assert_ne!(key, Store::fingerprint(&original)?);
+            store.checkpoint(&original, true)?;
+            let mut after = app()?;
+            store
+                .restore(&ctx, &after.engine)?
+                .unwrap()
+                .apply(&mut after);
+            assert_eq!(after.current().page, 1);
+            assert_eq!(after.ui.continuous.flow, original.ui.continuous.flow);
+            assert_eq!(after.ui.facing, command == "spread");
+            assert!(after.ui.upright);
+            if after.ui.facing {
+                assert_eq!(after.ui.spread.left, 0);
+                assert!(after.page_step(1).is_some());
+            }
+            store.consume()?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn update_restores_thumbnails_bookmarks_and_explicit_close() -> Result<()> {
         let directory = TestDirectory::new("sidebar")?;
         let ctx = Context::default();
@@ -2412,6 +2501,7 @@ mod tests {
             let mut restored = store.restore(&ctx, &after.engine)?.unwrap();
             let mut legacy = serde_json::to_value(&restored.manifest)?;
             legacy.as_object_mut().unwrap().remove("sidebar");
+            legacy.as_object_mut().unwrap().remove("layout");
             restored.manifest = serde_json::from_value(legacy)?;
             restored.apply(&mut after);
             assert_eq!(after.ui.tab, tab);

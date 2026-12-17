@@ -33,6 +33,44 @@ impl std::fmt::Display for Locked {
 }
 impl std::error::Error for Locked {}
 
+#[derive(Debug)]
+struct UnsupportedProtection;
+impl std::fmt::Display for UnsupportedProtection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Questo tipo di protezione PDF non è supportato.")
+    }
+}
+impl std::error::Error for UnsupportedProtection {}
+
+// Solo un rifiuto esplicito delle credenziali deve aprire la finestra
+// password. Un documento cifrato può anche fallire per struttura o limiti.
+pub(crate) fn opening_error(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    use lopdf::encryption::DecryptionError as Decrypt;
+    use pdfium_render::prelude::{PdfiumError::PdfiumLibraryInternalError, PdfiumInternalError};
+    match error.downcast_ref() {
+        Some(PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => {
+            return Locked.into()
+        }
+        Some(PdfiumLibraryInternalError(PdfiumInternalError::SecurityError)) => {
+            return UnsupportedProtection.into()
+        }
+        _ => {}
+    }
+    let cause = match error.downcast_ref() {
+        Some(lopdf::Error::Decryption(reason)) => Some(reason),
+        _ => error.downcast_ref::<Decrypt>(),
+    };
+    match cause {
+        Some(Decrypt::IncorrectPassword) => Locked.into(),
+        Some(
+            Decrypt::UnsupportedEncryption
+            | Decrypt::UnsupportedVersion
+            | Decrypt::UnsupportedRevision,
+        ) => UnsupportedProtection.into(),
+        _ => error,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Inspection {
     pub fields: Vec<Field>,
@@ -105,6 +143,7 @@ enum Reply {
     Output,
     Found(Vec<crate::Found>),
     Locked,
+    UnsupportedProtection,
     Failed,
     PreviewFailed,
     NoReduction,
@@ -113,9 +152,11 @@ enum Reply {
 impl Reply {
     // Solo il codice previsto per la richiesta corrente. Non serializzare mai
     // il messaggio del motore o una categoria ricavata dal testo dell'errore.
-    fn failure(locked: bool, preview: bool, error: &(dyn std::error::Error + 'static)) -> Self {
-        if locked {
+    fn failure(opening: bool, preview: bool, error: &(dyn std::error::Error + 'static)) -> Self {
+        if opening && error.is::<Locked>() {
             Self::Locked
+        } else if opening && error.is::<UnsupportedProtection>() {
+            Self::UnsupportedProtection
         } else if preview && crate::Incident::from_error(error) == Some(crate::Incident::Preview) {
             Self::PreviewFailed
         } else {
@@ -126,7 +167,13 @@ impl Reply {
     fn result(self, req: &Request) -> Result<Self> {
         match self {
             Self::Failed => Err(INVALID.into()),
+            Self::Locked | Self::UnsupportedProtection
+                if !matches!(req, Request::Count | Request::Preview(..)) =>
+            {
+                Err(BAD.into())
+            }
             Self::Locked => Err(Locked.into()),
+            Self::UnsupportedProtection => Err(UnsupportedProtection.into()),
             Self::PreviewFailed if matches!(req, Request::Preview(..)) => {
                 Err(crate::Incident::Preview.classify(INVALID))
             }
@@ -541,11 +588,7 @@ pub fn serve() -> Result<()> {
         }
         let (reply, payload) = match process(&e, &bytes, req) {
             Ok(ok) => ok,
-            Err(error) => {
-                let locked =
-                    opening && crate::pdf_index::load(&bytes).is_ok_and(|d| d.is_encrypted());
-                (Reply::failure(locked, preview, error.as_ref()), Vec::new())
-            }
+            Err(error) => (Reply::failure(opening, preview, error.as_ref()), Vec::new()),
         };
         let json = serde_json::to_vec(&reply)?;
         if json.len() > META {
@@ -581,7 +624,7 @@ mod tests {
         let mismatch = from_wire().result(&Request::Count).err().unwrap();
         assert_eq!(mismatch.to_string(), BAD);
         assert!(Incident::from_error(mismatch.as_ref()).is_none());
-        let locked = Reply::failure(true, true, error.as_ref())
+        let locked = Reply::failure(true, true, &Locked)
             .result(&preview)
             .err()
             .unwrap();
@@ -596,6 +639,54 @@ mod tests {
             ));
         }
         Ok(())
+    }
+
+    #[test]
+    fn opening_classifies_only_explicit_password_failures() {
+        use lopdf::encryption::DecryptionError as Decrypt;
+        use pdfium_render::prelude::{
+            PdfiumError::PdfiumLibraryInternalError as Pdf, PdfiumInternalError as Code,
+        };
+        for error in [
+            opening_error(Pdf(Code::PasswordError).into()),
+            opening_error(lopdf::Error::Decryption(Decrypt::IncorrectPassword).into()),
+            opening_error(Decrypt::IncorrectPassword.into()),
+        ] {
+            assert!(error.is::<Locked>());
+            assert!(matches!(
+                Reply::failure(true, false, error.as_ref()),
+                Reply::Locked
+            ));
+        }
+        for error in [
+            opening_error(Pdf(Code::SecurityError).into()),
+            opening_error(lopdf::Error::Decryption(Decrypt::UnsupportedRevision).into()),
+            opening_error(Decrypt::UnsupportedEncryption.into()),
+        ] {
+            let failed = Reply::failure(true, true, error.as_ref());
+            assert!(matches!(failed, Reply::UnsupportedProtection));
+            let message = failed.result(&Request::Preview(0, false)).err().unwrap();
+            assert!(message.is::<UnsupportedProtection>());
+        }
+        for error in [
+            opening_error(Pdf(Code::FormatError).into()),
+            opening_error(Decrypt::MissingOwnerPassword.into()),
+            opening_error(TIME.into()),
+            opening_error("PasswordError".into()),
+        ] {
+            assert!(matches!(
+                Reply::failure(true, false, error.as_ref()),
+                Reply::Failed
+            ));
+        }
+        assert_eq!(
+            Reply::Locked
+                .result(&Request::Sizes)
+                .err()
+                .unwrap()
+                .to_string(),
+            BAD
+        );
     }
 
     #[test]

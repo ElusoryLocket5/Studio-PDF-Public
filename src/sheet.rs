@@ -305,7 +305,7 @@ fn drag_to(
 }
 #[derive(Default)]
 pub(super) struct Spread {
-    left: i32,
+    pub(super) left: i32,
     delta: f32,
     last_wheel: f64,
     consumed: bool,

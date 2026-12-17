@@ -15,7 +15,8 @@ const GAP: f32 = 20.;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const QUIET: f64 = 0.10;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Flow {
     Vertical,
     Horizontal,

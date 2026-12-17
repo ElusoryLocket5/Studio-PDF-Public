@@ -480,7 +480,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
         "openpassword" | "sessionpassword" => {
             section_title(ui, "Sicurezza");
             ui.horizontal(|ui| {
-                ui.label("Password del documento");
+                ui.label("Password di apertura");
                 let mut editor = TextEdit::singleline(&mut d.extra.secret)
                     .id_salt(d.cmd)
                     .password(true)
@@ -494,7 +494,7 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     d.focus = false;
                 }
             });
-            ui.label("Il documento protetto viene aperto in sola lettura.");
+            ui.label("Il PDF si aprirà in sola lettura. Per modificarne una copia, scegli «Autorizza modifica…» e usa la password del proprietario.");
         }
         "verification" => digital::verification(ui, d),
         "permissions" => permissions_dialog(ui, d),
@@ -970,12 +970,15 @@ impl Studio {
         let (path, data) = source;
         d.focus = true;
         if d.extra.secret.is_empty() {
-            return Err("Inserisci la password del documento.".into());
+            return Err("Inserisci la password di apertura.".into());
         }
         let authenticated = self.engine.authenticate(&data, &d.extra.secret);
         clear_secret(&mut d.extra.secret);
-        if authenticated.is_err() {
-            return Err("Password non valida o protezione non supportata. Riprova.".into());
+        if let Err(error) = authenticated {
+            if error.is::<studio_pdf::worker::Locked>() {
+                return Err("Password rifiutata. Verifica la password di apertura di questa copia del PDF e riprova.".into());
+            }
+            return Err(error);
         }
         let result = if let Some(path) = path {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -1016,6 +1019,9 @@ impl Studio {
             self.ui.style = style;
         }
         self.view = Some(view);
+        if let Some(layout) = self.docs[self.active].pending_layout.take() {
+            layout.restore(self);
+        }
         self.status = "Documento della sessione sbloccato.".into();
         Ok(())
     }

@@ -181,7 +181,15 @@ fn object_streams(
                 None => {
                     let algorithm = lopdf::encryption::PasswordAlgorithm::try_from(&doc)?;
                     let pass = algorithm.sanitize_password(budget.password.unwrap_or_default())?;
-                    if doc.authenticate_raw_password(&pass).is_err() {
+                    if let Err(error) = doc.authenticate_raw_password(&pass) {
+                        if !matches!(
+                            error,
+                            lopdf::Error::Decryption(
+                                lopdf::encryption::DecryptionError::IncorrectPassword
+                            )
+                        ) {
+                            return Err(error.into());
+                        }
                         // La lettura del dizionario Encrypt è consentita. Il
                         // rendering resta bloccato e il controllo non va in cache.
                         budget.locked = true;

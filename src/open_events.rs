@@ -788,6 +788,12 @@ mod tests {
         assert_eq!(studio.ui.dialog.as_ref().unwrap().cmd, "openpassword");
         frame(&mut studio, vec![Event::Text("errata".into()), enter(true)]);
         assert!(studio.ui.empty && studio.error);
+        assert!(
+            studio.status.contains("Password rifiutata"),
+            "{}",
+            studio.status
+        );
+        assert!(!studio.status.contains("errata"));
         assert!(studio.ui.dialog.as_ref().unwrap().extra.secret.is_empty());
         assert!(studio.engine.read_access(&encrypted).is_none());
         assert_eq!(QUEUE.with(|q| q.borrow().pending.len()), 1);

@@ -386,6 +386,17 @@ impl Engine {
         Ok(Self(pdfium, Default::default()))
     }
 
+    fn open_with_password<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        password: Option<&str>,
+    ) -> Result<PdfDocument<'a>> {
+        pdf_depth::before_open(bytes, password).map_err(worker::opening_error)?;
+        self.0
+            .load_pdf_from_byte_slice(bytes, password)
+            .map_err(|error| worker::opening_error(error.into()))
+    }
+
     fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         use sha2::{Digest, Sha256};
         let passwords = self.1.borrow();
@@ -395,8 +406,7 @@ impl Engine {
             let key: [u8; 32] = Sha256::digest(bytes).into();
             passwords.get(&key).map(String::as_str)
         };
-        pdf_depth::before_open(bytes, password)?;
-        Ok(self.0.load_pdf_from_byte_slice(bytes, password)?)
+        self.open_with_password(bytes, password)
     }
 
     pub fn authenticate(&self, bytes: &[u8], password: &str) -> Result<()> {
@@ -408,8 +418,7 @@ impl Engine {
         {
             worker.count()?;
         } else {
-            pdf_depth::before_open(bytes, Some(password))?;
-            self.0.load_pdf_from_byte_slice(bytes, Some(password))?;
+            self.open_with_password(bytes, Some(password))?;
         }
         self.1
             .borrow_mut()

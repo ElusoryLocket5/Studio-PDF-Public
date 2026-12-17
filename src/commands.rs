@@ -264,12 +264,7 @@ impl Studio {
         let bytes: Snapshot = data.into();
         if let Err(error) = self.open_doc(ctx, &name, bytes.clone()) {
             // open_doc adopts the tab only after the first page is ready.
-            // Inspect the encryption dictionary only if PDFium cannot open it.
-            if error.is::<studio_pdf::worker::Locked>()
-                || (!studio_pdf::worker::packaged()?
-                    && self.engine.page_count(&bytes).is_err()
-                    && studio_pdf::crypto::encrypted(&bytes).unwrap_or(false))
-            {
+            if error.is::<studio_pdf::worker::Locked>() {
                 let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
                 // La credenziale deve riferirsi proprio ai byte già letti e
                 // limitati, anche se il file viene sostituito durante il dialogo.
