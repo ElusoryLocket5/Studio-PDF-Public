@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.0
+
+**English**
+
+- Use Modifica → Trova e sostituisci (⌥⌘F) or the search panel. Preview changes on one page or across the document, choose rows and undo the operation in one step.
+- Match whole words or case, including text split into compatible fragments. Works on editable text, up to 512 rows per operation and 8,192 characters per row.
+- Adjust space before and after paragraphs independently of line spacing.
+
+**Italiano**
+
+- Apri Modifica → Trova e sostituisci (⌥⌘F) o il pannello Cerca. Scegli la pagina corrente o tutto il documento, controlla l’anteprima e seleziona le righe da modificare. Puoi annullare l’intera operazione in un passaggio.
+- La ricerca riunisce i frammenti di testo compatibili e permette di distinguere maiuscole e parole intere. Lavora sul testo modificabile, fino a 512 righe per volta e 8.192 caratteri per riga.
+- In Paragrafo puoi regolare lo spazio prima e dopo ciascun paragrafo, mantenendo l’interlinea per gli a capo automatici.
+
 ## 2.7.2
 
 **English**

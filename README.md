@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.7.2 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-272"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.7.2"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.8.0 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-280"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.8.0"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Verifica aggiornamenti…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Verifica aggiornamenti…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.0/Studio-PDF-2.8.0.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Try an edit.** Choose **☰ → Apri i due esempi**. Select the **A-origine** tab and choose **Modifica**. Double-click a line, type a correction and press <kbd>Return</kbd>. Choose **File → Salva una copia…** to save a separate PDF.
@@ -45,10 +45,11 @@ Switch under **Studio PDF → Impostazioni… → Aspetto**. Both styles put the
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 2.7.2
+## What's new in 2.8.0
 
-- New visual regression tests cover paragraph wrapping and repeated edits in table cells before distribution.
-- Tests compare pixels at two resolutions outside the edited area and on a second page sharing the same resources, including masks and transparency. Editor and controls remain as in 2.7.1.
+- Use Modifica → Trova e sostituisci (⌥⌘F) or the search panel. Preview changes on one page or across the document, choose rows and undo the operation in one step.
+- Match whole words or case, including text split into compatible fragments. Works on editable text, up to 512 rows per operation and 8,192 characters per row.
+- Adjust space before and after paragraphs independently of line spacing.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 
