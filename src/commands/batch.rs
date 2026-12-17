@@ -242,7 +242,10 @@ impl Job {
                 self.total
             ));
             ui.label(&self.current);
-            ui.add(ProgressBar::new(self.report.len() as f32 / self.total as f32).animate(true));
+            ui.add(
+                ProgressBar::new(self.report.len() as f32 / self.total as f32)
+                    .animate(crate::appearance::can_animate(ui.ctx())),
+            );
             ui.small("Se interrompi, le copie già create restano nella cartella.");
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
