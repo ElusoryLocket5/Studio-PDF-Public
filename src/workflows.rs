@@ -135,11 +135,11 @@ pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
     let left = ui.available_width() * 0.54;
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(vec2(left, 122.), Layout::top_down(Align::Min), |ui| {
-            section_title(ui, "Metodo di divisione");
+            section_title(ui, crate::language::tr("Metodo di divisione"));
             for (method, label) in [
-                "Dopo le pagine indicate",
-                "Parti di lunghezza fissa",
-                "All’inizio di ogni segnalibro principale",
+                crate::language::tr("Dopo le pagine indicate"),
+                crate::language::tr("Parti di lunghezza fissa"),
+                crate::language::tr("All’inizio di ogni segnalibro principale"),
             ]
             .iter()
             .enumerate()
@@ -158,9 +158,9 @@ pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
         ui.painter().vline(divider.center().x,divider.y_range(),ui.visuals().widgets.noninteractive.bg_stroke);
         ui.vertical(|ui| {
             let label = match d.extra.choice {
-                0 => "Dopo pagina",
-                1 => "Pagine per parte",
-                _ => "Segnalibri",
+                0 => crate::language::tr("Dopo pagina"),
+                1 => crate::language::tr("Pagine per parte"),
+                _ => crate::language::tr("Segnalibri"),
             };
             section_title(ui, label);
             if d.extra.choice != 2 {
@@ -173,9 +173,9 @@ pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
                 focus_editor(ui, editor, d.text.chars().count(), &mut d.focus);
             }
             preferences::hint(ui,match d.extra.choice{
-                0=>"Separa i numeri con una virgola, ad esempio 2, 5, 9. L’ultima pagina chiude il documento.",
-                1=>"L’ultima parte può contenere meno pagine.",
-                _=>"Ogni segnalibro di primo livello apre una nuova parte.",
+                0=>crate::language::tr("Separa i numeri con una virgola, ad esempio 2, 5, 9. L’ultima pagina chiude il documento."),
+                1=>crate::language::tr("L’ultima parte può contenere meno pagine."),
+                _=>crate::language::tr("Ogni segnalibro di primo livello apre una nuova parte."),
             });
         });
     });
@@ -183,9 +183,21 @@ pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
     ui.horizontal(|ui| {
         let count = split_count(d.extra.choice, &d.text, pages);
         let result = match count {
-            Some(n) if (2..=32).contains(&n) => format!("{pages} pagine   →   {n} parti"),
-            Some(n) if n > 32 => "Massimo 32 parti per volta".to_owned(),
-            _ => format!("{pages} pagine   ·   Fino a 32 parti"),
+            Some(n) if (2..=32).contains(&n) => {
+                if crate::language::english() {
+                    format!("{pages} pages   →   {n} parts")
+                } else {
+                    format!("{pages} pagine   →   {n} parti")
+                }
+            }
+            Some(n) if n > 32 => crate::language::tr("Massimo 32 parti per volta").to_owned(),
+            _ => {
+                if crate::language::english() {
+                    format!("{pages} pages   ·   Up to 32 parts")
+                } else {
+                    format!("{pages} pagine   ·   Fino a 32 parti")
+                }
+            }
         };
         ui.label(
             RichText::new(result)
@@ -195,7 +207,9 @@ pub(super) fn split_dialog(ui: &mut Ui, d: &mut Dialog, pages: i32) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             preferences::hint(
                 ui,
-                "Le parti si aprono in nuove schede. L’originale resta invariato.",
+                crate::language::tr(
+                    "Le parti si aprono in nuove schede. L’originale resta invariato.",
+                ),
             );
         });
     });
@@ -225,81 +239,95 @@ pub(super) fn section_title(ui: &mut Ui, title: &str) {
 
 fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
     if d.extra.flags[7] {
-        section_title(ui, "Permessi attuali");
+        section_title(ui, crate::language::tr("Permessi attuali"));
         if let Some(info) = &d.extra.restrictions {
-            ui.label(format!(
-                "Protezione PDF standard · Revisione {}",
-                info.revision
-            ));
+            ui.label(if crate::language::english() {
+                format!("Standard PDF protection · Revision {}", info.revision)
+            } else {
+                format!("Protezione PDF standard · Revisione {}", info.revision)
+            });
             Grid::new("permessi-in-lettura")
                 .spacing(vec2(18., 8.))
                 .show(ui, |ui| {
                     for (i, label) in [
-                        "Stampa",
-                        "Copia testo e immagini",
-                        "Modifica contenuti",
-                        "Commenti e annotazioni",
-                        "Compilazione moduli",
-                        "Inserimento e riordino pagine",
+                        crate::language::tr("Stampa"),
+                        crate::language::tr("Copia testo e immagini"),
+                        crate::language::tr("Modifica contenuti"),
+                        crate::language::tr("Commenti e annotazioni"),
+                        crate::language::tr("Compilazione moduli"),
+                        crate::language::tr("Inserimento e riordino pagine"),
                     ]
                     .iter()
                     .enumerate()
                     {
                         ui.label(*label);
                         ui.strong(if i == 0 && info.low_quality_print {
-                            "Solo bassa qualità"
+                            crate::language::tr("Solo bassa qualità")
                         } else if info.flags[i] {
-                            "Consentito"
+                            crate::language::tr("Consentito")
                         } else {
-                            "Limitato"
+                            crate::language::tr("Limitato")
                         });
                         ui.end_row();
                     }
                 });
         }
-        ui.small("Il PDF è firmato o protetto. Per impostare nuovi permessi usa un originale non firmato e senza protezione.");
+        ui.small(crate::language::tr("Il PDF è firmato o protetto. Per impostare nuovi permessi usa un originale non firmato e senza protezione."));
         return;
     }
     ui.add_space(8.);
-    section_title(ui, "Sicurezza");
+    section_title(ui, crate::language::tr("Sicurezza"));
     ui.indent("sicurezza-password", |ui| {
-        ui.label("Password per aprire il documento (facoltativa):");
+        ui.label(crate::language::tr(
+            "Password per aprire il documento (facoltativa):",
+        ));
         Grid::new("password-apertura")
             .spacing(vec2(12., 8.))
             .show(ui, |ui| {
-                let opening = password_row(ui, "Password:", &mut d.extra.secret);
-                password_row(ui, "Conferma:", &mut d.extra.opening_confirm);
+                let opening =
+                    password_row(ui, crate::language::tr("Password:"), &mut d.extra.secret);
+                password_row(
+                    ui,
+                    crate::language::tr("Conferma:"),
+                    &mut d.extra.opening_confirm,
+                );
                 if d.focus {
                     opening.request_focus();
                     d.focus = false;
                 }
             });
         ui.add_space(8.);
-        ui.label("Password per modificare i permessi:");
+        ui.label(crate::language::tr("Password per modificare i permessi:"));
         Grid::new("password-permessi")
             .spacing(vec2(12., 8.))
             .show(ui, |ui| {
-                password_row(ui, "Password:", &mut d.extra.owner);
-                password_row(ui, "Conferma:", &mut d.extra.confirm);
+                password_row(ui, crate::language::tr("Password:"), &mut d.extra.owner);
+                password_row(ui, crate::language::tr("Conferma:"), &mut d.extra.confirm);
             });
     });
     ui.add_space(10.);
     ui.separator();
     ui.add_space(8.);
-    section_title(ui, "Protezione");
+    section_title(ui, crate::language::tr("Protezione"));
     ui.indent("protezione-permessi", |ui| {
-        ui.label("Consenti a chi apre il documento:");
+        ui.label(crate::language::tr("Consenti a chi apre il documento:"));
         Grid::new("permessi-protetti")
             .num_columns(2)
             .min_col_width(212.)
             .spacing(vec2(16., 6.))
             .show(ui, |ui| {
                 for [(i, left), (j, right)] in [
-                    [(0, "Stampa"), (1, "Copia testo e immagini")],
-                    [(2, "Modifica contenuti"), (3, "Commenti e annotazioni")],
                     [
-                        (4, "Compilazione moduli"),
-                        (5, "Inserimento e riordino pagine"),
+                        (0, crate::language::tr("Stampa")),
+                        (1, crate::language::tr("Copia testo e immagini")),
+                    ],
+                    [
+                        (2, crate::language::tr("Modifica contenuti")),
+                        (3, crate::language::tr("Commenti e annotazioni")),
+                    ],
+                    [
+                        (4, crate::language::tr("Compilazione moduli")),
+                        (5, crate::language::tr("Inserimento e riordino pagine")),
                     ],
                 ] {
                     crate::preferences::check(ui, &mut d.extra.flags[i], left);
@@ -309,9 +337,11 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
             });
         ui.add_space(3.);
         ui.label(
-            RichText::new("La password dei permessi è obbligatoria.")
-                .small()
-                .color(appearance::ui_color(ui.ctx(), SLATE)),
+            RichText::new(crate::language::tr(
+                "La password dei permessi è obbligatoria.",
+            ))
+            .small()
+            .color(appearance::ui_color(ui.ctx(), SLATE)),
         );
     });
     ui.add_space(8.);
@@ -322,20 +352,24 @@ fn permissions_dialog(ui: &mut Ui, d: &mut Dialog) {
         crate::preferences::check(
             ui,
             &mut d.extra.flags[6],
-            "Rimuovi i metadati del documento nella copia",
+            crate::language::tr("Rimuovi i metadati del documento nella copia"),
         );
-        ui.small(
+        ui.small(crate::language::tr(
             "Rimuove Info e XMP. Commenti, allegati e contenuto delle pagine restano nella copia.",
-        );
+        ));
         if d.extra.secret.is_empty() {
-            ui.small("Senza password di apertura chiunque potrà leggere il PDF.");
+            ui.small(crate::language::tr(
+                "Senza password di apertura chiunque potrà leggere il PDF.",
+            ));
         }
     });
     ui.add_space(8.);
     ui.label(
-        RichText::new("Verrà salvata una copia protetta con cifratura AES-256.")
-            .small()
-            .color(appearance::ui_color(ui.ctx(), SLATE)),
+        RichText::new(crate::language::tr(
+            "Verrà salvata una copia protetta con cifratura AES-256.",
+        ))
+        .small()
+        .color(appearance::ui_color(ui.ctx(), SLATE)),
     );
 }
 
@@ -349,17 +383,24 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
             if matches!(d.cmd, "review_compare" | "review_comments" | "find-replace") {
                 let dirty = d.extra.comments.as_ref().is_some_and(|c| c.dirty());
                 cancel = ui
-                    .add_enabled(!dirty, Button::new("Chiudi").min_size(vec2(70., 26.)))
+                    .add_enabled(
+                        !dirty,
+                        Button::new(crate::language::tr("Chiudi")).min_size(vec2(70., 26.)),
+                    )
                     .clicked();
                 if dirty {
-                    ui.small("Applica o scarta le modifiche prima di chiudere.");
+                    ui.small(crate::language::tr(
+                        "Applica o scarta le modifiche prima di chiudere.",
+                    ));
                 }
                 return;
             }
             if d.cmd == "verification"
                 || (matches!(d.cmd, "permissions" | "digital") && d.extra.flags[7])
             {
-                cancel = ui.add_sized([75., 26.], Button::new("Chiudi")).clicked()
+                cancel = ui
+                    .add_sized([75., 26.], Button::new(crate::language::tr("Chiudi")))
+                    .clicked()
                     || ui.input(|i| i.key_pressed(Key::Enter));
                 return;
             }
@@ -376,23 +417,31 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 if ui
                     .add_enabled(
                         can_open,
-                        Button::new(RichText::new("Apri in nuova scheda").color(WHITE))
-                            .fill(appearance::primary(ui.ctx()))
-                            .min_size(vec2(158., 26.)),
+                        Button::new(
+                            RichText::new(crate::language::tr("Apri in nuova scheda")).color(WHITE),
+                        )
+                        .fill(appearance::primary(ui.ctx()))
+                        .min_size(vec2(158., 26.)),
                     )
                     .clicked()
                     || (can_open && ui.input(|i| i.key_pressed(Key::Enter)))
                 {
                     *action = Some(Action::Submit);
                 }
-                cancel = ui.add_sized([70., 26.], Button::new("Chiudi")).clicked();
+                cancel = ui
+                    .add_sized([70., 26.], Button::new(crate::language::tr("Chiudi")))
+                    .clicked();
                 return;
             }
             if let Some(job) = &d.extra.batch {
                 cancel = ui
                     .add_sized(
                         [92., 26.],
-                        Button::new(if job.done { "Chiudi" } else { "Interrompi" }),
+                        Button::new(if job.done {
+                            crate::language::tr("Chiudi")
+                        } else {
+                            crate::language::tr("Interrompi")
+                        }),
                     )
                     .clicked();
                 return;
@@ -405,17 +454,17 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                     .as_ref()
                     .is_none_or(|job| job.output.as_ref().is_some_and(|bytes| !bytes.is_empty()));
             let title = match d.cmd {
-                "quick-signature" | "quick-text" => "Posiziona",
-                "my_signature" => "Salva",
+                "quick-signature" | "quick-text" => crate::language::tr("Posiziona"),
+                "my_signature" => crate::language::tr("Salva"),
                 #[cfg(target_os = "macos")]
-                "ocr" if d.extra.recognition.area => "Disegna",
-                "ocr" | "ocrimage" | "ocrselected" => "Avvia",
-                "ocrprogress" | "wordformat" | "pptxformat" => "Salva…",
-                "batch" => "Avvia",
-                "digital" => "Firma",
-                "permissions" => "Salva…",
-                "owner-copy" => "Apri copia",
-                "openpassword" | "sessionpassword" => "Apri",
+                "ocr" if d.extra.recognition.area => crate::language::tr("Disegna"),
+                "ocr" | "ocrimage" | "ocrselected" => crate::language::tr("Avvia"),
+                "ocrprogress" | "wordformat" | "pptxformat" => crate::language::tr("Salva…"),
+                "batch" => crate::language::tr("Avvia"),
+                "digital" => crate::language::tr("Firma"),
+                "permissions" => crate::language::tr("Salva…"),
+                "owner-copy" => crate::language::tr("Apri copia"),
+                "openpassword" | "sessionpassword" => crate::language::tr("Apri"),
                 _ => "OK",
             };
             let accepted = show_ok
@@ -441,7 +490,10 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 *action = Some(Action::Submit);
             }
             cancel = ui
-                .add_sized([70., 26.], Button::new("Annulla").stroke(Stroke::NONE))
+                .add_sized(
+                    [70., 26.],
+                    Button::new(crate::language::tr("Annulla")).stroke(Stroke::NONE),
+                )
                 .clicked();
         })
     });
@@ -454,18 +506,21 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
         "smart-fill" => smart_fill::draw(ui, d, action),
         "versions" => versions::list_ui(ui, d),
         "owner-copy" => {
-            section_title(ui, "Copia modificabile senza cifratura");
-            ui.label(
-                "La copia si aprirà in una nuova scheda. L’originale cifrato resterà invariato.",
+            section_title(
+                ui,
+                crate::language::tr("Copia modificabile senza cifratura"),
             );
-            ui.label(RichText::new("La copia non sarà cifrata. Il recupero automatico e gli aggiornamenti possono salvare bozze locali non cifrate sul Mac.").strong());
-            ui.label("La password del proprietario serve solo per questa operazione. La password di lettura non basta.");
+            ui.label(crate::language::tr(
+                "La copia si aprirà in una nuova scheda. L’originale cifrato resterà invariato.",
+            ));
+            ui.label(RichText::new(crate::language::tr("La copia non sarà cifrata. Il recupero automatico e gli aggiornamenti possono salvare bozze locali non cifrate sul Mac.")).strong());
+            ui.label(crate::language::tr("La password del proprietario serve solo per questa operazione. La password di lettura non basta."));
             if let Some(request) = &mut d.extra.owner_request {
                 let output = TextEdit::singleline(&mut request.secret)
                     .id_salt(("owner-password", request.id))
                     .password(true)
                     .desired_width(310.)
-                    .hint_text("Password del proprietario")
+                    .hint_text(crate::language::tr("Password del proprietario"))
                     .show(ui);
                 // Keep secrets out of the editor's undo history, even on cancel.
                 let mut state = output.state;
@@ -476,12 +531,14 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     d.focus = false;
                 }
             }
-            ui.small("I documenti con firma digitale restano in sola lettura.");
+            ui.small(crate::language::tr(
+                "I documenti con firma digitale restano in sola lettura.",
+            ));
         }
         "openpassword" | "sessionpassword" => {
-            section_title(ui, "Sicurezza");
+            section_title(ui, crate::language::tr("Sicurezza"));
             ui.horizontal(|ui| {
-                ui.label("Password di apertura");
+                ui.label(crate::language::tr("Password di apertura"));
                 let mut editor = TextEdit::singleline(&mut d.extra.secret)
                     .id_salt(d.cmd)
                     .password(true)
@@ -495,77 +552,93 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     d.focus = false;
                 }
             });
-            ui.label("Il PDF si aprirà in sola lettura. Per modificarne una copia, scegli «Autorizza modifica…» e usa la password del proprietario.");
+            ui.label(crate::language::tr("Il PDF si aprirà in sola lettura. Per modificarne una copia, scegli «Autorizza modifica…» e usa la password del proprietario."));
         }
         "verification" => digital::verification(ui, d),
         "permissions" => permissions_dialog(ui, d),
         "digital" => digital::draw(ui, d, action),
         "redapply" => {
-            section_title(ui, "Applicazione definitiva");
-            ui.label("Applicare definitivamente le redazioni marcate? Gli oggetti interessati saranno rimossi interamente.");
+            section_title(ui, crate::language::tr("Applicazione definitiva"));
+            ui.label(crate::language::tr("Applicare definitivamente le redazioni marcate? Gli oggetti interessati saranno rimossi interamente."));
             crate::preferences::check(
                 ui,
                 &mut d.extra.flags[7],
-                "Appiattisci le pagine interessate (per immagini e contenuti complessi)",
+                crate::language::tr(
+                    "Appiattisci le pagine interessate (per immagini e contenuti complessi)",
+                ),
             );
             if d.extra.flags[7] {
-                ui.colored_label(appearance::ui_color(ui.ctx(),RED),"Il testo e gli oggetti delle pagine coinvolte non saranno più modificabili singolarmente.");
+                ui.colored_label(appearance::ui_color(ui.ctx(),RED),crate::language::tr("Il testo e gli oggetti delle pagine coinvolte non saranno più modificabili singolarmente."));
             }
-            ui.small("I contenuti visibili estranei si conservano; dati nascosti, allegati e azioni sono rimossi dal documento. Salva una copia con nome nuovo.");
+            ui.small(crate::language::tr("I contenuti visibili estranei si conservano; dati nascosti, allegati e azioni sono rimossi dal documento. Salva una copia con nome nuovo."));
         }
         "redsearch" => {
-            section_title(ui, "Ricerca nel documento");
+            section_title(ui, crate::language::tr("Ricerca nel documento"));
             field(
                 ui,
-                "Cerca testo da marcare in tutte le pagine",
+                crate::language::tr("Cerca testo da marcare in tutte le pagine"),
                 &mut d.text,
                 false,
             );
-            ui.label("Il comando prepara le marcature. Controllale, poi usa Applica redazione.");
+            ui.label(crate::language::tr(
+                "Il comando prepara le marcature. Controllale, poi usa Applica redazione.",
+            ));
         }
         "sanitize" => {
-            section_title(ui, "Dati del documento");
-            ui.label(
+            section_title(ui, crate::language::tr("Dati del documento"));
+            ui.label(crate::language::tr(
                 "Rimuovi dati nascosti, allegati, azioni, JavaScript e metadati dal documento.",
-            );
+            ));
             crate::preferences::check(
                 ui,
                 &mut d.extra.flags[7],
-                "Appiattisci tutte le pagine del documento",
+                crate::language::tr("Appiattisci tutte le pagine del documento"),
             );
             if d.extra.flags[7] {
                 ui.colored_label(
                     appearance::ui_color(ui.ctx(), RED),
-                    "Tutto il testo e tutti i moduli diventano immagini, su ogni pagina.",
+                    crate::language::tr(
+                        "Tutto il testo e tutti i moduli diventano immagini, su ogni pagina.",
+                    ),
                 );
             }
         }
         "quick-text" => {
-            focused_field(ui, "Valore", &mut d.text, &mut d.focus);
-            ui.small("Modifica il testo, poi scegli Posiziona e fai clic sulla pagina. Il profilo rimane invariato.");
+            focused_field(ui, crate::language::tr("Valore"), &mut d.text, &mut d.focus);
+            ui.small(crate::language::tr("Modifica il testo, poi scegli Posiziona e fai clic sulla pagina. Il profilo rimane invariato."));
         }
         "my_signature" | "quick-signature" => signature_ui::draw(ui, d, action),
         "signers" => {
-            section_title(ui, "Nuovo firmatario");
-            field(ui, "Nome firmatario", &mut d.extra.contact_name, false);
+            section_title(ui, crate::language::tr("Nuovo firmatario"));
+            field(
+                ui,
+                crate::language::tr("Nome firmatario"),
+                &mut d.extra.contact_name,
+                false,
+            );
             field(ui, "Email", &mut d.extra.contact_email, false);
-            if ui.button("Aggiungi firmatario").clicked() {
+            if ui
+                .button(crate::language::tr("Aggiungi firmatario"))
+                .clicked()
+            {
                 *action = Some(Action::Cmd("addsigner"));
             }
             ui.separator();
-            section_title(ui, "Firmatari salvati");
+            section_title(ui, crate::language::tr("Firmatari salvati"));
             let mut remove = None;
             ScrollArea::vertical().max_height(220.).show(ui, |ui| {
                 for (i, c) in d.extra.store.contacts.iter_mut().enumerate() {
                     ui.separator();
-                    ui.add(TextEdit::singleline(&mut c.name).hint_text("Nome"));
+                    ui.add(
+                        TextEdit::singleline(&mut c.name).hint_text(crate::language::tr("Nome")),
+                    );
                     ui.horizontal(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut c.email)
                                 .desired_width(270.)
                                 .hint_text("Email"),
                         );
-                        if ui.small_button("Rimuovi").clicked() {
+                        if ui.small_button(crate::language::tr("Rimuovi")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -576,28 +649,40 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
             }
         }
         "esignrequest" => {
-            section_title(ui, "Richiesta di firma");
-            field(ui, "Titolo del pacchetto", &mut d.text, false);
+            section_title(ui, crate::language::tr("Richiesta di firma"));
+            field(
+                ui,
+                crate::language::tr("Titolo del pacchetto"),
+                &mut d.text,
+                false,
+            );
             ui.separator();
-            section_title(ui, "Messaggio ai firmatari");
+            section_title(ui, crate::language::tr("Messaggio ai firmatari"));
             ui.add(
                 TextEdit::multiline(&mut d.text2)
                     .desired_width(456.)
                     .desired_rows(3),
             );
-            section_title(ui, "Firmatari");
-            ui.label("Uno per riga: Nome <email>");
+            section_title(ui, crate::language::tr("Firmatari"));
+            ui.label(crate::language::tr("Uno per riga: Nome <email>"));
             ui.add(
                 TextEdit::multiline(&mut d.extra.location)
                     .desired_width(456.)
                     .desired_rows(3),
             );
-            crate::preferences::check(ui, &mut d.extra.flags[0], "Imposta ordine di firma");
-            ui.label("Esporta un pacchetto locale da consegnare ai firmatari. Invio email e tracciamento del servizio PDF Architect non sono collegati.");
+            crate::preferences::check(
+                ui,
+                &mut d.extra.flags[0],
+                crate::language::tr("Imposta ordine di firma"),
+            );
+            ui.label(crate::language::tr("Esporta un pacchetto locale da consegnare ai firmatari. Invio email e tracciamento del servizio PDF Architect non sono collegati."));
         }
         "inbox" => {
-            section_title(ui, "Pacchetti locali");
-            if ui.button("Importa richiesta…").clicked() {
+            section_title(ui, crate::language::tr("Pacchetti locali"));
+            if ui
+                .button(crate::language::tr("Importa richiesta…"))
+                .clicked()
+            {
                 *action = Some(Action::Cmd("importrequest"));
             }
             ScrollArea::vertical().max_height(240.).show(ui, |ui| {
@@ -605,69 +690,97 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
                     ui.separator();
                     ui.strong(&request.title);
                     ui.label(&request.state);
-                    ui.small(format!("{} firmatari", request.recipients.len()));
+                    ui.small(if crate::language::english() {
+                        format!("{} signers", request.recipients.len())
+                    } else {
+                        format!("{} firmatari", request.recipients.len())
+                    });
                 }
             });
-            ui.label("La posta e gli stati del servizio remoto PDF Architect richiedono un collegamento autorizzato al servizio.");
+            ui.label(crate::language::tr("La posta e gli stati del servizio remoto PDF Architect richiedono un collegamento autorizzato al servizio."));
         }
         "esignsign" => {
-            section_title(ui, "Campi da aggiungere al documento");
-            for (i, name) in ["Firma", "Iniziali", "Nome", "Email"]
-                .into_iter()
-                .enumerate()
+            section_title(ui, crate::language::tr("Campi da aggiungere al documento"));
+            for (i, name) in [
+                crate::language::tr("Firma"),
+                crate::language::tr("Iniziali"),
+                crate::language::tr("Nome"),
+                "Email",
+            ]
+            .into_iter()
+            .enumerate()
             {
                 crate::preferences::radio(ui, &mut d.extra.choice, i, name);
             }
             if d.extra.store.profile.name.is_empty() {
-                ui.label("Prima configura La mia firma.");
+                ui.label(crate::language::tr("Prima configura La mia firma."));
             }
-            ui.label("Conferma, poi fai clic o trascina il campo sulla pagina.");
+            ui.label(crate::language::tr(
+                "Conferma, poi fai clic o trascina il campo sulla pagina.",
+            ));
         }
         "pdfa" => archive::draw(ui, d),
         "advanced_convert" => {
-            section_title(ui, "Formato di esportazione");
-            for (name, cmd) in [("PDF a testo…", "exporttxt"), ("PDF a HTML…", "exporthtml")] {
+            section_title(ui, crate::language::tr("Formato di esportazione"));
+            for (name, cmd) in [
+                (crate::language::tr("PDF a testo…"), "exporttxt"),
+                (crate::language::tr("PDF a HTML…"), "exporthtml"),
+            ] {
                 if ui.button(name).clicked() {
                     *action = Some(Action::Cmd(cmd));
                 }
             }
-            if ui.button("PDF a PDF/A…").clicked() {
+            if ui.button(crate::language::tr("PDF a PDF/A…")).clicked() {
                 *action = Some(Action::Cmd("pdfa"));
             }
         }
         "advanced_comment" => {
-            section_title(ui, "Misurazioni");
+            section_title(ui, crate::language::tr("Misurazioni"));
             for (name, cmd) in [
-                ("Distanza", "measure_distance"),
-                ("Perimetro", "measure_perimeter"),
+                (crate::language::tr("Distanza"), "measure_distance"),
+                (crate::language::tr("Perimetro"), "measure_perimeter"),
                 ("Area", "measure_area"),
-                ("Calibrazione…", "measure_settings"),
+                (crate::language::tr("Calibrazione…"), "measure_settings"),
             ] {
                 if ui.button(name).clicked() {
                     *action = Some(Action::Cmd(cmd));
                 }
             }
             ui.separator();
-            section_title(ui, "Revisione");
-            if ui.button("Rivedi commenti…").clicked() {
+            section_title(ui, crate::language::tr("Revisione"));
+            if ui.button(crate::language::tr("Rivedi commenti…")).clicked() {
                 *action = Some(Action::Cmd("review_comments"));
             }
-            ui.small("Consulta le discussioni, rispondi e aggiorna gli stati nel PDF.");
+            ui.small(crate::language::tr(
+                "Consulta le discussioni, rispondi e aggiorna gli stati nel PDF.",
+            ));
         }
         "measure_settings" => {
-            section_title(ui, "Unità e scala");
-            field(ui, "Unità (mm, cm, in)", &mut d.text, false);
+            section_title(ui, crate::language::tr("Unità e scala"));
+            field(
+                ui,
+                crate::language::tr("Unità (mm, cm, in)"),
+                &mut d.text,
+                false,
+            );
             Grid::new("precisione-misure")
                 .spacing(vec2(12., 8.))
                 .show(ui, |ui| {
-                    ui.add_sized([144., 28.], Label::new("Decimali").halign(Align::RIGHT));
+                    ui.add_sized(
+                        [144., 28.],
+                        Label::new(crate::language::tr("Decimali")).halign(Align::RIGHT),
+                    );
                     ui.add(DragValue::new(&mut d.extra.choice).range(0..=6));
                     ui.end_row();
                 });
-            crate::preferences::check(ui, &mut d.extra.flags[0], "Applica a tutte le pagine");
+            crate::preferences::check(
+                ui,
+                &mut d.extra.flags[0],
+                crate::language::tr("Applica a tutte le pagine"),
+            );
             field(
                 ui,
-                "Rapporto di scala (es. 100 per 1:100)",
+                crate::language::tr("Rapporto di scala (es. 100 per 1:100)"),
                 &mut d.text2,
                 false,
             );
@@ -679,9 +792,10 @@ impl Studio {
     pub(super) fn special_command(&mut self, ctx: &Context, c: &'static str) -> Result<bool> {
         if c == "owner-copy" {
             if self.ui.empty || self.ui.home || !self.view.as_ref().is_some_and(|v| v.encrypted) {
-                return Err("Apri prima il PDF cifrato.".into());
+                return Err(crate::language::tr("Apri prima il PDF cifrato.").into());
             }
-            let mut dialog = Dialog::new("owner-copy", "Autorizza modifica", "");
+            let mut dialog =
+                Dialog::new("owner-copy", crate::language::tr("Autorizza modifica"), "");
             dialog.extra.owner_request = Some(OwnerRequest {
                 id: self.current().id,
                 source: Arc::downgrade(self.current().history.current()),
@@ -739,7 +853,7 @@ impl Studio {
             return Ok(false);
         }
         if self.ui.empty && !allowed_empty {
-            return Err("Apri prima un documento PDF.".into());
+            return Err(crate::language::tr("Apri prima un documento PDF.").into());
         }
         let sign_directory = match &self.ui.esign_directory {
             Some(p) => p.clone(),
@@ -750,12 +864,12 @@ impl Studio {
         match c {
             "verify_signatures" => {
                 let results = crypto::verify_signatures(&data)?;
-                let mut d = Dialog::new("verification", "Verifica firme", "");
+                let mut d = Dialog::new("verification", crate::language::tr("Verifica firme"), "");
                 d.extra.reports = results;
                 self.ui.dialog = Some(d);
             }
             "permissions" => {
-                let mut d = Dialog::new(c, "Restringi permessi", "");
+                let mut d = Dialog::new(c, crate::language::tr("Restringi permessi"), "");
                 d.extra.flags[..6].fill(true);
                 d.extra.flags[7] = !self.engine.allows_replacement(&data)?;
                 if d.extra.flags[7] {
@@ -764,7 +878,7 @@ impl Studio {
                 self.ui.dialog = Some(d);
             }
             "digital" => {
-                let mut d = Dialog::new(c, "Firma digitale", "");
+                let mut d = Dialog::new(c, crate::language::tr("Firma digitale"), "");
                 d.extra.flags[7] = !self.engine.allows_replacement(&data)?;
                 match digital::Placement::create(&self.engine, ctx, data, self.current().page) {
                     Ok(placement) => {
@@ -781,20 +895,20 @@ impl Studio {
                     .dialog
                     .as_mut()
                     .filter(|d| d.cmd == "digital")
-                    .ok_or("Apri Firma digitale.")?;
+                    .ok_or(crate::language::tr("Apri Firma digitale."))?;
                 d.extra.certificate = None;
                 d.extra.certificate = Some(crypto::identity_report(&crypto::SigningIdentity {
                     pkcs12: d
                         .extra
                         .file
                         .clone()
-                        .ok_or("Seleziona un’identità PKCS#12.")?,
+                        .ok_or(crate::language::tr("Seleziona un’identità PKCS#12."))?,
                     password: d.extra.secret.clone(),
                 })?);
             }
             "identity" => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Identità digitale", &["p12", "pfx"])
+                    .add_filter(crate::language::tr("Identità digitale"), &["p12", "pfx"])
                     .pick_file()
                 {
                     if let Some(d) = &mut self.ui.dialog {
@@ -807,19 +921,19 @@ impl Studio {
             "redact" => self.begin("redact"),
             "redapply" | "redsearch" | "sanitize" => {
                 let title = match c {
-                    "redapply" => "Applica redazione",
-                    "redsearch" => "Cerca e redigi",
-                    _ => "Sanifica documento",
+                    "redapply" => crate::language::tr("Applica redazione"),
+                    "redsearch" => crate::language::tr("Cerca e redigi"),
+                    _ => crate::language::tr("Sanifica documento"),
                 };
                 self.ui.dialog = Some(Dialog::new(c, title, ""));
             }
             "my_signature" | "signers" | "inbox" | "esignrequest" | "esignsign" => {
                 let title = match c {
-                    "my_signature" => "La mia firma",
-                    "signers" => "Gestisci firmatari",
-                    "inbox" => "Posta in arrivo",
-                    "esignrequest" => "Richiedi la firma",
-                    _ => "Firma il documento",
+                    "my_signature" => crate::language::tr("La mia firma"),
+                    "signers" => crate::language::tr("Gestisci firmatari"),
+                    "inbox" => crate::language::tr("Posta in arrivo"),
+                    "esignrequest" => crate::language::tr("Richiedi la firma"),
+                    _ => crate::language::tr("Firma il documento"),
                 };
                 let mut d = Dialog::new(
                     c,
@@ -853,11 +967,15 @@ impl Studio {
                     .ui
                     .dialog
                     .as_mut()
-                    .ok_or("Apri prima la finestra Firma.")?;
+                    .ok_or(crate::language::tr("Apri prima la finestra Firma."))?;
                 signature_ui::command(d, ctx, c, &sign_directory)?;
             }
             "addsigner" => {
-                let d = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+                let d = self
+                    .ui
+                    .dialog
+                    .as_mut()
+                    .ok_or(crate::language::tr("Finestra assente."))?;
                 let contact = esign::Contact {
                     name: d.extra.contact_name.trim().into(),
                     email: d.extra.contact_email.trim().into(),
@@ -869,7 +987,7 @@ impl Studio {
                     .iter()
                     .any(|c| c.email.eq_ignore_ascii_case(&contact.email))
                 {
-                    return Err("Firmatario già presente.".into());
+                    return Err(crate::language::tr("Firmatario già presente.").into());
                 }
                 d.extra.store.contacts.push(contact);
                 d.extra.contact_name.clear();
@@ -877,7 +995,7 @@ impl Studio {
             }
             "importrequest" => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Pacchetto Studio PDF", &["studiopdf"])
+                    .add_filter(crate::language::tr("Pacchetto Studio PDF"), &["studiopdf"])
                     .pick_file()
                 {
                     let (request, pdf) = esign::import_package(&fs::read(path)?)?;
@@ -889,19 +1007,27 @@ impl Studio {
                     }
                     self.open_generated(ctx, &request.title, pdf)?;
                     self.ui.dialog = None;
-                    self.status="Richiesta locale importata. Il mittente non è autenticato dal servizio remoto.".into();
+                    self.status=crate::language::tr("Richiesta locale importata. Il mittente non è autenticato dal servizio remoto.").into();
                 }
             }
             "pdfa" => {
-                let mut dialog = Dialog::new("pdfa", "PDF a PDF/A", "");
+                let mut dialog = Dialog::new("pdfa", crate::language::tr("PDF a PDF/A"), "");
                 dialog.extra.flags[0] = studio_pdf::archive::validator().is_some();
                 self.ui.dialog = Some(dialog);
             }
             "advanced_convert" => {
-                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Creazione e Conversione", ""))
+                self.ui.dialog = Some(Dialog::new(
+                    c,
+                    crate::language::tr("Avanzato · Creazione e Conversione"),
+                    "",
+                ))
             }
             "advanced_comment" => {
-                self.ui.dialog = Some(Dialog::new(c, "Avanzato · Commenti e misurazioni", ""))
+                self.ui.dialog = Some(Dialog::new(
+                    c,
+                    crate::language::tr("Avanzato · Commenti e misurazioni"),
+                    "",
+                ))
             }
             "exporttxt" | "exporthtml" => {
                 let mut text = String::new();
@@ -924,19 +1050,25 @@ impl Studio {
             "scan" | "scanocr" => {
                 #[cfg(target_os = "macos")]
                 if let Some(pdf) = scanner::scan()? {
-                    self.open_generated(ctx, "Scansione", pdf.into())?;
+                    self.open_generated(ctx, crate::language::tr("Scansione"), pdf.into())?;
                     if c == "scanocr" {
                         self.command(ctx, "ocr")?;
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                return Err("Scansione disponibile nella versione macOS.".into());
+                return Err(
+                    crate::language::tr("Scansione disponibile nella versione macOS.").into(),
+                );
             }
             "measure_settings" => {
                 let calibration = self
                     .engine
                     .measurement_calibration(&data, self.current().page)?;
-                let mut d = Dialog::new(c, "Calibrazione", calibration.unit.symbol());
+                let mut d = Dialog::new(
+                    c,
+                    crate::language::tr("Calibrazione"),
+                    calibration.unit.symbol(),
+                );
                 d.text2 = calibration.scale.to_string();
                 d.extra.choice = calibration.precision as usize;
                 self.ui.dialog = Some(d);
@@ -950,18 +1082,32 @@ impl Studio {
                 self.ui.measure_ratio = calibration.scale as f32;
                 self.ui.measure_precision = calibration.precision;
                 self.begin(c);
-                self.status =
-                    "Fai clic sui vertici; clic destro per completare, Esc per annullare.".into();
+                self.status = crate::language::tr(
+                    "Fai clic sui vertici; clic destro per completare, Esc per annullare.",
+                )
+                .into();
             }
             _ => {}
         }
         Ok(true)
     }
     fn unlock_pdf(&mut self, ctx: &Context) -> Result<()> {
-        let d = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+        let d = self
+            .ui
+            .dialog
+            .as_mut()
+            .ok_or(crate::language::tr("Finestra assente."))?;
         let source = if d.cmd == "openpassword" {
-            let path = d.extra.file.clone().ok_or("File assente.")?;
-            let data = d.extra.opening.clone().ok_or("Riapri il documento.")?;
+            let path = d
+                .extra
+                .file
+                .clone()
+                .ok_or(crate::language::tr("File assente."))?;
+            let data = d
+                .extra
+                .opening
+                .clone()
+                .ok_or(crate::language::tr("Riapri il documento."))?;
             (Some(path), data)
         } else {
             // Le sessioni vengono ripristinate dallo snapshot cifrato, anche
@@ -971,13 +1117,13 @@ impl Studio {
         let (path, data) = source;
         d.focus = true;
         if d.extra.secret.is_empty() {
-            return Err("Inserisci la password di apertura.".into());
+            return Err(crate::language::tr("Inserisci la password di apertura.").into());
         }
         let authenticated = self.engine.authenticate(&data, &d.extra.secret);
         clear_secret(&mut d.extra.secret);
         if let Err(error) = authenticated {
             if error.is::<studio_pdf::worker::Locked>() {
-                return Err("Password rifiutata. Verifica la password di apertura di questa copia del PDF e riprova.".into());
+                return Err(crate::language::tr("Password rifiutata. Verifica la password di apertura di questa copia del PDF e riprova.").into());
             }
             return Err(error);
         }
@@ -1023,7 +1169,7 @@ impl Studio {
         if let Some(layout) = self.docs[self.active].pending_layout.take() {
             layout.restore(self);
         }
-        self.status = "Documento della sessione sbloccato.".into();
+        self.status = crate::language::tr("Documento della sessione sbloccato.").into();
         Ok(())
     }
 
@@ -1068,15 +1214,19 @@ impl Studio {
                     .versions
                     .get(d.extra.choice)
                     .cloned()
-                    .ok_or("Scegli una versione.")?;
+                    .ok_or(crate::language::tr("Scegli una versione."))?;
                 self.open_previous(ctx, &entry)?;
             }
             "permissions" => {
                 if d.extra.secret != d.extra.opening_confirm {
-                    return Err("Le password di apertura non coincidono.".into());
+                    return Err(
+                        crate::language::tr("Le password di apertura non coincidono.").into(),
+                    );
                 }
                 if d.extra.owner != d.extra.confirm {
-                    return Err("Le password proprietario non coincidono.".into());
+                    return Err(
+                        crate::language::tr("Le password proprietario non coincidono.").into(),
+                    );
                 }
                 let f = d.extra.flags;
                 let source = if f[6] {
@@ -1102,11 +1252,15 @@ impl Studio {
                     },
                 )?;
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(format!("{} - protetto.pdf", self.current().name))
+                    .set_file_name(if crate::language::english() {
+                        format!("{} - protected.pdf", self.current().name)
+                    } else {
+                        format!("{} - protetto.pdf", self.current().name)
+                    })
                     .save_file()
                 {
                     saving::write_copy(&path, &out)?;
-                    self.status = "Copia protetta salvata.".into();
+                    self.status = crate::language::tr("Copia protetta salvata.").into();
                 } else {
                     return Ok(true);
                 }
@@ -1117,7 +1271,7 @@ impl Studio {
                         .extra
                         .file
                         .clone()
-                        .ok_or("Seleziona un’identità PKCS#12.")?,
+                        .ok_or(crate::language::tr("Seleziona un’identità PKCS#12."))?,
                     password: d.extra.secret.clone(),
                 };
                 if d.extra.flags[0]
@@ -1127,7 +1281,10 @@ impl Studio {
                         .as_ref()
                         .is_some_and(|p| p.matches(&bytes, self.current().page))
                 {
-                    return Err("La pagina è cambiata. Riapri Firma digitale.".into());
+                    return Err(crate::language::tr(
+                        "La pagina è cambiata. Riapri Firma digitale.",
+                    )
+                    .into());
                 }
                 let options = crypto::SignatureOptions {
                     name: d.text.clone(),
@@ -1144,29 +1301,38 @@ impl Studio {
                         .iter()
                         .any(|r| r.certificate_sha256.as_deref() != Some(cert.fingerprint()))
                 }) {
-                    return Err(
-                        "Il certificato è cambiato. Controlla nuovamente l’identità.".into(),
-                    );
+                    return Err(crate::language::tr(
+                        "Il certificato è cambiato. Controlla nuovamente l’identità.",
+                    )
+                    .into());
                 }
                 if !results
                     .iter()
                     .any(|v| v.integrity_valid && v.covers_entire_document)
                 {
-                    return Err("La firma prodotta non supera la verifica d’integrità.".into());
+                    return Err(crate::language::tr(
+                        "La firma prodotta non supera la verifica d’integrità.",
+                    )
+                    .into());
                 }
                 if d.extra.flags[1] {
                     let Some(path) = rfd::FileDialog::new()
-                        .set_title("Salva copia firmata")
-                        .set_file_name(format!("{} - firmato.pdf", self.current().name))
+                        .set_title(crate::language::tr("Salva copia firmata"))
+                        .set_file_name(if crate::language::english() {
+                            format!("{} - signed.pdf", self.current().name)
+                        } else {
+                            format!("{} - firmato.pdf", self.current().name)
+                        })
                         .add_filter("PDF", &["pdf"])
                         .save_file()
                     else {
                         return Ok(true);
                     };
                     saving::write_copy(&path, &out)?;
-                    self.status = "Copia firmata salvata. Integrità verificata.".into();
+                    self.status =
+                        crate::language::tr("Copia firmata salvata. Integrità verificata.").into();
                 } else {
-                    self.change(ctx,out,"Firma digitale applicata. Usa Salva con nome per conservare la copia firmata.")?;
+                    self.change(ctx,out,crate::language::tr("Firma digitale applicata. Usa Salva con nome per conservare la copia firmata."))?;
                 }
             }
             "redsearch" => {
@@ -1174,7 +1340,13 @@ impl Studio {
                 self.change(
                     ctx,
                     out,
-                    &format!("{count} aree marcate. Controllale prima di applicare la redazione."),
+                    &if crate::language::english() {
+                        format!("{count} areas marked. Review them before applying redactions.")
+                    } else {
+                        format!(
+                            "{count} aree marcate. Controllale prima di applicare la redazione."
+                        )
+                    },
                 )?;
             }
             "redapply" => {
@@ -1187,7 +1359,9 @@ impl Studio {
                 self.change(
                     ctx,
                     out,
-                    "Redazioni applicate. Verifica e salva una copia con nome nuovo.",
+                    crate::language::tr(
+                        "Redazioni applicate. Verifica e salva una copia con nome nuovo.",
+                    ),
                 )?;
             }
             "sanitize" => {
@@ -1197,11 +1371,11 @@ impl Studio {
             "quick-signature" | "quick-text" => self.prepare_stamp(&sign_directory)?,
             "my_signature" => {
                 signature_ui::save(d, &sign_directory)?;
-                self.status = "Profilo della firma salvato.".into();
+                self.status = crate::language::tr("Profilo della firma salvato.").into();
             }
             "signers" => {
                 d.extra.store.save(&sign_directory)?;
-                self.status = "Firmatari salvati.".into();
+                self.status = crate::language::tr("Firmatari salvati.").into();
             }
             "esignsign" => {
                 let mut profile = d.extra.store.profile.clone();
@@ -1215,7 +1389,7 @@ impl Studio {
                         _ => String::new(),
                     };
                     if name.trim().is_empty() {
-                        return Err("Completa il profilo della firma.".into());
+                        return Err(crate::language::tr("Completa il profilo della firma.").into());
                     }
                     profile = esign::Profile {
                         name,
@@ -1237,7 +1411,7 @@ impl Studio {
                     .map(|line| {
                         let (name, email) = line
                             .rsplit_once('<')
-                            .ok_or("Usa Nome <email> per ogni firmatario.")?;
+                            .ok_or(crate::language::tr("Usa Nome <email> per ogni firmatario."))?;
                         Ok(esign::Contact {
                             name: name.trim().into(),
                             email: email.trim().trim_end_matches('>').into(),
@@ -1255,9 +1429,16 @@ impl Studio {
                 {
                     super::commands::store(&path, &data)?;
                     self.status = match store.save(&sign_directory) {
-                        Ok(()) => "Pacchetto locale esportato. Nessun invito email inviato.".into(),
+                        Ok(()) => crate::language::tr(
+                            "Pacchetto locale esportato. Nessun invito email inviato.",
+                        )
+                        .into(),
                         Err(e) => {
-                            format!("Pacchetto esportato; cronologia locale non salvata: {e}")
+                            if crate::language::english() {
+                                format!("Package exported. Could not save local history. {e}")
+                            } else {
+                                format!("Pacchetto esportato; cronologia locale non salvata: {e}")
+                            }
                         }
                     };
                 } else {
@@ -1270,7 +1451,7 @@ impl Studio {
                     || !ratio.is_finite()
                     || ratio <= 0.
                 {
-                    return Err("Controlla unità e rapporto di scala.".into());
+                    return Err(crate::language::tr("Controlla unità e rapporto di scala.").into());
                 }
                 let unit = match d.text.as_str() {
                     "cm" => studio_pdf::measure::MeasureUnit::Cm,
@@ -1293,7 +1474,11 @@ impl Studio {
                 self.ui.measure_unit = d.text.clone();
                 self.ui.measure_ratio = ratio;
                 self.ui.measure_precision = calibration.precision;
-                self.change(ctx, result, "Calibrazione salvata nel documento.")?;
+                self.change(
+                    ctx,
+                    result,
+                    crate::language::tr("Calibrazione salvata nel documento."),
+                )?;
             }
             _ => {}
         }
@@ -1310,7 +1495,7 @@ impl Studio {
         let page = self.current().page;
         if c == "redact" {
             let out = self.engine.mark_redaction(&bytes, page, rect)?;
-            self.change(ctx,out,"Area marcata per la redazione. Il contenuto sarà rimosso solo con Applica redazione.")?;
+            self.change(ctx,out,crate::language::tr("Area marcata per la redazione. Il contenuto sarà rimosso solo con Applica redazione."))?;
             return Ok(true);
         }
         if c.starts_with("measure_") {
@@ -1357,7 +1542,7 @@ impl Studio {
             .ui
             .signature
             .as_ref()
-            .ok_or("Configura La mia firma.")?;
+            .ok_or(crate::language::tr("Configura La mia firma."))?;
         let ink = profile.mode == 1;
         let out = self
             .engine
@@ -1365,7 +1550,7 @@ impl Studio {
         self.change(
             ctx,
             out,
-            "Firma grafica inserita. Salva una copia per terminare.",
+            crate::language::tr("Firma grafica inserita. Salva una copia per terminare."),
         )?;
         if ink {
             self.select_last_ink();
@@ -1376,17 +1561,20 @@ impl Studio {
 
 pub(super) fn signature_texture(ctx: &Context, bytes: &[u8]) -> Result<TextureHandle> {
     if bytes.len() > 4 * 1024 * 1024 {
-        return Err("Immagine oltre 4 MB.".into());
+        return Err(crate::language::tr("Immagine oltre 4 MB.").into());
     }
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()?
         .into_dimensions()?;
     if w == 0 || h == 0 || w > 4096 || h > 4096 {
-        return Err("La firma deve avere dimensioni fino a 4096 pixel per lato.".into());
+        return Err(crate::language::tr(
+            "La firma deve avere dimensioni fino a 4096 pixel per lato.",
+        )
+        .into());
     }
     let image = image::load_from_memory(bytes)?.to_rgba8();
     Ok(ctx.load_texture(
-        "Firma",
+        crate::language::tr("Firma"),
         ColorImage::from_rgba_unmultiplied([w as usize, h as usize], image.as_raw()),
         TextureOptions::LINEAR,
     ))

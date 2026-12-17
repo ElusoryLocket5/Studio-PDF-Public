@@ -11,7 +11,7 @@ fn size_menu(ui: &mut Ui, size: &mut f32, field: Rect) {
         WidgetInfo::labeled(
             WidgetType::ComboBox,
             ui.is_enabled(),
-            "Dimensioni del carattere",
+            crate::language::tr("Dimensioni del carattere"),
         )
     });
     if button.has_focus() {
@@ -23,7 +23,7 @@ fn size_menu(ui: &mut Ui, size: &mut f32, field: Rect) {
         );
     }
     icon(ui.painter(), "down", rect.center(), 12., SLATE);
-    let button = button.on_hover_text("Dimensioni del carattere");
+    let button = button.on_hover_text(crate::language::tr("Dimensioni del carattere"));
     #[cfg(test)]
     interaction::record(ui, "font-size", rect);
     #[cfg(target_os = "macos")]
@@ -130,13 +130,18 @@ const MARKER_PALETTE: Palette = Palette {
 };
 
 fn palette_rows(palette: Palette) -> impl Iterator<Item = ColorRow> {
-    std::iter::once(*palette.standard).chain(SHADES.map(|shades| {
+    std::iter::once(
+        palette
+            .standard
+            .map(|(name, rgb)| (crate::language::tr(name), rgb)),
+    )
+    .chain(SHADES.map(|shades| {
         std::array::from_fn(|i| {
             let [_, r, g, b] = shades[i].to_be_bytes();
             let name = if shades[i] == 0xFFFFFF {
-                "Bianco"
+                crate::language::tr("Bianco")
             } else {
-                HUES[i]
+                crate::language::tr(HUES[i])
             };
             (name, [r, g, b])
         })
@@ -169,12 +174,19 @@ fn native_palette(current: Rgb, palette: Palette) -> Option<NativePalette> {
         return None;
     }
     let mtm = MainThreadMarker::new()?;
-    let choice = native_menu::ChoiceMenu::new(mtm, &["Altri colori…".to_owned()], usize::MAX);
+    let choice = native_menu::ChoiceMenu::new(
+        mtm,
+        &[crate::language::tr("Altri colori…").to_owned()],
+        usize::MAX,
+    );
     let menu = choice.menu();
     let selected = Rc::new(Cell::new(None));
     let insert = |item: &NSMenuItem| menu.insertItem_atIndex(item, menu.numberOfItems() - 1);
     let [r, g, b] = current;
-    let title = format!("{} · #{r:02X}{g:02X}{b:02X}", palette.title);
+    let title = format!(
+        "{} · #{r:02X}{g:02X}{b:02X}",
+        crate::language::tr(palette.title)
+    );
     insert(&NSMenuItem::sectionHeaderWithTitle(
         &NSString::from_str(&title),
         mtm,
@@ -183,7 +195,7 @@ fn native_palette(current: Rgb, palette: Palette) -> Option<NativePalette> {
         if index == 1 {
             insert(&NSMenuItem::separatorItem(mtm));
             insert(&NSMenuItem::sectionHeaderWithTitle(
-                &NSString::from_str("Sfumature"),
+                &NSString::from_str(crate::language::tr("Sfumature")),
                 mtm,
             ));
         }
@@ -328,7 +340,7 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
         .map(|(_, c)| c)
         .or_else(|| custom_only.then(|| color(current)));
     ui.horizontal(|ui| {
-        ui.strong(palette.title);
+        ui.strong(crate::language::tr(palette.title));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let preview = draft.unwrap_or_else(|| color(current));
             let [r, g, b, _] = preview.to_array();
@@ -350,7 +362,7 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
         draft = Some(custom);
         ui.separator();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let confirm = Button::new(RichText::new("Applica").color(WHITE))
+            let confirm = Button::new(RichText::new(crate::language::tr("Applica")).color(WHITE))
                 .fill(appearance::primary(ui.ctx()))
                 .min_size(vec2(76., 24.));
             if ui.add(confirm).clicked() {
@@ -359,7 +371,11 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
             if ui
                 .add_sized(
                     [76., 24.],
-                    Button::new(if custom_only { "Annulla" } else { "Indietro" }),
+                    Button::new(if custom_only {
+                        crate::language::tr("Annulla")
+                    } else {
+                        crate::language::tr("Indietro")
+                    }),
                 )
                 .clicked()
             {
@@ -373,7 +389,7 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
         for (index, row) in palette_rows(palette).enumerate() {
             if index == 1 {
                 ui.separator();
-                ui.small("Sfumature");
+                ui.small(crate::language::tr("Sfumature"));
             }
             ui.horizontal(|ui| {
                 for (name, rgb) in row {
@@ -384,7 +400,7 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
             });
         }
         ui.separator();
-        if ui.button("Altri colori…").clicked() {
+        if ui.button(crate::language::tr("Altri colori…")).clicked() {
             draft = Some(color(current));
         }
     }
@@ -398,7 +414,11 @@ fn picker(ui: &mut Ui, current: Rgb, palette: Palette, custom_only: bool) -> Opt
 
 fn color_menu(ui: &Ui, button: &Response, current: Rgb, palette: Palette) -> Option<Rgb> {
     button.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::ColorButton, button.enabled(), palette.title)
+        WidgetInfo::labeled(
+            WidgetType::ColorButton,
+            button.enabled(),
+            crate::language::tr(palette.title),
+        )
     });
     #[cfg(target_os = "macos")]
     let native = !cfg!(test)
@@ -511,11 +531,19 @@ impl Studio {
                         .max_decimals(1)
                         .speed(0.5),
                 )
-                .on_hover_text("Dimensione carattere (pt)");
+                .on_hover_text(crate::language::tr("Dimensione carattere (pt)"));
             size_menu(ui, &mut style.size, size_field.rect);
             for (increase, label, tip) in [
-                (true, "A⁺", "Aumenta dimensione carattere"),
-                (false, "A⁻", "Riduci dimensione carattere"),
+                (
+                    true,
+                    "A⁺",
+                    crate::language::tr("Aumenta dimensione carattere"),
+                ),
+                (
+                    false,
+                    "A⁻",
+                    crate::language::tr("Riduci dimensione carattere"),
+                ),
             ] {
                 let response = ui.button(RichText::new(label).size(15.)).on_hover_text(tip);
                 #[cfg(test)]
@@ -554,8 +582,16 @@ impl Studio {
             style = shown.style;
         }
         for (index, label, tip) in [
-            (2, RichText::new("U").underline(), "Sottolineato"),
-            (1, RichText::new("ab").strikethrough(), "Barrato"),
+            (
+                2,
+                RichText::new("U").underline(),
+                crate::language::tr("Sottolineato"),
+            ),
+            (
+                1,
+                RichText::new("ab").strikethrough(),
+                crate::language::tr("Barrato"),
+            ),
         ] {
             let response = ui
                 .selectable_label(marks[index], label.size(15.))
@@ -580,9 +616,9 @@ impl Studio {
                     .background_color(marker_fill),
             )
             .on_hover_text(if marks[0] {
-                "Rimuovi evidenziazione"
+                crate::language::tr("Rimuovi evidenziazione")
             } else {
-                "Evidenzia testo"
+                crate::language::tr("Evidenzia testo")
             });
         #[cfg(test)]
         interaction::record(ui, "marker", marker.rect);
@@ -597,7 +633,7 @@ impl Studio {
             highlight_rgb = rgb;
             marks[0] = true;
         }
-        menu.on_hover_text("Colore evidenziatore");
+        menu.on_hover_text(crate::language::tr("Colore evidenziatore"));
         let (rect, color_response) = ui.allocate_exact_size(vec2(29., 27.), Sense::click());
         #[cfg(test)]
         interaction::record(ui, "text-color", rect);
@@ -619,7 +655,7 @@ impl Studio {
         if let Some(rgb) = color_menu(ui, &color_response, style.rgb, TEXT_PALETTE) {
             style.rgb = rgb;
         }
-        color_response.on_hover_text("Colore carattere");
+        color_response.on_hover_text(crate::language::tr("Colore carattere"));
         let after = InlineStyle {
             style,
             marks,
@@ -646,11 +682,14 @@ impl Studio {
         if let Some(edit) = &self.edit {
             ui.separator();
             if ui
-                .add_enabled(edit.problem().is_none(), Button::new("Fine"))
+                .add_enabled(
+                    edit.problem().is_none(),
+                    Button::new(crate::language::tr("Fine")),
+                )
                 .on_hover_text(if edit.is_paragraph() {
-                    "Applica il paragrafo"
+                    crate::language::tr("Applica il paragrafo")
                 } else {
-                    "Termina la modifica (Invio)"
+                    crate::language::tr("Termina la modifica (Invio)")
                 })
                 .clicked()
             {

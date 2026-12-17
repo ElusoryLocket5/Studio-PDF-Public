@@ -40,6 +40,7 @@ mod image_edit;
 mod instance;
 #[cfg(test)]
 mod interaction;
+mod language;
 mod lens;
 mod live;
 #[cfg(target_os = "macos")]
@@ -227,6 +228,7 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
             .with_titlebar_buttons_shown(true)
             .with_fullsize_content_view(true);
     }
+    language::load();
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -784,7 +786,7 @@ impl Dialog {
             #[cfg(target_os = "macos")]
             spelling: Vec::new(),
             cmd,
-            title: title.into(),
+            title: language::tr(title).into(),
             text: text.into(),
             text2: String::new(),
             rect: [0.; 4],

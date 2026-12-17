@@ -143,7 +143,7 @@ impl Preferences {
     }
 }
 
-fn preference_path() -> Option<PathBuf> {
+pub(super) fn preference_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let directory =
         PathBuf::from(env::var_os("HOME")?).join("Library/Application Support/Studio PDF");

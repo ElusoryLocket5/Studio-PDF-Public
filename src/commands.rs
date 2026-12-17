@@ -86,7 +86,10 @@ fn quarantine(file: &fs::File) -> Result<()> {
         )
     };
     if set != 0 {
-        return Err("Impossibile impostare la quarantena macOS. Allegato non estratto.".into());
+        return Err(crate::language::tr(
+            "Impossibile impostare la quarantena macOS. Allegato non estratto.",
+        )
+        .into());
     }
     let n = unsafe {
         libc::fgetxattr(
@@ -99,7 +102,10 @@ fn quarantine(file: &fs::File) -> Result<()> {
         )
     };
     if n != value.len() as isize || &check[..value.len()] != value.as_bytes() {
-        return Err("Quarantena macOS non verificabile. Allegato non estratto.".into());
+        return Err(crate::language::tr(
+            "Quarantena macOS non verificabile. Allegato non estratto.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -112,12 +118,12 @@ fn store_attachment(path: &Path, data: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|v| v.to_str())
-        .ok_or("Nome allegato non valido.")?;
-    let (stem, ext) = name
-        .rsplit_once('.')
-        .ok_or("Indica un’estensione, ad esempio .bin.")?;
+        .ok_or(crate::language::tr("Nome allegato non valido."))?;
+    let (stem, ext) = name.rsplit_once('.').ok_or(crate::language::tr(
+        "Indica un’estensione, ad esempio .bin.",
+    ))?;
     if stem.is_empty() || stem.starts_with('.') || stem.trim()!=stem || !attachment_extension(&ext.to_ascii_lowercase()) || name.chars().any(|c|c.is_control()||matches!(c,'\\'|':'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}')){
-        return Err("Scegli un nome semplice e un’estensione sicura, ad esempio .bin.".into());
+        return Err(crate::language::tr("Scegli un nome semplice e un’estensione sicura, ad esempio .bin.").into());
     }
     crate::saving::write_prepared(path, data, None, quarantine)
 }
@@ -135,7 +141,7 @@ pub(super) fn image_source() -> Result<Option<(DynamicImage, studio_pdf::image_l
     #[cfg(not(target_os = "macos"))]
     let extensions = ["png", "jpg", "jpeg"];
     if let Some(path) = rfd::FileDialog::new()
-        .add_filter("Immagine", &extensions)
+        .add_filter(crate::language::tr("Immagine"), &extensions)
         .pick_file()
     {
         let mut bytes = Vec::new();
@@ -252,20 +258,28 @@ impl Studio {
         use std::io::Read;
         let mut input = fs::File::open(&path)?;
         if !input.metadata()?.is_file() {
-            return Err("Scegli un documento PDF.".into());
+            return Err(crate::language::tr("Scegli un documento PDF.").into());
         }
         let mut data = Vec::new();
         (&mut input)
             .take(studio_pdf::worker::MAX_INPUT as u64 + 1)
             .read_to_end(&mut data)?;
         if data.len() > studio_pdf::worker::MAX_INPUT {
-            return Err("Il PDF supera il limite di 256 MiB.".into());
+            return Err(crate::language::tr("Il PDF supera il limite di 256 MiB.").into());
         }
         let bytes: Snapshot = data.into();
         if let Err(error) = self.open_doc(ctx, &name, bytes.clone()) {
             // open_doc adopts the tab only after the first page is ready.
             if error.is::<studio_pdf::worker::Locked>() {
-                let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
+                let mut dialog = Dialog::new(
+                    "openpassword",
+                    &if crate::language::english() {
+                        format!("Open {name}")
+                    } else {
+                        format!("Apri {name}")
+                    },
+                    "",
+                );
                 // La credenziale deve riferirsi proprio ai byte già letti e
                 // limitati, anche se il file viene sostituito durante il dialogo.
                 dialog.extra.opening = Some(bytes);
@@ -320,7 +334,7 @@ impl Studio {
             .find(self.current().history.current(), &self.ui.query)?;
         self.ui.hit_index = None;
         if self.ui.hits.is_empty() {
-            self.status = "Nessuna corrispondenza.".into();
+            self.status = crate::language::tr("Nessuna corrispondenza.").into();
             return Ok(());
         }
         self.goto_hit(ctx, 1)
@@ -348,7 +362,7 @@ impl Studio {
             Op::Reverse => n - 1 - d.page,
             _ => d.page,
         };
-        self.change(ctx, next, "Pagina aggiornata.")?;
+        self.change(ctx, next, crate::language::tr("Pagina aggiornata."))?;
         if self.current().page != target {
             self.refresh(ctx, self.active, target)?;
         }
@@ -386,7 +400,7 @@ impl Studio {
                 "ink-grow" | "ink-shrink" => {
                     let field = self.signature_field(i)?;
                     if !field.ink_signature {
-                        return Err("Seleziona la firma grafica.".into());
+                        return Err(crate::language::tr("Seleziona la firma grafica.").into());
                     }
                     let view = self.view.as_ref().unwrap();
                     let bounds = view.logical_points();
@@ -395,7 +409,10 @@ impl Studio {
                     let w = (r - l) * scale;
                     let h = (t - b) * scale;
                     if w > bounds.x || h > bounds.y {
-                        return Err("La firma supererebbe i bordi della pagina.".into());
+                        return Err(crate::language::tr(
+                            "La firma supererebbe i bordi della pagina.",
+                        )
+                        .into());
                     }
                     let x =
                         ((l + r - w) * 0.5).clamp(view.origin.x, view.origin.x + (bounds.x - w));
@@ -409,9 +426,13 @@ impl Studio {
                 "rename-sigfield" => {
                     let field = self.signature_field(i)?;
                     if !field.empty_signature {
-                        return Err("Solo i campi firma vuoti possono essere rinominati.".into());
+                        return Err(crate::language::tr(
+                            "Solo i campi firma vuoti possono essere rinominati.",
+                        )
+                        .into());
                     }
-                    let mut dialog = Dialog::new(c, "Rinomina campo firma", &field.name);
+                    let mut dialog =
+                        Dialog::new(c, crate::language::tr("Rinomina campo firma"), &field.name);
                     dialog.field = Some(field.clone());
                     self.ui.dialog = Some(dialog);
                     return Ok(());
@@ -427,7 +448,7 @@ impl Studio {
             }
         }
         if c == "batch" {
-            self.ask("batch", "In lotto", "");
+            self.ask("batch", crate::language::tr("In lotto"), "");
             return Ok(());
         }
         if c == "compare" || c.starts_with("review_") {
@@ -461,14 +482,14 @@ impl Studio {
                         .as_ref()
                         .is_none_or(|v| !matches!(v.items[s.indices()[0]].kind, Kind::Image))
             }) {
-                return Err("Seleziona un’immagine.".into());
+                return Err(crate::language::tr("Seleziona un’immagine.").into());
             }
             self.prepare_image_editor()?;
             let editor = self
                 .ui
                 .image_edit
                 .as_mut()
-                .ok_or("Seleziona un’immagine.")?;
+                .ok_or(crate::language::tr("Seleziona un’immagine."))?;
             editor.open = true;
             return Ok(());
         }
@@ -498,14 +519,15 @@ impl Studio {
         match c {
             "character" => {
                 if view_only {
-                    return Err("Il documento è in sola lettura.".into());
+                    return Err(crate::language::tr("Il documento è in sola lettura.").into());
                 }
                 if self.edit.is_none() {
                     if let Some(selection) = &self.selected {
                         if !self.view.as_ref().is_some_and(|v| v.text_row(selection)) {
-                            return Err(
-                                "Seleziona una riga di testo per modificarne il carattere.".into(),
-                            );
+                            return Err(crate::language::tr(
+                                "Seleziona una riga di testo per modificarne il carattere.",
+                            )
+                            .into());
                         }
                         self.action(ctx, Action::Pick(selection.indices()[0], true))?;
                     }
@@ -521,42 +543,53 @@ impl Studio {
             #[cfg(target_os = "macos")]
             "print" => {
                 self.status = if apple::print(&bytes)? {
-                    "Operazione di stampa completata."
+                    crate::language::tr("Operazione di stampa completata.")
                 } else {
-                    "Stampa annullata o non riuscita."
+                    crate::language::tr("Stampa annullata o non riuscita.")
                 }
                 .into();
             }
             #[cfg(target_os = "macos")]
             "spell" => {
-                let mut dialog = Dialog::new(c, "Controllo ortografico della pagina", "");
-                dialog.spelling =
-                    apple::spelling(&self.view.as_ref().ok_or("Pagina assente.")?.items)?;
+                let mut dialog = Dialog::new(
+                    c,
+                    crate::language::tr("Controllo ortografico della pagina"),
+                    "",
+                );
+                dialog.spelling = apple::spelling(
+                    &self
+                        .view
+                        .as_ref()
+                        .ok_or(crate::language::tr("Pagina assente."))?
+                        .items,
+                )?;
                 self.ui.dialog = Some(dialog);
             }
             #[cfg(target_os = "macos")]
             "read" => {
                 if let Some(mut speaker) = self.ui.speech.take() {
                     if !speaker.finished() {
-                        self.status = "Lettura interrotta.".into();
+                        self.status = crate::language::tr("Lettura interrotta.").into();
                         return Ok(());
                     }
                 }
                 let text = self.engine.readable_text(&bytes, page)?;
                 if text.trim().is_empty() {
-                    return Err("Nessun testo leggibile sulla pagina.".into());
+                    return Err(crate::language::tr("Nessun testo leggibile sulla pagina.").into());
                 }
                 self.ui.speech = Some(vision::Speech::start(text)?);
-                self.status = "Lettura in corso. Premi di nuovo per interrompere.".into();
+                self.status =
+                    crate::language::tr("Lettura in corso. Premi di nuovo per interrompere.")
+                        .into();
             }
             #[cfg(target_os = "macos")]
             "ocrsettings" | "ocr" | "ocrimage" | "ocrselected" => {
                 let mut dialog = Dialog::new(
                     c,
                     if c == "ocrsettings" {
-                        "Opzioni OCR"
+                        crate::language::tr("Opzioni OCR")
                     } else {
-                        "Riconoscimento testo"
+                        crate::language::tr("Riconoscimento testo")
                     },
                     "",
                 );
@@ -579,11 +612,11 @@ impl Studio {
                     }
                 }
                 if c == "docx" {
-                    self.ask("wordformat", "PDF a Word", "");
+                    self.ask("wordformat", crate::language::tr("PDF a Word"), "");
                     return Ok(());
                 }
                 if c == "pptx" {
-                    self.ask("pptxformat", "PDF a PowerPoint", "");
+                    self.ask("pptxformat", crate::language::tr("PDF a PowerPoint"), "");
                     return Ok(());
                 }
                 let format = Office::Excel;
@@ -598,7 +631,11 @@ impl Studio {
                         .engine
                         .office(self.current().history.current(), format)?;
                     saving::write_copy(&path, &content)?;
-                    self.status = format!("Esportazione {c} completata.");
+                    self.status = if crate::language::english() {
+                        format!("Export to {c} completed.")
+                    } else {
+                        format!("Esportazione {c} completata.")
+                    };
                 }
             }
             "examples" => {
@@ -617,14 +654,14 @@ impl Studio {
             }
             "new" => {
                 let data = self.engine.blank()?;
-                self.open_doc(ctx, "Senza titolo", data)?;
+                self.open_doc(ctx, crate::language::tr("Senza titolo"), data)?;
                 self.ui.tab = 3;
                 self.modify = true;
             }
-            "help" => self.ask("help", "Studio PDF · Guida rapida", ""),
+            "help" => self.ask("help", crate::language::tr("Studio PDF · Guida rapida"), ""),
             "convert" => {
                 if let Some((img, info)) = image_source()? {
-                    self.open_doc(ctx, "Immagine", self.engine.blank()?)?;
+                    self.open_doc(ctx, crate::language::tr("Immagine"), self.engine.blank()?)?;
                     self.insert_image(ctx, &img, info)?;
                     self.docs[self.active].needs_save = true;
                 }
@@ -646,21 +683,21 @@ impl Studio {
                             false,
                         )?;
                     }
-                    self.open_generated(ctx, "Unione", data)?;
+                    self.open_generated(ctx, crate::language::tr("Unione"), data)?;
                 }
             }
             "clipboard" => {
                 let sel = self
                     .clip
                     .as_ref()
-                    .ok_or("Copia prima oggetti da un documento.")?;
+                    .ok_or(crate::language::tr("Copia prima oggetti da un documento."))?;
                 let result = self.engine.paste(
                     &self.engine.blank()?,
                     0,
                     sel,
                     studio_pdf::Offset { x: 0., y: 0. },
                 )?;
-                self.open_generated(ctx, "Appunti", result)?;
+                self.open_generated(ctx, crate::language::tr("Appunti"), result)?;
             }
             "find-replace" => self.start_replace()?,
             "find-commit" => self.commit_replace(ctx)?,
@@ -679,8 +716,12 @@ impl Studio {
             }
             "bookmark-add" => self.ask(
                 "bookmark-add",
-                "Nuovo segnalibro",
-                &format!("Pagina {}", page + 1),
+                crate::language::tr("Nuovo segnalibro"),
+                &if crate::language::english() {
+                    format!("Page {}", page + 1)
+                } else {
+                    format!("Pagina {}", page + 1)
+                },
             ),
             "properties" => self.ui.properties = !self.ui.properties,
             "full" => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
@@ -707,9 +748,9 @@ impl Studio {
                 self.drag_start = None;
                 self.ui.points.clear();
                 self.status = if upright {
-                    "Pagine raddrizzate solo nella vista. Il PDF conserva le rotazioni originali."
+                    crate::language::tr("Pagine raddrizzate solo nella vista. Il PDF conserva le rotazioni originali.")
                 } else {
-                    "Orientamento originale del PDF."
+                    crate::language::tr("Orientamento originale del PDF.")
                 }
                 .into();
             }
@@ -725,7 +766,9 @@ impl Studio {
             }
             "single" | "spread" => {
                 if c == "spread" && n < 2 {
-                    return Err("Serve un documento di almeno due pagine.".into());
+                    return Err(
+                        crate::language::tr("Serve un documento di almeno due pagine.").into(),
+                    );
                 }
                 self.ui.home = false;
                 self.ui.angle = 0;
@@ -758,7 +801,10 @@ impl Studio {
                     return self.action(ctx, Action::PhotoOpen);
                 }
                 self.ui.draw = c;
-                self.status = "Traccia sulla foto il riquadro da conservare. Esc annulla.".into();
+                self.status = crate::language::tr(
+                    "Traccia sulla foto il riquadro da conservare. Esc annulla.",
+                )
+                .into();
             }
             "select-all-text" if self.ui.draw == "select" => {
                 if let Some(selected) = &mut self.ui.selected_text {
@@ -781,7 +827,10 @@ impl Studio {
             "ruler" => self.ui.rulers = !self.ui.rulers,
             "fields" => self.ui.fields = !self.ui.fields,
             "format" => {
-                let sel = self.selected.as_ref().ok_or("Seleziona un testo.")?;
+                let sel = self
+                    .selected
+                    .as_ref()
+                    .ok_or(crate::language::tr("Seleziona un testo."))?;
                 self.ui.style = self.engine.style_at(&bytes, page, sel.indices()[0])?;
                 self.begin("text");
             }
@@ -790,9 +839,12 @@ impl Studio {
             }
             "order-front" | "order-forward" | "order-backward" | "order-back" => {
                 if view_only || !self.modify {
-                    return Err("Pagina in sola lettura.".into());
+                    return Err(crate::language::tr("Pagina in sola lettura.").into());
                 }
-                let sel = self.selected.as_ref().ok_or("Seleziona gli oggetti.")?;
+                let sel = self
+                    .selected
+                    .as_ref()
+                    .ok_or(crate::language::tr("Seleziona gli oggetti."))?;
                 use studio_pdf::LayerOrder;
                 let order = match c {
                     "order-front" => LayerOrder::Front,
@@ -817,7 +869,11 @@ impl Studio {
                         Some(((id, p, j), editor))
                     })
                     .collect();
-                self.change(ctx, result.snapshot, "Ordine degli oggetti aggiornato.")?;
+                self.change(
+                    ctx,
+                    result.snapshot,
+                    crate::language::tr("Ordine degli oggetti aggiornato."),
+                )?;
                 self.selected = Some(result.selection);
                 self.ui.image_editors = editors;
             }
@@ -825,35 +881,54 @@ impl Studio {
                 let sel = self
                     .selected
                     .as_ref()
-                    .ok_or("Seleziona gli oggetti da rimuovere.")?;
+                    .ok_or(crate::language::tr("Seleziona gli oggetti da rimuovere."))?;
                 let result = self.engine.remove(&bytes, sel)?;
                 if c == "cut" {
                     self.clip = Some(sel.clone());
                 }
-                self.change(ctx, result, "Oggetti rimossi.")?;
+                self.change(ctx, result, crate::language::tr("Oggetti rimossi."))?;
             }
-            "deletepage" => self.ask(c, "Rimuovere la pagina corrente?", ""),
+            "deletepage" => self.ask(c, crate::language::tr("Rimuovere la pagina corrente?"), ""),
             "reverse" => self.op(ctx, Op::Reverse)?,
             "restore" => self.op(ctx, Op::Restore)?,
             "addblank" => self.op(ctx, Op::Blank)?,
-            "insert" => self.ask(c, "Inserimento dopo la pagina corrente", ""),
-            "move" => self.ask(c, "Muovi alla posizione", &(page + 1).to_string()),
+            "insert" => self.ask(
+                c,
+                crate::language::tr("Inserimento dopo la pagina corrente"),
+                "",
+            ),
+            "move" => self.ask(
+                c,
+                crate::language::tr("Muovi alla posizione"),
+                &(page + 1).to_string(),
+            ),
             "size" => {
-                let mut ask = Dialog::new(c, "Dimensione del foglio in punti", "595");
+                let mut ask = Dialog::new(
+                    c,
+                    crate::language::tr("Dimensione del foglio in punti"),
+                    "595",
+                );
                 ask.text2 = "842".into();
                 self.ui.dialog = Some(ask);
             }
-            "margin" => self.ask(c, "Margine visibile su ogni lato in punti", "24"),
-            "background" => self.ask(c, "Sfondo della pagina", ""),
+            "margin" => self.ask(
+                c,
+                crate::language::tr("Margine visibile su ogni lato in punti"),
+                "24",
+            ),
+            "background" => self.ask(c, crate::language::tr("Sfondo della pagina"), ""),
             "extract" => {
-                let mut dialog =
-                    Dialog::new(c, "Estrai intervallo di pagine", &(page + 1).to_string());
+                let mut dialog = Dialog::new(
+                    c,
+                    crate::language::tr("Estrai intervallo di pagine"),
+                    &(page + 1).to_string(),
+                );
                 dialog.text2 = (page + 1).to_string();
                 self.ui.dialog = Some(dialog);
             }
             "split" => self.ask(
                 c,
-                "Dividi il PDF",
+                crate::language::tr("Dividi il PDF"),
                 &(page + 1).min((n - 1).max(1)).to_string(),
             ),
             "merge" | "fromfile" | "replace" => {
@@ -871,7 +946,7 @@ impl Studio {
                     let data =
                         self.engine
                             .import_pages(&bytes, &fs::read(&path)?, pos, c == "replace")?;
-                    self.change(ctx, data, "Pagine importate.")?;
+                    self.change(ctx, data, crate::language::tr("Pagine importate."))?;
                     self.refresh(ctx, self.active, pos)?;
                 }
             }
@@ -879,14 +954,28 @@ impl Studio {
                 let result = self.engine.page_op(&bytes, page, Op::Compress)?;
                 if result.len() < bytes.len() {
                     let size = result.len();
-                    self.change(ctx, result, &format!("Da {} a {size} byte.", bytes.len()))?;
+                    self.change(
+                        ctx,
+                        result,
+                        &if crate::language::english() {
+                            format!("From {} to {size} bytes.", bytes.len())
+                        } else {
+                            format!("Da {} a {size} byte.", bytes.len())
+                        },
+                    )?;
                 } else {
-                    self.status =
-                        "La compressione non riduce questo file. Documento invariato.".into();
+                    self.status = crate::language::tr(
+                        "La compressione non riduce questo file. Documento invariato.",
+                    )
+                    .into();
                 }
             }
-            "metadata" => self.ask(c, "Rimuovere i metadati Info e XMP?", ""),
-            "unmark" => self.ask(c, "Rimuovi contrassegni pagina", "all"),
+            "metadata" => self.ask(
+                c,
+                crate::language::tr("Rimuovere i metadati Info e XMP?"),
+                "",
+            ),
+            "unmark" => self.ask(c, crate::language::tr("Rimuovi contrassegni pagina"), "all"),
             "png" => {
                 self.engine.check_extraction(&bytes)?;
                 if let Some(path) = rfd::FileDialog::new()
@@ -898,13 +987,15 @@ impl Studio {
                         &path,
                         &DynamicImage::ImageRgba8(self.engine.render_page(&bytes, page, 2200)?),
                     )?;
-                    self.status = "Pagina esportata come immagine PNG.".into();
+                    self.status = crate::language::tr("Pagina esportata come immagine PNG.").into();
                 }
             }
             "images" => {
                 let imgs = self.engine.images(&bytes, page)?;
                 if imgs.is_empty() {
-                    return Err("Nessuna immagine nella pagina corrente.".into());
+                    return Err(
+                        crate::language::tr("Nessuna immagine nella pagina corrente.").into(),
+                    );
                 }
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     let dir = folder.join(format!("Immagini pagina {}", page + 1));
@@ -912,8 +1003,11 @@ impl Studio {
                     for (i, img) in imgs.iter().enumerate() {
                         png(&dir.join(format!("Immagine-{}.png", i + 1)), img)?;
                     }
-                    self.status =
-                        format!("Immagini esportate in PNG nella cartella {}", dir.display());
+                    self.status = if crate::language::english() {
+                        format!("PNG images exported to {}", dir.display())
+                    } else {
+                        format!("Immagini esportate in PNG nella cartella {}", dir.display())
+                    };
                 }
             }
             "data" | "comments" => {
@@ -927,25 +1021,37 @@ impl Studio {
                     .save_file()
                 {
                     store(&path, text.as_bytes())?;
-                    self.status = "Esportazione completata.".into();
+                    self.status = crate::language::tr("Esportazione completata.").into();
                 }
             }
             "reset" => {
                 let reset = self.engine.reset_fields(&bytes, page)?;
-                self.change(ctx, reset, "Campi della pagina ripristinati.")?;
+                self.change(
+                    ctx,
+                    reset,
+                    crate::language::tr("Campi della pagina ripristinati."),
+                )?;
             }
             "attachment" => {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     let next = self.engine.attach(&bytes, page, &name, fs::read(&path)?)?;
-                    self.change(ctx, next, "File allegato alla pagina.")?;
+                    self.change(ctx, next, crate::language::tr("File allegato alla pagina."))?;
                 }
             }
-            "number" => self.ask(c, "Numero pagina · in basso", "{pagina} / {totale}"),
-            "footer" => self.ask(c, "Intestazione e piè di pagina", ""),
-            "watermark" => self.ask(c, "Filigrana", "BOZZA"),
-            "bates" => self.ask(c, "Numeri Bates", "DOC-{bates}"),
-            _ if view_only => return Err("Pagina in sola lettura per questo strumento.".into()),
+            "number" => self.ask(
+                c,
+                crate::language::tr("Numero pagina · in basso"),
+                "{pagina} / {totale}",
+            ),
+            "footer" => self.ask(c, crate::language::tr("Intestazione e piè di pagina"), ""),
+            "watermark" => self.ask(c, crate::language::tr("Filigrana"), "BOZZA"),
+            "bates" => self.ask(c, crate::language::tr("Numeri Bates"), "DOC-{bates}"),
+            _ if view_only => {
+                return Err(
+                    crate::language::tr("Pagina in sola lettura per questo strumento.").into(),
+                )
+            }
             "image" => {
                 if let Some((img, info)) = image_source()? {
                     self.insert_image(ctx, &img, info)?;
@@ -956,7 +1062,7 @@ impl Studio {
             "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
             | "radio" | "button" | "stamp" | "ink" | "line" | "oval" | "crop" | "highlight"
             | "strike" | "underline" | "white" => self.begin(c),
-            _ => return Err("Comando non ancora disponibile.".into()),
+            _ => return Err(crate::language::tr("Comando non ancora disponibile.").into()),
         }
         Ok(())
     }
@@ -966,7 +1072,12 @@ impl Studio {
             .filter(|v| self.modify && !v.read_only && self.ui.angle == 0)
             .and_then(|v| v.fields.get(index))
             .filter(|f| f.movable_signature())
-            .ok_or_else(|| "Scegli Modifica o Modulistica e seleziona un campo firma vuoto.".into())
+            .ok_or_else(|| {
+                crate::language::tr(
+                    "Scegli Modifica o Modulistica e seleziona un campo firma vuoto.",
+                )
+                .into()
+            })
     }
 
     pub(super) fn select_signature_field(&mut self, index: usize) -> Result<()> {
@@ -978,9 +1089,9 @@ impl Studio {
         self.ui.explicit_multi = false;
         self.selected = None;
         self.status = if ink {
-            "Firma grafica. Trascina o usa le frecce per spostarla. Le maniglie conservano le proporzioni."
+            crate::language::tr("Firma grafica. Trascina o usa le frecce per spostarla. Le maniglie conservano le proporzioni.")
         } else {
-            "Campo firma vuoto. Trascina per spostare, usa le maniglie per ridimensionare o fai doppio clic per rinominare."
+            crate::language::tr("Campo firma vuoto. Trascina per spostare, usa le maniglie per ridimensionare o fai doppio clic per rinominare.")
         }.into();
         Ok(())
     }
@@ -993,7 +1104,7 @@ impl Studio {
         let i = self
             .ui
             .signature_widget
-            .ok_or("Seleziona un campo firma vuoto.")?;
+            .ok_or(crate::language::tr("Seleziona un campo firma vuoto."))?;
         let field = self.signature_field(i)?;
         let id = field.id;
         let ink = field.ink_signature;
@@ -1010,13 +1121,13 @@ impl Studio {
             ctx,
             next,
             if ink && remove {
-                "Firma grafica eliminata."
+                crate::language::tr("Firma grafica eliminata.")
             } else if ink {
-                "Firma grafica aggiornata."
+                crate::language::tr("Firma grafica aggiornata.")
             } else if remove {
-                "Campo firma eliminato."
+                crate::language::tr("Campo firma eliminato.")
             } else {
-                "Campo firma aggiornato."
+                crate::language::tr("Campo firma aggiornato.")
             },
         )?;
         if !remove {
@@ -1035,12 +1146,12 @@ impl Studio {
             .view
             .as_ref()
             .and_then(|v| v.fields.get(index))
-            .ok_or("Campo assente.")?;
+            .ok_or(crate::language::tr("Campo assente."))?;
         if f.movable_signature() {
             return self.select_signature_field(index);
         }
         if !f.editable {
-            return Err("Campo complesso o di sola lettura.".into());
+            return Err(crate::language::tr("Campo complesso o di sola lettura.").into());
         }
         if f.check || f.radio.is_some() {
             let v = if f.value.is_empty() || f.radio.is_some() {
@@ -1049,7 +1160,7 @@ impl Studio {
                 ""
             };
             let next = self.engine.fill(d.history.current(), d.page, f.id, v)?;
-            self.change(ctx, next, "Casella aggiornata.")?;
+            self.change(ctx, next, crate::language::tr("Casella aggiornata."))?;
         } else {
             self.ui.dialog = Some(fill_sign::dialog_for(f));
         }
@@ -1068,7 +1179,10 @@ impl Studio {
         let data = match c {
             #[cfg(target_os = "macos")]
             "ocrarea" => {
-                let view = self.view.as_ref().ok_or("Pagina assente.")?;
+                let view = self
+                    .view
+                    .as_ref()
+                    .ok_or(crate::language::tr("Pagina assente."))?;
                 let screen = Canvas {
                     origin: view.origin,
                     rect: Rect::from_min_size(Pos2::ZERO, view.points),
@@ -1085,7 +1199,10 @@ impl Studio {
             }
             "snapshot" => {
                 self.engine.check_extraction(&bytes)?;
-                let view = self.view.as_ref().ok_or("Pagina assente.")?;
+                let view = self
+                    .view
+                    .as_ref()
+                    .ok_or(crate::language::tr("Pagina assente."))?;
                 let img = self.engine.render_page(&bytes, page, 2000)?;
                 let displayed = Canvas {
                     origin: view.origin,
@@ -1109,7 +1226,7 @@ impl Studio {
                 let top = ((view.points.y - t) * sy).max(0.) as u32;
                 let bottom = (((view.points.y - b) * sy) as u32).min(img.height());
                 if left >= right || top >= bottom {
-                    return Err("Ritaglio vuoto.".into());
+                    return Err(crate::language::tr("Ritaglio vuoto.").into());
                 }
                 let region =
                     ::image::imageops::crop_imm(&img, left, top, right - left, bottom - top)
@@ -1118,7 +1235,8 @@ impl Studio {
                     [region.width() as usize, region.height() as usize],
                     region.as_raw(),
                 ));
-                self.status = "Istantanea copiata negli appunti di sistema.".into();
+                self.status =
+                    crate::language::tr("Istantanea copiata negli appunti di sistema.").into();
                 self.ui.draw = "";
                 return Ok(());
             }
@@ -1135,12 +1253,18 @@ impl Studio {
             }
             "cropimage" => self.engine.crop_image(
                 &bytes,
-                self.selected.as_ref().ok_or("Seleziona un’immagine.")?,
+                self.selected
+                    .as_ref()
+                    .ok_or(crate::language::tr("Seleziona un’immagine."))?,
                 r,
             )?,
             "crop" => self.engine.page_op(&bytes, page, Op::Crop(r))?,
             "image" => {
-                let img = self.ui.img.take().ok_or("Immagine assente.")?;
+                let img = self
+                    .ui
+                    .img
+                    .take()
+                    .ok_or(crate::language::tr("Immagine assente."))?;
                 let info = self
                     .ui
                     .img_info
@@ -1151,11 +1275,15 @@ impl Studio {
                 let bounds = self
                     .view
                     .as_ref()
-                    .ok_or("Pagina assente.")?
+                    .ok_or(crate::language::tr("Pagina assente."))?
                     .image_placement(info, Some([r[0], r[3]]))
-                    .ok_or("Dimensioni immagine non valide.")?;
+                    .ok_or(crate::language::tr("Dimensioni immagine non valide."))?;
                 let next = self.engine.add_image(&bytes, page, bounds, &img)?;
-                self.change(ctx, next, "Immagine inserita senza deformazioni.")?;
+                self.change(
+                    ctx,
+                    next,
+                    crate::language::tr("Immagine inserita senza deformazioni."),
+                )?;
                 let index = self
                     .engine
                     .object_count(self.current().history.current(), page)?
@@ -1180,17 +1308,23 @@ impl Studio {
             "note" | "free" | "url" | "check" | "field" | "combo" | "list" | "sigfield"
             | "radio" | "button" | "stamp" => {
                 let (title, initial) = match c {
-                    "url" => ("Collegamento web", "https://"),
-                    "combo" => ("Nome della casella combinata", "Scelta"),
-                    "list" => ("Nome della lista", "Elenco"),
-                    "radio" => ("Nome del gruppo di pulsanti", "Gruppo"),
-                    "button" => ("Nome e titolo del pulsante", "Sito web"),
-                    "sigfield" => ("Nome del campo firma vuoto", "Firma"),
-                    "check" => ("Nome della casella", "Conferma"),
-                    "field" => ("Nome del campo", "Campo"),
-                    "stamp" => ("Timbro", "BOZZA"),
-                    "free" => ("Commento di testo", ""),
-                    _ => ("Nota adesiva", ""),
+                    "url" => (crate::language::tr("Collegamento web"), "https://"),
+                    "combo" => (
+                        crate::language::tr("Nome della casella combinata"),
+                        "Scelta",
+                    ),
+                    "list" => (crate::language::tr("Nome della lista"), "Elenco"),
+                    "radio" => (crate::language::tr("Nome del gruppo di pulsanti"), "Gruppo"),
+                    "button" => (
+                        crate::language::tr("Nome e titolo del pulsante"),
+                        "Sito web",
+                    ),
+                    "sigfield" => (crate::language::tr("Nome del campo firma vuoto"), "Firma"),
+                    "check" => (crate::language::tr("Nome della casella"), "Conferma"),
+                    "field" => (crate::language::tr("Nome del campo"), "Campo"),
+                    "stamp" => (crate::language::tr("Timbro"), "BOZZA"),
+                    "free" => (crate::language::tr("Commento di testo"), ""),
+                    _ => (crate::language::tr("Nota adesiva"), ""),
                 };
                 let mut dialog = Dialog::new(c, title, initial);
                 if matches!(
@@ -1216,14 +1350,14 @@ impl Studio {
                     "ink" | "signature" => Mark::Ink,
                     "strike" => Mark::Strike,
                     "underline" => Mark::Underline,
-                    _ => return Err("Strumento non disponibile.".into()),
+                    _ => return Err(crate::language::tr("Strumento non disponibile.").into()),
                 };
                 self.engine
                     .annotate(&bytes, page, kind, r, "", &self.ui.points)?
             }
         };
         self.ui.img = None;
-        self.change(ctx, data, "Modifica applicata.")
+        self.change(ctx, data, crate::language::tr("Modifica applicata."))
     }
     pub(super) fn attachment_file(
         &mut self,
@@ -1235,19 +1369,23 @@ impl Studio {
         use studio_pdf::pages::ATTACHMENT_LIMIT;
         let bytes = self.current().history.current().clone();
         let files = self.engine.attachments(&bytes)?;
-        let item = files.get(index).ok_or("Allegato assente.")?;
+        let item = files
+            .get(index)
+            .ok_or(crate::language::tr("Allegato assente."))?;
         if replace {
             if !self.engine.allows_replacement(&bytes)? {
-                return Err("Documento in sola lettura.".into());
+                return Err(crate::language::tr("Documento in sola lettura.").into());
             }
             let Some(path) = rfd::FileDialog::new()
-                .set_title("Sostituisci il contenuto dell’allegato")
+                .set_title(crate::language::tr(
+                    "Sostituisci il contenuto dell’allegato",
+                ))
                 .pick_file()
             else {
                 return Ok(());
             };
             if !fs::symlink_metadata(&path)?.is_file() {
-                return Err("Scegli un file locale regolare.".into());
+                return Err(crate::language::tr("Scegli un file locale regolare.").into());
             }
             let mut data = Vec::new();
             fs::File::open(path)?
@@ -1257,12 +1395,12 @@ impl Studio {
             self.change(
                 ctx,
                 next,
-                "Allegato sostituito. Il nome nel PDF è rimasto invariato.",
+                crate::language::tr("Allegato sostituito. Il nome nel PDF è rimasto invariato."),
             )?;
         } else {
             let suggested = attachment_name(&item.name);
             let Some(path) = rfd::FileDialog::new()
-                .set_title("Estrai allegato senza aprirlo")
+                .set_title(crate::language::tr("Estrai allegato senza aprirlo"))
                 .set_file_name(suggested)
                 .save_file()
             else {
@@ -1270,7 +1408,8 @@ impl Studio {
             };
             let data = self.engine.attachment_data(&bytes, index)?;
             store_attachment(&path, &data)?;
-            self.status = "Allegato estratto. Il file non è stato aperto.".into();
+            self.status =
+                crate::language::tr("Allegato estratto. Il file non è stato aperto.").into();
         }
         Ok(())
     }
@@ -1285,9 +1424,11 @@ impl Studio {
             let index = self
                 .ui
                 .signature_widget
-                .ok_or("Seleziona il campo da rinominare.")?;
+                .ok_or(crate::language::tr("Seleziona il campo da rinominare."))?;
             if dialog.field.as_ref().map(|f| f.id) != Some(self.signature_field(index)?.id) {
-                return Err("Il campo è cambiato. Selezionalo di nuovo.".into());
+                return Err(
+                    crate::language::tr("Il campo è cambiato. Selezionalo di nuovo.").into(),
+                );
             }
             let name = dialog.text.clone();
             self.change_signature_field(ctx, SignatureFieldEdit::Rename(&name))?;
@@ -1319,7 +1460,11 @@ impl Studio {
         if self.special_submit(ctx)? {
             return Ok(());
         }
-        let ask = self.ui.dialog.as_ref().ok_or("Finestra assente.")?;
+        let ask = self
+            .ui
+            .dialog
+            .as_ref()
+            .ok_or(crate::language::tr("Finestra assente."))?;
         let (a, b) = (ask.text.trim(), ask.text2.trim());
         let page = self.current().page;
         let bytes = self.current().history.current().clone();
@@ -1329,7 +1474,7 @@ impl Studio {
             if (1..=n).contains(&v) {
                 Ok(v - 1)
             } else {
-                Err("Pagina fuori intervallo.".into())
+                Err(crate::language::tr("Pagina fuori intervallo.").into())
             }
         };
         let result = match ask.cmd {
@@ -1350,7 +1495,10 @@ impl Studio {
                     }
                     "ocrselected" => {
                         self.engine.check_extraction(&bytes)?;
-                        let sel = self.selected.as_ref().ok_or("Seleziona un’immagine.")?;
+                        let sel = self
+                            .selected
+                            .as_ref()
+                            .ok_or(crate::language::tr("Seleziona un’immagine."))?;
                         let img = self.engine.selected_image(sel)?;
                         let info = studio_pdf::image_layout::ImageInfo::from_image(&img);
                         self.engine.image_document(&img, info.natural_points())?
@@ -1361,8 +1509,15 @@ impl Studio {
             }
             #[cfg(target_os = "macos")]
             "ocrprogress" => {
-                let job = ask.extra.ocr.as_ref().ok_or("Riconoscimento interrotto.")?;
-                let data = job.output.as_ref().ok_or("Riconoscimento in corso.")?;
+                let job = ask
+                    .extra
+                    .ocr
+                    .as_ref()
+                    .ok_or(crate::language::tr("Riconoscimento interrotto."))?;
+                let data = job
+                    .output
+                    .as_ref()
+                    .ok_or(crate::language::tr("Riconoscimento in corso."))?;
                 let (title, ext) = job.format.file();
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(title)
@@ -1372,7 +1527,7 @@ impl Studio {
                 {
                     store(&path, data)?;
                     self.ui.dialog = None;
-                    self.status = "Copia OCR salvata.".into();
+                    self.status = crate::language::tr("Copia OCR salvata.").into();
                 }
                 return Ok(());
             }
@@ -1383,14 +1538,14 @@ impl Studio {
                     studio_pdf::Office::SlideImages
                 };
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Salva presentazione PowerPoint")
+                    .set_title(crate::language::tr("Salva presentazione PowerPoint"))
                     .set_file_name(format!("{}.pptx", self.current().name))
                     .add_filter("PowerPoint", &["pptx"])
                     .save_file()
                 {
                     saving::write_copy(&path, &self.engine.office(&bytes, mode)?)?;
                     self.ui.dialog = None;
-                    self.status = "Presentazione PowerPoint salvata.".into();
+                    self.status = crate::language::tr("Presentazione PowerPoint salvata.").into();
                 }
                 return Ok(());
             }
@@ -1403,14 +1558,14 @@ impl Studio {
                     studio_pdf::Office::Word
                 };
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Salva documento Word")
+                    .set_title(crate::language::tr("Salva documento Word"))
                     .set_file_name(format!("{}.docx", self.current().name))
                     .add_filter("Word", &["docx"])
                     .save_file()
                 {
                     saving::write_copy(&path, &self.engine.office(&bytes, format)?)?;
                     self.ui.dialog = None;
-                    self.status = "Documento Word salvato.".into();
+                    self.status = crate::language::tr("Documento Word salvato.").into();
                 }
                 return Ok(());
             }
@@ -1427,7 +1582,10 @@ impl Studio {
                 .page_op(&bytes, page, Op::Background(ask.color))?,
             "margin" => {
                 let m = a.parse::<f32>()?;
-                let v = self.view.as_ref().ok_or("Pagina assente.")?;
+                let v = self
+                    .view
+                    .as_ref()
+                    .ok_or(crate::language::tr("Pagina assente."))?;
                 let p = v.logical_max();
                 self.engine.page_op(
                     &bytes,
@@ -1443,7 +1601,10 @@ impl Studio {
             "bookmark-add" => self.engine.add_bookmark(&bytes, page, a)?,
             "bookmark-rename" => {
                 if b != format!("{}:{}", self.current().id, self.current().revision) {
-                    return Err("Documento cambiato. Seleziona di nuovo il segnalibro.".into());
+                    return Err(crate::language::tr(
+                        "Documento cambiato. Seleziona di nuovo il segnalibro.",
+                    )
+                    .into());
                 }
                 self.engine.rename_bookmark(&bytes, ask.extra.choice, a)?
             }
@@ -1453,7 +1614,7 @@ impl Studio {
                 } else {
                     self.engine.extract_pages(&bytes, a)?
                 };
-                self.open_generated(ctx, "Pagine estratte", part)?;
+                self.open_generated(ctx, crate::language::tr("Pagine estratte"), part)?;
                 self.ui.dialog = None;
                 return Ok(());
             }
@@ -1461,30 +1622,53 @@ impl Studio {
                 use studio_pdf::pages::Split;
                 let how = match ask.extra.choice {
                     0 => Split::After(a),
-                    1 => Split::Every(
-                        a.parse()
-                            .map_err(|_| "Indica il numero di pagine per parte.")?,
-                    ),
+                    1 => Split::Every(a.parse().map_err(|_| {
+                        crate::language::tr("Indica il numero di pagine per parte.")
+                    })?),
                     _ => Split::Bookmarks,
                 };
                 let mut parts = self.engine.split_pages(&bytes, how)?;
                 if self.docs.len() + parts.len() > 128 {
-                    return Err("Chiudi alcune schede prima di aprire tutte le parti.".into());
+                    return Err(crate::language::tr(
+                        "Chiudi alcune schede prima di aprire tutte le parti.",
+                    )
+                    .into());
                 }
                 // Validate the active view before publishing any tabs. The other
                 // parts are already verified PDF snapshots, loaded on demand.
                 let count = parts.len();
-                let last = parts.pop().ok_or("Nessuna parte da aprire.")?;
+                let last = parts
+                    .pop()
+                    .ok_or(crate::language::tr("Nessuna parte da aprire."))?;
                 let docs = parts.into_iter().enumerate().map(|(i, data)| {
-                    let mut doc = Document::new(&format!("Parte {}", i + 1), data);
+                    let mut doc = Document::new(
+                        &if crate::language::english() {
+                            format!("Part {}", i + 1)
+                        } else {
+                            format!("Parte {}", i + 1)
+                        },
+                        data,
+                    );
                     doc.needs_save = true;
                     doc
                 });
-                self.open_generated(ctx, &format!("Parte {count}"), last)?;
+                self.open_generated(
+                    ctx,
+                    &if crate::language::english() {
+                        format!("Part {count}")
+                    } else {
+                        format!("Parte {count}")
+                    },
+                    last,
+                )?;
                 self.docs.splice(self.active..self.active, docs);
                 self.active = self.docs.len() - 1;
                 self.ui.dialog = None;
-                self.status = format!("Aperte {count} parti in schede separate.");
+                self.status = if crate::language::english() {
+                    format!("Opened {count} parts in separate tabs.")
+                } else {
+                    format!("Aperte {count} parti in schede separate.")
+                };
                 return Ok(());
             }
             "number" | "bates" => self.engine.decorate(&bytes, a, 0)?,
@@ -1497,7 +1681,7 @@ impl Studio {
                     d = self.engine.decorate(&d, b, 0)?;
                 }
                 if a.is_empty() && b.is_empty() {
-                    return Err("Inserisci un testo.".into());
+                    return Err(crate::language::tr("Inserisci un testo.").into());
                 }
                 d
             }
@@ -1532,7 +1716,7 @@ impl Studio {
             }
         };
         let created_signature = ask.cmd == "sigfield";
-        self.change(ctx, result, "Modifica applicata.")?;
+        self.change(ctx, result, crate::language::tr("Modifica applicata."))?;
         self.ui.dialog = None;
         if created_signature {
             if let Some(i) = self

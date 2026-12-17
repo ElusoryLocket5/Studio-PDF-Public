@@ -40,7 +40,9 @@ impl DocumentRef {
                     && !doc.locked
                     && doc.pending_edit.is_none()
             })
-            .ok_or_else(|| "Una delle schede è cambiata. Riapri il confronto.".into())
+            .ok_or_else(|| {
+                crate::language::tr("Una delle schede è cambiata. Riapri il confronto.").into()
+            })
     }
 }
 
@@ -126,17 +128,27 @@ impl Previews {
         if let (Some(a), Some(b)) = (&mut a, &mut b) {
             if highlight && change.visual {
                 note = match review::highlight_changes(a, b) {
-                    Some(percent) if percent < 0.01 => {
-                        "Aree evidenziate in rosso · meno dello 0,01% dei pixel diversi".into()
+                    Some(percent) if percent < 0.01 => crate::language::tr(
+                        "Aree evidenziate in rosso · meno dello 0,01% dei pixel diversi",
+                    )
+                    .into(),
+                    Some(percent) => {
+                        if crate::language::english() {
+                            format!("Red areas · {:.2}% of pixels differ", percent)
+                        } else {
+                            format!(
+                                "Aree evidenziate in rosso · {:.2}% dei pixel diversi",
+                                percent
+                            )
+                        }
                     }
-                    Some(percent) => format!(
-                        "Aree evidenziate in rosso · {:.2}% dei pixel diversi",
-                        percent
-                    ),
-                    None => "Proporzioni diverse. Confronta le anteprime affiancate.".into(),
+                    None => crate::language::tr(
+                        "Proporzioni diverse. Confronta le anteprime affiancate.",
+                    )
+                    .into(),
                 };
             } else if change.resized {
-                note = "Il formato delle pagine è cambiato.".into();
+                note = crate::language::tr("Il formato delle pagine è cambiato.").into();
             }
         }
         let pair = [a, b].map(|image| {
@@ -156,15 +168,26 @@ impl Previews {
         ui.columns(2, |columns| {
             for (i, column) in columns.iter_mut().enumerate() {
                 let page = [change.left, change.right][i];
-                let side = ["Prima", "Dopo"][i];
+                let side = [crate::language::tr("Prima"), crate::language::tr("Dopo")][i];
                 column.vertical_centered(|ui| {
                     if let (Some(page), Some(image)) = (page, &self.pair[i]) {
-                        ui.label(RichText::new(format!("{side} · pagina {}", page + 1)).strong());
+                        ui.label(
+                            RichText::new(if crate::language::english() {
+                                format!("{side} · page {}", page + 1)
+                            } else {
+                                format!("{side} · pagina {}", page + 1)
+                            })
+                            .strong(),
+                        );
                         let size = image.size_vec2();
                         let scale = (ui.available_width() / size.x).min(228. / size.y);
                         ui.image((image.id(), size * scale));
                     } else {
-                        ui.label(format!("{side} · pagina assente"));
+                        ui.label(if crate::language::english() {
+                            format!("{side} · missing page")
+                        } else {
+                            format!("{side} · pagina assente")
+                        });
                     }
                 });
             }
@@ -206,9 +229,10 @@ impl ComparePanel {
             .map(|i| DocumentRef::new(i, &studio.docs[i]))
             .collect();
         if others.is_empty() {
-            return Err(
-                "Apri una seconda scheda e completa eventuali modifiche di testo sospese.".into(),
-            );
+            return Err(crate::language::tr(
+                "Apri una seconda scheda e completa eventuali modifiche di testo sospese.",
+            )
+            .into());
         }
         let mut state = Self {
             first,
@@ -245,7 +269,7 @@ impl ComparePanel {
             Ok(Ok(report)) => self.report = Some(report),
             Ok(Err(error)) => self.error = Some(error),
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.error = Some("Confronto interrotto.".into())
+                self.error = Some(crate::language::tr("Confronto interrotto.").into())
             }
             Err(mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(90));
@@ -288,16 +312,20 @@ impl ComparePanel {
             }
             (Some(l), None) => Ok((left, l, None)),
             (None, Some(r)) => Ok((right, r, None)),
-            _ => Err("Nessuna pagina disponibile.".into()),
+            _ => Err(crate::language::tr("Nessuna pagina disponibile.").into()),
         }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, engine: &Engine, action: &mut Option<Action>) {
         self.poll(ui.ctx());
-        ui.label(format!("Prima     {}", self.first.label));
+        ui.label(if crate::language::english() {
+            format!("Before     {}", self.first.label)
+        } else {
+            format!("Prima     {}", self.first.label)
+        });
         let old = self.selected;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Dopo");
+            ui.label(crate::language::tr("Dopo"));
             crate::choices::popup_by(
                 ui,
                 "confronto-scheda",
@@ -306,7 +334,7 @@ impl ComparePanel {
                 self.others.len(),
                 |i| self.others[i].label.clone(),
             );
-            if ui.button("Scambia").clicked() {
+            if ui.button(crate::language::tr("Scambia")).clicked() {
                 std::mem::swap(&mut self.first, &mut self.others[self.selected]);
                 if let Err(e) = self.restart(ui.ctx()) {
                     self.error = Some(e.to_string());
@@ -318,10 +346,10 @@ impl ComparePanel {
                 self.error = Some(e.to_string());
             }
         }
-        ui.small("Include le modifiche già applicate anche se non salvate. Verifica testo estraibile, dimensioni e resa visiva a risoluzione ridotta. Metadati e allegati sono esclusi.");
+        ui.small(crate::language::tr("Include le modifiche già applicate anche se non salvate. Verifica testo estraibile, dimensioni e resa visiva a risoluzione ridotta. Metadati e allegati sono esclusi."));
         ui.separator();
         if let Some(job) = &self.job {
-            ui.label("Confronto delle pagine in corso…");
+            ui.label(crate::language::tr("Confronto delle pagine in corso…"));
             ui.add(
                 ProgressBar::new(job.percent.load(Ordering::Relaxed) as f32 / 100.)
                     .show_percentage(),
@@ -330,23 +358,32 @@ impl ComparePanel {
         if let Some(error) = &self.error {
             ui.colored_label(
                 appearance::ui_color(ui.ctx(), RED),
-                format!("Confronto non disponibile. {error}"),
+                if crate::language::english() {
+                    format!("Comparison unavailable. {error}")
+                } else {
+                    format!("Confronto non disponibile. {error}")
+                },
             );
         }
         if let Some(report) = &self.report {
             ui.label(RichText::new(report.summary()).strong());
             if report.approximate {
-                ui.small(
+                ui.small(crate::language::tr(
                     "Documento esteso. L’allineamento delle pagine può essere approssimativo.",
-                );
+                ));
             }
             if report.changes.is_empty() {
-                ui.label("Non sono emerse differenze nel testo o nelle anteprime analizzate.");
+                ui.label(crate::language::tr(
+                    "Non sono emerse differenze nel testo o nelle anteprime analizzate.",
+                ));
             } else {
                 let previous = self.index;
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(self.index > 0, Button::new("‹ Precedente"))
+                        .add_enabled(
+                            self.index > 0,
+                            Button::new(crate::language::tr("‹ Precedente")),
+                        )
                         .clicked()
                     {
                         self.index -= 1;
@@ -362,7 +399,7 @@ impl ComparePanel {
                     if ui
                         .add_enabled(
                             self.index + 1 < report.changes.len(),
-                            Button::new("Successiva ›"),
+                            Button::new(crate::language::tr("Successiva ›")),
                         )
                         .clicked()
                     {
@@ -374,7 +411,10 @@ impl ComparePanel {
                 let changed = ui
                     .add_enabled(
                         change.visual && change.left.is_some() && change.right.is_some(),
-                        Checkbox::new(&mut self.highlight, "Evidenzia le differenze visive"),
+                        Checkbox::new(
+                            &mut self.highlight,
+                            crate::language::tr("Evidenzia le differenze visive"),
+                        ),
                     )
                     .changed();
                 if previous != self.index || changed {
@@ -394,7 +434,11 @@ impl ComparePanel {
                 match preview {
                     Ok(images) => images.show(ui, change),
                     Err(message) => {
-                        ui.label(format!("Anteprima non disponibile. {message}"));
+                        ui.label(if crate::language::english() {
+                            format!("Preview unavailable. {message}")
+                        } else {
+                            format!("Anteprima non disponibile. {message}")
+                        });
                     }
                 }
                 if !change.lines.is_empty() {
@@ -405,20 +449,28 @@ impl ComparePanel {
                         .show(ui, |ui| {
                             for line in &change.lines {
                                 if let Some((n, text)) = &line.left {
-                                    ui.label(format!("−   Prima, riga {n}     {text}"));
+                                    ui.label(if crate::language::english() {
+                                        format!("−   Before, line {n}     {text}")
+                                    } else {
+                                        format!("−   Prima, riga {n}     {text}")
+                                    });
                                 }
                                 if let Some((n, text)) = &line.right {
-                                    ui.label(format!("+   Dopo, riga {n}     {text}"));
+                                    ui.label(if crate::language::english() {
+                                        format!("+   After, line {n}     {text}")
+                                    } else {
+                                        format!("+   Dopo, riga {n}     {text}")
+                                    });
                                 }
                             }
                         });
                 } else if !change.text_changed {
-                    ui.small("Testo estratto invariato.");
+                    ui.small(crate::language::tr("Testo estratto invariato."));
                 }
                 if change.abbreviated {
-                    ui.small(
+                    ui.small(crate::language::tr(
                         "Estratto ridotto. Apri le pagine per controllare tutto il contenuto.",
-                    );
+                    ));
                 }
             }
         }
@@ -430,9 +482,9 @@ impl ComparePanel {
                 .is_some_and(|c| c.left.is_none() || c.right.is_none());
             if ui
                 .button(if single {
-                    "Vai alla pagina"
+                    crate::language::tr("Vai alla pagina")
                 } else {
-                    "Affianca pagine"
+                    crate::language::tr("Affianca pagine")
                 })
                 .clicked()
             {
@@ -441,7 +493,7 @@ impl ComparePanel {
             if ui
                 .add_enabled(
                     self.report.as_ref().is_some_and(|r| !r.changes.is_empty()),
-                    Button::new("Esporta confronto…"),
+                    Button::new(crate::language::tr("Esporta confronto…")),
                 )
                 .clicked()
             {
@@ -480,16 +532,16 @@ impl AnnotationDraft {
 
     fn show(&mut self, ui: &mut Ui, t: &Thread, action: &mut Option<Action>) -> bool {
         ui.separator();
-        ui.label(RichText::new("Modifica annotazione").strong());
+        ui.label(RichText::new(crate::language::tr("Modifica annotazione")).strong());
         ui.add(
             TextEdit::multiline(&mut self.text)
                 .id_salt(("modifica-annotazione", t.id))
-                .hint_text("Testo dell’annotazione")
+                .hint_text(crate::language::tr("Testo dell’annotazione"))
                 .char_limit(4000)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
         );
-        ui.small("Coordinate PDF in punti, dalla sinistra e dal basso della pagina prima della rotazione.");
+        ui.small(crate::language::tr("Coordinate PDF in punti, dalla sinistra e dal basso della pagina prima della rotazione."));
         Grid::new(("posizione-annotazione", t.id))
             .num_columns(4)
             .spacing(vec2(12., 8.))
@@ -497,7 +549,12 @@ impl AnnotationDraft {
                 for (i, (value, label)) in self
                     .placement
                     .iter_mut()
-                    .zip(["X", "Y", "Larghezza", "Altezza"])
+                    .zip([
+                        "X",
+                        "Y",
+                        crate::language::tr("Larghezza"),
+                        crate::language::tr("Altezza"),
+                    ])
                     .enumerate()
                 {
                     ui.label(label);
@@ -515,12 +572,15 @@ impl AnnotationDraft {
         let mut cancel = false;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(self.changed(t), Button::new("Applica al PDF"))
+                .add_enabled(
+                    self.changed(t),
+                    Button::new(crate::language::tr("Applica al PDF")),
+                )
                 .clicked()
             {
                 *action = Some(Action::Cmd("review_apply"));
             }
-            cancel = ui.button("Scarta modifiche").clicked();
+            cancel = ui.button(crate::language::tr("Scarta modifiche")).clicked();
         });
         cancel
     }
@@ -588,8 +648,12 @@ impl CommentPanel {
     }
     pub(super) fn show(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
         if self.threads.is_empty() {
-            ui.label("Nessun commento visibile da rivedere in questo PDF.");
-            ui.small("Aggiungi una nota o un’evidenziazione dalla scheda Commento.");
+            ui.label(crate::language::tr(
+                "Nessun commento visibile da rivedere in questo PDF.",
+            ));
+            ui.small(crate::language::tr(
+                "Aggiungi una nota o un’evidenziazione dalla scheda Commento.",
+            ));
             return;
         }
         let count = self.threads.len();
@@ -599,9 +663,19 @@ impl CommentPanel {
             .filter(|t| t.state == ReviewState::Open)
             .count();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{count} discussioni · {todo} da rivedere")).strong());
+            ui.label(
+                RichText::new(if crate::language::english() {
+                    format!("{count} threads · {todo} to review")
+                } else {
+                    format!("{count} discussioni · {todo} da rivedere")
+                })
+                .strong(),
+            );
             if ui
-                .add_enabled(!self.dirty(), Button::new("Esporta riepilogo…"))
+                .add_enabled(
+                    !self.dirty(),
+                    Button::new(crate::language::tr("Esporta riepilogo…")),
+                )
                 .clicked()
             {
                 *action = Some(Action::Cmd("review_export_comments"));
@@ -612,7 +686,7 @@ impl CommentPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.search)
-                        .hint_text("Cerca autore, testo o risposta")
+                        .hint_text(crate::language::tr("Cerca autore, testo o risposta"))
                         .desired_width(270.)
                         .char_limit(90),
                 );
@@ -628,9 +702,9 @@ impl CommentPanel {
                     ReviewState::ALL.len() + 1,
                     |i| {
                         if i == 0 {
-                            "Tutti gli stati"
+                            crate::language::tr("Tutti gli stati")
                         } else {
-                            ReviewState::ALL[i - 1].label()
+                            crate::language::tr(ReviewState::ALL[i - 1].label())
                         }
                         .to_owned()
                     },
@@ -650,7 +724,9 @@ impl CommentPanel {
             .map(|(i, _)| i)
             .collect();
         if shown.is_empty() {
-            ui.label("Nessun commento corrisponde alla ricerca.");
+            ui.label(crate::language::tr(
+                "Nessun commento corrisponde alla ricerca.",
+            ));
             return;
         }
         if !shown.contains(&self.selected) {
@@ -663,13 +739,23 @@ impl CommentPanel {
                 for n in range {
                     let i = shown[n];
                     let t = &self.threads[i];
-                    let label = format!(
-                        "Pag. {}    {}    ·    {}     {}",
-                        t.page + 1,
-                        t.kind,
-                        t.state.label(),
-                        short(&t.text, 58)
-                    );
+                    let label = if crate::language::english() {
+                        format!(
+                            "Page {}    {}    ·    {}     {}",
+                            t.page + 1,
+                            t.kind,
+                            crate::language::tr(t.state.label()),
+                            short(&t.text, 58)
+                        )
+                    } else {
+                        format!(
+                            "Pag. {}    {}    ·    {}     {}",
+                            t.page + 1,
+                            t.kind,
+                            crate::language::tr(t.state.label()),
+                            short(&t.text, 58)
+                        )
+                    };
                     let button = Button::selectable(i == self.selected, label)
                         .truncate()
                         .min_size(vec2(ui.available_width(), 23.));
@@ -682,21 +768,20 @@ impl CommentPanel {
         let t = &self.threads[self.selected];
         ui.horizontal_wrapped(|ui| {
             let author = if t.author.is_empty() {
-                "Autore non indicato"
+                crate::language::tr("Autore non indicato")
             } else {
                 t.author.as_str()
             };
             ui.label(
-                RichText::new(format!(
-                    "{} · Pagina {} · {}",
-                    t.kind,
-                    t.page + 1,
-                    short(author, 72)
-                ))
+                RichText::new(if crate::language::english() {
+                    format!("{} · Page {} · {}", t.kind, t.page + 1, short(author, 72))
+                } else {
+                    format!("{} · Pagina {} · {}", t.kind, t.page + 1, short(author, 72))
+                })
                 .strong(),
             );
             if ui
-                .add_enabled(!dirty, Button::new("Vai alla pagina"))
+                .add_enabled(!dirty, Button::new(crate::language::tr("Vai alla pagina")))
                 .clicked()
             {
                 *action = Some(Action::Cmd("review_goto"));
@@ -704,7 +789,10 @@ impl CommentPanel {
             if t.bounds.is_some()
                 && self.annotation.is_none()
                 && ui
-                    .add_enabled(!dirty, Button::new("Modifica annotazione…"))
+                    .add_enabled(
+                        !dirty,
+                        Button::new(crate::language::tr("Modifica annotazione…")),
+                    )
                     .clicked()
             {
                 self.annotation = AnnotationDraft::new(t);
@@ -722,7 +810,7 @@ impl CommentPanel {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.label(if t.text.is_empty() {
-                    "Annotazione senza testo"
+                    crate::language::tr("Annotazione senza testo")
                 } else {
                     t.text.as_str()
                 });
@@ -730,7 +818,7 @@ impl CommentPanel {
                     ui.separator();
                     ui.label(
                         RichText::new(if event.author.is_empty() {
-                            "Revisore".to_owned()
+                            crate::language::tr("Revisore").to_owned()
                         } else {
                             short(&event.author, 72)
                         })
@@ -740,17 +828,23 @@ impl CommentPanel {
                         ui.label(&event.message);
                     }
                     if let Some(state) = event.state {
-                        ui.small(format!("Stato aggiornato · {}", state.label()));
+                        ui.small(if crate::language::english() {
+                            format!("Status updated · {}", crate::language::tr(state.label()))
+                        } else {
+                            format!("Stato aggiornato · {}", crate::language::tr(state.label()))
+                        });
                     }
                 }
             });
         if !t.editable {
-            ui.small("Commento bloccato o documento in sola lettura.");
+            ui.small(crate::language::tr(
+                "Commento bloccato o documento in sola lettura.",
+            ));
             return;
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Stato");
+            ui.label(crate::language::tr("Stato"));
             let mut state = ReviewState::ALL
                 .iter()
                 .position(|&s| s == self.state)
@@ -766,10 +860,10 @@ impl CommentPanel {
             {
                 self.state = ReviewState::ALL[state];
             }
-            ui.label("Nome");
+            ui.label(crate::language::tr("Nome"));
             ui.add(
                 TextEdit::singleline(&mut self.author)
-                    .hint_text("Revisore")
+                    .hint_text(crate::language::tr("Revisore"))
                     .char_limit(80)
                     .desired_width(158.),
             );
@@ -777,7 +871,7 @@ impl CommentPanel {
         ui.add(
             TextEdit::multiline(&mut self.reply)
                 .id_salt(("risposta", t.id))
-                .hint_text("Scrivi una risposta…")
+                .hint_text(crate::language::tr("Scrivi una risposta…"))
                 .char_limit(4000)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
@@ -785,27 +879,30 @@ impl CommentPanel {
         let current = t.state;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(self.dirty(), Button::new("Applica al PDF"))
+                .add_enabled(
+                    self.dirty(),
+                    Button::new(crate::language::tr("Applica al PDF")),
+                )
                 .clicked()
             {
                 *action = Some(Action::Cmd("review_apply"));
             }
-            if self.dirty() && ui.button("Scarta modifiche").clicked() {
+            if self.dirty() && ui.button(crate::language::tr("Scarta modifiche")).clicked() {
                 self.state = current;
                 self.reply.clear();
             }
         });
-        ui.small(
+        ui.small(crate::language::tr(
             "Nome, risposta e stato vengono aggiunti al PDF. Salva il documento per conservarli.",
-        );
+        ));
     }
 }
 
 fn save_report(name: &str, content: String) -> Result<()> {
     let Some(mut path) = rfd::FileDialog::new()
-        .set_title("Esporta riepilogo")
+        .set_title(crate::language::tr("Esporta riepilogo"))
         .set_file_name(name)
-        .add_filter("Tabella TSV", &["tsv"])
+        .add_filter(crate::language::tr("Tabella TSV"), &["tsv"])
         .save_file()
     else {
         return Ok(());
@@ -822,19 +919,28 @@ fn save_report(name: &str, content: String) -> Result<()> {
 impl Studio {
     pub(super) fn review_action(&mut self, ctx: &Context, c: &str) -> Result<()> {
         if self.ui.empty || self.current().locked || self.current().pending_edit.is_some() {
-            return Err(
-                "Apri un PDF e completa le modifiche di testo per avviare la revisione.".into(),
-            );
+            return Err(crate::language::tr(
+                "Apri un PDF e completa le modifiche di testo per avviare la revisione.",
+            )
+            .into());
         }
         self.ui.menu = false;
         match c {
             "compare" => {
-                let mut dialog = Dialog::new("review_compare", "Confronta documenti", "");
+                let mut dialog = Dialog::new(
+                    "review_compare",
+                    crate::language::tr("Confronta documenti"),
+                    "",
+                );
                 dialog.extra.comparison = Some(Box::new(ComparePanel::new(ctx, self)?));
                 self.ui.dialog = Some(dialog);
             }
             "review_comments" => {
-                let mut dialog = Dialog::new("review_comments", "Rivedi commenti", "");
+                let mut dialog = Dialog::new(
+                    "review_comments",
+                    crate::language::tr("Rivedi commenti"),
+                    "",
+                );
                 dialog.extra.comments = Some(Box::new(CommentPanel::new(self)?));
                 self.ui.dialog = Some(dialog);
             }
@@ -844,13 +950,12 @@ impl Studio {
                     .dialog
                     .as_ref()
                     .and_then(|d| d.extra.comparison.as_ref())
-                    .ok_or("Confronto assente.")?;
+                    .ok_or(crate::language::tr("Confronto assente."))?;
                 let (index, page, pair) = compare.target(self)?;
                 if c == "review_export_diff" {
-                    let report = compare
-                        .report
-                        .as_ref()
-                        .ok_or("Attendi il completamento del confronto.")?;
+                    let report = compare.report.as_ref().ok_or(crate::language::tr(
+                        "Attendi il completamento del confronto.",
+                    ))?;
                     return save_report("Confronto.tsv", report.to_tsv());
                 }
                 self.refresh(ctx, index, page)?;
@@ -868,10 +973,10 @@ impl Studio {
                     .dialog
                     .as_ref()
                     .and_then(|d| d.extra.comments.as_ref())
-                    .ok_or("Revisione assente.")?;
+                    .ok_or(crate::language::tr("Revisione assente."))?;
                 let index = panel.source.locate(self)?;
                 if index != self.active {
-                    return Err("Riapri la scheda da rivedere.".into());
+                    return Err(crate::language::tr("Riapri la scheda da rivedere.").into());
                 }
                 if c == "review_export_comments" {
                     return save_report(
@@ -882,7 +987,7 @@ impl Studio {
                 let t = panel
                     .threads
                     .get(panel.selected)
-                    .ok_or("Seleziona un commento.")?;
+                    .ok_or(crate::language::tr("Seleziona un commento."))?;
                 if c == "review_goto" {
                     self.refresh(ctx, index, t.page)?;
                     self.ui.dialog = None;
@@ -911,7 +1016,9 @@ impl Studio {
                 self.change(
                     ctx,
                     out,
-                    "Commento aggiornato. Salva il PDF per conservare la revisione.",
+                    crate::language::tr(
+                        "Commento aggiornato. Salva il PDF per conservare la revisione.",
+                    ),
                 )?;
                 let source = DocumentRef::new(index, self.current());
                 if let Some(panel) = self
@@ -928,7 +1035,7 @@ impl Studio {
                     panel.select(selected);
                 }
             }
-            _ => return Err("Comando di revisione non riconosciuto.".into()),
+            _ => return Err(crate::language::tr("Comando di revisione non riconosciuto.").into()),
         }
         Ok(())
     }

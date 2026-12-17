@@ -8,7 +8,7 @@ use studio_pdf::Incident;
 #[path = "diagnostics_transport.rs"]
 mod transport;
 
-const RELEASE: &str = "2.8.0+71";
+const RELEASE: &str = "2.8.1+72";
 
 #[derive(Clone, Copy)]
 struct Platform(u8);
@@ -148,8 +148,9 @@ impl State {
                 .write_all(b"1\n")
         };
         if update().is_err() {
-            self.note =
-                Some("Impossibile salvare la preferenza. La scelta vale per questa sessione.");
+            self.note = Some(crate::language::tr(
+                "Impossibile salvare la preferenza. La scelta vale per questa sessione.",
+            ));
         }
     }
 
@@ -205,9 +206,11 @@ impl State {
                 result => {
                     self.sending = None;
                     self.note = Some(if matches!(result, Ok(true)) {
-                        "Rapporto ricevuto."
+                        crate::language::tr("Rapporto ricevuto.")
                     } else {
-                        "Invio non confermato. Nessun nuovo tentativo automatico."
+                        crate::language::tr(
+                            "Invio non confermato. Nessun nuovo tentativo automatico.",
+                        )
                     });
                 }
             }
@@ -216,7 +219,7 @@ impl State {
 
     pub(super) fn link(&mut self, ui: &mut Ui) {
         if let Some(p) = self.pending.as_mut().filter(|p| !p.preview) {
-            let button = ui.button("Vedi rapporto…");
+            let button = ui.button(crate::language::tr("Vedi rapporto…"));
             #[cfg(test)]
             interaction::record(ui, "Vedi rapporto…", button.rect);
             if button.clicked() {
@@ -227,33 +230,41 @@ impl State {
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui) {
-        workflows::section_title(ui, "Segnalazioni facoltative");
+        workflows::section_title(ui, crate::language::tr("Segnalazioni facoltative"));
         let mut enabled = self.enabled;
         let toggle = preferences::check(
             ui,
             &mut enabled,
-            "Proponi un rapporto quando si verifica un errore",
+            crate::language::tr("Proponi un rapporto quando si verifica un errore"),
         );
         #[cfg(test)]
         interaction::record(ui, "Proponi un rapporto", toggle.rect);
         if toggle.changed() {
             self.set_enabled(enabled);
         }
-        preferences::hint(ui, "Per gli errori riconosciuti puoi vedere e copiare quattro valori. Non includono il PDF, percorsi, firme o il messaggio di errore.");
+        preferences::hint(ui, crate::language::tr("Per gli errori riconosciuti puoi vedere e copiare quattro valori. Non includono il PDF, percorsi, firme o il messaggio di errore."));
         if transport::disclosure().is_none() {
-            ui.strong("Solo su questo Mac · Invio disattivato");
+            ui.strong(crate::language::tr(
+                "Solo su questo Mac · Invio disattivato",
+            ));
         } else {
-            ui.strong("Ogni invio richiede una conferma separata.");
+            ui.strong(crate::language::tr(
+                "Ogni invio richiede una conferma separata.",
+            ));
         }
         if self.enabled && self.platform.is_none() {
             preferences::hint(
                 ui,
-                "Rapporti non disponibili per questa versione dell’app o del sistema.",
+                crate::language::tr(
+                    "Rapporti non disponibili per questa versione dell’app o del sistema.",
+                ),
             );
         }
         preferences::hint(
             ui,
-            "Disattiva l’opzione per scartare la bozza e interrompere le proposte.",
+            crate::language::tr(
+                "Disattiva l’opzione per scartare la bozza e interrompere le proposte.",
+            ),
         );
         self.link(ui);
         if let Some(note) = self.note {
@@ -272,34 +283,34 @@ impl State {
         let modal = Modal::new(Id::new("rapporto-errore")).frame(sheet.frame).show(ctx, |ui| {
             sheet.begin(ui);
             ui.set_width((ctx.content_rect().width()-90.).clamp(320., 528.));
-            close |= preferences::heading(ui, "Rapporto di errore", true);
+            close |= preferences::heading(ui, crate::language::tr("Rapporto di errore"), true);
             preferences::inset(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(notice) = transport::disclosure() {
                     ui.label(notice);
                 } else {
-                    ui.strong("Solo su questo Mac · Invio disattivato");
-                    preferences::hint(ui, "Puoi copiare questi quattro valori per descrivere l’errore. La bozza resta in memoria fino alla chiusura della finestra.");
+                    ui.strong(crate::language::tr("Solo su questo Mac · Invio disattivato"));
+                    preferences::hint(ui, crate::language::tr("Puoi copiare questi quattro valori per descrivere l’errore. La bozza resta in memoria fino alla chiusura della finestra."));
                 }
                 ui.separator();
                 ui.add(Label::new(RichText::new(&pending.body).monospace()).wrap().selectable(false));
                 ui.separator();
                 if let Some(copied) = pending.copied {
-                    preferences::hint(ui, if copied { "Rapporto copiato negli appunti di questo Mac." } else { "Copia negli appunti non riuscita." });
+                    preferences::hint(ui, if copied { crate::language::tr("Rapporto copiato negli appunti di questo Mac.") } else { crate::language::tr("Copia negli appunti non riuscita.") });
                 }
                 if transport::disclosure().is_some() {
-                    preferences::check(ui, &mut pending.consent, "Acconsento all’invio di questo solo rapporto");
+                    preferences::check(ui, &mut pending.consent, crate::language::tr("Acconsento all’invio di questo solo rapporto"));
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Copia rapporto").clicked() { pending.copied = Some(copy_local(&pending.body)); }
-                revoke = ui.button("Disattiva proposte").clicked();
+                if ui.button(crate::language::tr("Copia rapporto")).clicked() { pending.copied = Some(copy_local(&pending.body)); }
+                revoke = ui.button(crate::language::tr("Disattiva proposte")).clicked();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if transport::disclosure().is_some() {
-                        let button = ui.add_enabled(pending.consent, Button::new("Invia questo rapporto"));
+                        let button = ui.add_enabled(pending.consent, Button::new(crate::language::tr("Invia questo rapporto")));
                         send = button.clicked_by(PointerButton::Primary);
                     }
-                    close |= ui.add(preferences::primary_button(ctx, "Scarta")).clicked();
+                    close |= ui.add(preferences::primary_button(ctx, crate::language::tr("Scarta"))).clicked();
                 });
             });
         });
@@ -312,7 +323,7 @@ impl State {
             if let Some(consent) = self.take_consent() {
                 self.sending = transport::dispatch(consent);
                 if self.sending.is_none() {
-                    self.note = Some("Invio non disponibile.");
+                    self.note = Some(crate::language::tr("Invio non disponibile."));
                 }
             }
         }
@@ -345,7 +356,7 @@ mod tests {
 
     fn synthetic() -> State {
         State {
-            platform: Platform::checked("2.8.0", "71", 26),
+            platform: Platform::checked("2.8.1", "72", 26),
             ..State::default()
         }
     }
@@ -354,7 +365,7 @@ mod tests {
     fn contratto_chiuso_50_combinazioni_e_nessun_testo_libero() {
         let mut bodies = HashSet::new();
         for major in [13, 14, 15, 26, 27] {
-            let platform = Platform::checked("2.8.0", "71", major).unwrap();
+            let platform = Platform::checked("2.8.1", "72", major).unwrap();
             for code in [
                 Preview,
                 TextBackdrop,
@@ -372,16 +383,16 @@ mod tests {
                 let fields: serde_json::Value = serde_json::from_str(&body).unwrap();
                 assert_eq!(fields.as_object().unwrap().len(), 4);
                 assert_eq!(fields["macos_major"], major);
-                assert_eq!(fields["app"], "2.8.0+71");
+                assert_eq!(fields["app"], "2.8.1+72");
                 assert!(bodies.insert(body));
             }
         }
         assert_eq!(bodies.len(), 50);
-        assert!(bodies.contains(r#"{"app":"2.8.0+71","macos_major":26,"operazione":"modifica_testo","errore":"sfondo_modificato"}"#));
-        assert!(Platform::checked("0.0.0", "71", 26).is_none());
-        assert!(Platform::checked("2.8.0", "069", 26).is_none());
+        assert!(bodies.contains(r#"{"app":"2.8.1+72","macos_major":26,"operazione":"modifica_testo","errore":"sfondo_modificato"}"#));
+        assert!(Platform::checked("0.0.0", "72", 26).is_none());
+        assert!(Platform::checked("2.8.1", "069", 26).is_none());
         for major in [0, 12, 16, 25, 28, 255] {
-            assert!(Platform::checked("2.8.0", "71", major).is_none());
+            assert!(Platform::checked("2.8.1", "72", major).is_none());
         }
     }
 
@@ -397,7 +408,7 @@ mod tests {
         state.offer(unclassified.as_ref(), 1.);
         assert!(state.pending.is_none());
         state.offer(error.as_ref(), 2.);
-        let expected = r#"{"app":"2.8.0+71","macos_major":26,"operazione":"firma","errore":"inserimento_fallito"}"#;
+        let expected = r#"{"app":"2.8.1+72","macos_major":26,"operazione":"firma","errore":"inserimento_fallito"}"#;
         assert_eq!(state.pending.as_ref().unwrap().body, expected);
         assert!(state.take_consent().is_none());
         state.pending.as_mut().unwrap().preview = true;

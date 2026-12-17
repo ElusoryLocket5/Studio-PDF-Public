@@ -329,7 +329,12 @@ impl Preview {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
                     self.failed = requested;
-                    failure = Some("Anteprima interrotta. Azzera le regolazioni e riprova.".into());
+                    failure = Some(
+                        crate::language::tr(
+                            "Anteprima interrotta. Azzera le regolazioni e riprova.",
+                        )
+                        .into(),
+                    );
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -478,7 +483,11 @@ fn perform(editor: &mut Editor, operation: Operation) -> Result<()> {
         },
         Operation::Background => {
             let mask = photo_background::remove_background(editor.image()).map_err(|e| {
-                format!("{e} Se lo sfondo è a tinta unita, prova «Sfondo uniforme».")
+                if crate::language::english() {
+                    format!("{e} For a solid background, try “Solid background”.")
+                } else {
+                    format!("{e} Se lo sfondo è a tinta unita, prova «Sfondo uniforme».")
+                }
             })?;
             editor.apply_foreground_mask(&mask)
         }
@@ -631,7 +640,7 @@ impl PhotoEditor {
             Some(Ok(completed)) => self.accept_completion(ctx, completed),
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.receiver = None;
-                self.error = Some("L’elaborazione non è terminata. Annulla e riapri l’editor; il PDF è conservato.".into());
+                self.error = Some(crate::language::tr("L’elaborazione non è terminata. Annulla e riapri l’editor; il PDF è conservato.").into());
             }
             _ => {}
         }
@@ -743,8 +752,12 @@ impl PhotoEditor {
                         self.gesture = Some(Gesture::Crop(point, point));
                     } else if self.tool != Tool::Crop {
                         if self.tool == Tool::Clone && self.clone_source.is_none() {
-                            self.error =
-                                Some("Scegli prima l’origine con ⌥ clic (Alt clic).".into());
+                            self.error = Some(
+                                crate::language::tr(
+                                    "Scegli prima l’origine con ⌥ clic (Alt clic).",
+                                )
+                                .into(),
+                            );
                         } else {
                             if self.tool == Tool::Clone && self.aligned && self.offset.is_none() {
                                 self.offset = self
@@ -910,14 +923,14 @@ impl PhotoEditor {
         let ctx = ui.ctx().clone();
         ui.spacing_mut().slider_width = 138.;
         if let Some(scan) = &mut self.scan {
-            ui.label(RichText::new("Ottimizza scansione").strong());
-            ui.small(
+            ui.label(RichText::new(crate::language::tr("Ottimizza scansione")).strong());
+            ui.small(crate::language::tr(
                 "Riduci le ombre della carta. Usa Colore per mantenere timbri e firme colorati.",
-            );
+            ));
             for (mode, label) in [
-                (ScanMode::Color, "Colore"),
-                (ScanMode::Gray, "Scala di grigi"),
-                (ScanMode::Binary, "Bianco e nero"),
+                (ScanMode::Color, crate::language::tr("Colore")),
+                (ScanMode::Gray, crate::language::tr("Scala di grigi")),
+                (ScanMode::Binary, crate::language::tr("Bianco e nero")),
             ] {
                 let response = crate::preferences::radio(ui, &mut scan.mode, mode, label);
                 #[cfg(test)]
@@ -925,34 +938,71 @@ impl PhotoEditor {
                 #[cfg(not(test))]
                 let _ = response;
             }
-            ui.label("Schiarisci carta");
+            ui.label(crate::language::tr("Schiarisci carta"));
             ui.add(Slider::new(&mut scan.strength, 0..=100).suffix(" %"));
             if scan.mode == ScanMode::Binary {
-                ui.label("Soglia testo");
+                ui.label(crate::language::tr("Soglia testo"));
                 ui.add(Slider::new(&mut scan.threshold, 1..=254));
-                ui.small("Aumenta la soglia per includere i tratti più chiari.");
+                ui.small(crate::language::tr(
+                    "Aumenta la soglia per includere i tratti più chiari.",
+                ));
             }
         } else if self.panel == Panel::Adjust {
             if button(
                 ui,
-                "Ottimizza scansione…",
+                crate::language::tr("Ottimizza scansione…"),
                 self.values == Adjustments::default(),
             ) {
                 self.scan = Some(Scan::default());
                 self.error = None;
             }
             for (name, value, min, max) in [
-                ("Luminosità", &mut self.values.brightness, -100., 100.),
-                ("Contrasto", &mut self.values.contrast, -100., 100.),
-                ("Saturazione", &mut self.values.saturation, -100., 100.),
-                ("Esposizione", &mut self.values.exposure, -3., 3.),
-                ("Nitidezza", &mut self.values.sharpness, 0., 100.),
-                ("Riduzione rumore", &mut self.values.denoise, 0., 100.),
-                ("Opacità", &mut self.values.opacity, 0., 100.),
+                (
+                    crate::language::tr("Luminosità"),
+                    &mut self.values.brightness,
+                    -100.,
+                    100.,
+                ),
+                (
+                    crate::language::tr("Contrasto"),
+                    &mut self.values.contrast,
+                    -100.,
+                    100.,
+                ),
+                (
+                    crate::language::tr("Saturazione"),
+                    &mut self.values.saturation,
+                    -100.,
+                    100.,
+                ),
+                (
+                    crate::language::tr("Esposizione"),
+                    &mut self.values.exposure,
+                    -3.,
+                    3.,
+                ),
+                (
+                    crate::language::tr("Nitidezza"),
+                    &mut self.values.sharpness,
+                    0.,
+                    100.,
+                ),
+                (
+                    crate::language::tr("Riduzione rumore"),
+                    &mut self.values.denoise,
+                    0.,
+                    100.,
+                ),
+                (
+                    crate::language::tr("Opacità"),
+                    &mut self.values.opacity,
+                    0.,
+                    100.,
+                ),
             ] {
                 ui.label(name);
                 let mut slider = Slider::new(value, min..=max);
-                slider = if name == "Esposizione" {
+                slider = if name == crate::language::tr("Esposizione") {
                     slider.fixed_decimals(1).step_by(0.1).suffix(" EV")
                 } else {
                     slider.integer().suffix(" %")
@@ -961,13 +1011,20 @@ impl PhotoEditor {
                 #[cfg(test)]
                 interaction::record(ui, name, response.rect);
                 if response.double_clicked() {
-                    *value = if name == "Opacità" { 100. } else { 0. };
+                    *value = if name == crate::language::tr("Opacità") {
+                        100.
+                    } else {
+                        0.
+                    };
                 }
             }
         } else {
-            ui.label(RichText::new("Inquadratura").strong());
+            ui.label(RichText::new(crate::language::tr("Inquadratura")).strong());
             ui.horizontal(|ui| {
-                for (value, label) in [(false, "Raddrizza"), (true, "Prospettiva")] {
+                for (value, label) in [
+                    (false, crate::language::tr("Raddrizza")),
+                    (true, crate::language::tr("Prospettiva")),
+                ] {
                     let response = ui.add_enabled(
                         self.filter().is_none() || self.perspective == value,
                         Button::selectable(self.perspective == value, label),
@@ -981,24 +1038,26 @@ impl PhotoEditor {
             });
             ui.separator();
             if self.perspective {
-                ui.label("Trascina i quattro punti blu sugli angoli del foglio fotografato.");
+                ui.label(crate::language::tr(
+                    "Trascina i quattro punti blu sugli angoli del foglio fotografato.",
+                ));
                 if button(
                     ui,
                     if self.show_correction {
-                        "Modifica angoli"
+                        crate::language::tr("Modifica angoli")
                     } else {
-                        "Anteprima correzione"
+                        crate::language::tr("Anteprima correzione")
                     },
                     self.corners != FRAME,
                 ) {
                     self.show_correction = !self.show_correction;
                     self.error = None;
                 }
-                ui.label(RichText::new("Il foglio riempirà il riquadro attuale. Le proporzioni del riquadro restano invariate.").small());
+                ui.label(RichText::new(crate::language::tr("Il foglio riempirà il riquadro attuale. Le proporzioni del riquadro restano invariate.")).small());
             } else {
                 if button(
                     ui,
-                    "Raddrizza automaticamente",
+                    crate::language::tr("Raddrizza automaticamente"),
                     self.preview.source.is_some(),
                 ) {
                     if let Some(angle) = self
@@ -1009,17 +1068,23 @@ impl PhotoEditor {
                     {
                         self.angle = angle;
                         self.error = if angle == 0. {
-                            Some("Le linee rilevate sono già orizzontali.".into())
+                            Some(
+                                crate::language::tr("Le linee rilevate sono già orizzontali.")
+                                    .into(),
+                            )
                         } else {
                             None
                         };
                     } else {
                         self.error = Some(
-                            "Nessuna linea orizzontale netta. Regola l’inclinazione a mano.".into(),
+                            crate::language::tr(
+                                "Nessuna linea orizzontale netta. Regola l’inclinazione a mano.",
+                            )
+                            .into(),
                         );
                     }
                 }
-                ui.label("Inclinazione");
+                ui.label(crate::language::tr("Inclinazione"));
                 if ui
                     .add(
                         Slider::new(&mut self.angle, -15.0..=15.0)
@@ -1031,26 +1096,33 @@ impl PhotoEditor {
                 {
                     self.error = None;
                 }
-                ui.label(RichText::new("La correzione ritaglia i margini per evitare angoli vuoti, senza cambiare le dimensioni sul foglio.").small());
+                ui.label(RichText::new(crate::language::tr("La correzione ritaglia i margini per evitare angoli vuoti, senza cambiare le dimensioni sul foglio.")).small());
             }
         }
         ui.separator();
         let pending = self.filter();
-        if button(ui, "Conferma regolazioni", pending.is_some()) {
+        if button(
+            ui,
+            crate::language::tr("Conferma regolazioni"),
+            pending.is_some(),
+        ) {
             if let Some(filter) = pending {
                 self.queue(&ctx, Operation::Filter(filter));
             }
         }
         if button(
             ui,
-            "Azzera regolazioni",
+            crate::language::tr("Azzera regolazioni"),
             pending.is_some() || self.error.is_some(),
         ) {
             self.clear_filter();
         }
         if pending.is_some() {
             ui.label(
-                RichText::new("Conferma o azzera prima di passare a un altro strumento.").small(),
+                RichText::new(crate::language::tr(
+                    "Conferma o azzera prima di passare a un altro strumento.",
+                ))
+                .small(),
             );
         }
     }
@@ -1062,9 +1134,9 @@ impl PhotoEditor {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             for (panel, label) in [
-                (Panel::Retouch, "Strumenti"),
-                (Panel::Adjust, "Regola"),
-                (Panel::Level, "Geometria"),
+                (Panel::Retouch, crate::language::tr("Strumenti")),
+                (Panel::Adjust, crate::language::tr("Regola")),
+                (Panel::Level, crate::language::tr("Geometria")),
             ] {
                 let ready = (!pending && !self.busy() && self.working.is_some())
                     && (!self.locked || panel != Panel::Level);
@@ -1101,33 +1173,35 @@ impl PhotoEditor {
         for (tool, label, tip) in [
             (
                 Tool::Crop,
-                "Ritaglia",
-                "Conserva una parte della foto senza allungarla.",
+                crate::language::tr("Ritaglia"),
+                crate::language::tr("Conserva una parte della foto senza allungarla."),
             ),
             (
                 Tool::Clone,
-                "Clona una zona",
-                "Copia da una zona vicina per coprire piccoli difetti.",
+                crate::language::tr("Clona una zona"),
+                crate::language::tr("Copia da una zona vicina per coprire piccoli difetti."),
             ),
             (
                 Tool::Erase,
-                "Gomma sfondo",
-                "Dipingi a mano per rendere trasparente lo sfondo.",
+                crate::language::tr("Gomma sfondo"),
+                crate::language::tr("Dipingi a mano per rendere trasparente lo sfondo."),
             ),
             (
                 Tool::Restore,
-                "Ripristina bordi",
-                "Dipingi per recuperare i bordi e la maschera originali.",
+                crate::language::tr("Ripristina bordi"),
+                crate::language::tr("Dipingi per recuperare i bordi e la maschera originali."),
             ),
             (
                 Tool::Heal,
-                "Rimuovi oggetto",
-                "Ricostruisce lo sfondo attorno al tratto, anche se trasparente.",
+                crate::language::tr("Rimuovi oggetto"),
+                crate::language::tr(
+                    "Ricostruisce lo sfondo attorno al tratto, anche se trasparente.",
+                ),
             ),
             (
                 Tool::ColorErase,
-                "Sfondo per colore",
-                "Fai clic su uno sfondo uniforme per renderlo trasparente.",
+                crate::language::tr("Sfondo per colore"),
+                crate::language::tr("Fai clic su uno sfondo uniforme per renderlo trasparente."),
             ),
         ] {
             let enabled =
@@ -1146,51 +1220,81 @@ impl PhotoEditor {
         }
         ui.add_space(6.);
         if self.tool == Tool::Crop {
-            ui.label("Trascina sulla foto per scegliere l’area da conservare.");
+            ui.label(crate::language::tr(
+                "Trascina sulla foto per scegliere l’area da conservare.",
+            ));
             if let Some(area) = self.crop_pixels() {
-                ui.label(format!("{} × {} pixel", area[2], area[3]));
+                ui.label(if crate::language::english() {
+                    format!("{} × {} pixels", area[2], area[3])
+                } else {
+                    format!("{} × {} pixel", area[2], area[3])
+                });
             }
             if button(
                 ui,
-                "Conferma ritaglio",
+                crate::language::tr("Conferma ritaglio"),
                 !self.locked && self.crop_pixels().is_some(),
             ) {
                 if let Some(area) = self.crop_pixels() {
                     self.queue(&ctx, Operation::Crop(area));
                 }
             }
-            if button(ui, "Annulla selezione", self.crop.is_some()) {
+            if button(
+                ui,
+                crate::language::tr("Annulla selezione"),
+                self.crop.is_some(),
+            ) {
                 self.crop = None;
             }
         } else if self.tool == Tool::ColorErase {
-            ui.label("Fai clic sul colore da rimuovere.");
-            ui.label("Tolleranza colore");
+            ui.label(crate::language::tr("Fai clic sul colore da rimuovere."));
+            ui.label(crate::language::tr("Tolleranza colore"));
             ui.add(Slider::new(&mut self.tolerance, 0..=160));
-            crate::preferences::check(ui, &mut self.connected, "Solo zone collegate");
-            crate::preferences::check(ui, &mut self.soft, "Bordo sfumato");
+            crate::preferences::check(
+                ui,
+                &mut self.connected,
+                crate::language::tr("Solo zone collegate"),
+            );
+            crate::preferences::check(ui, &mut self.soft, crate::language::tr("Bordo sfumato"));
             if !self.connected {
-                ui.small("Il colore verrà tolto anche dalle zone separate della foto.");
+                ui.small(crate::language::tr(
+                    "Il colore verrà tolto anche dalle zone separate della foto.",
+                ));
             }
         } else {
             if self.tool == Tool::Clone {
-                if button(ui, "Scegli area da copiare", true) {
+                if button(ui, crate::language::tr("Scegli area da copiare"), true) {
                     self.choosing_source = true;
                 }
-                crate::preferences::check(ui, &mut self.blend, "Adatta colore e luce")
-                    .on_hover_text(
-                        "Mantiene la trama copiata e la adatta al colore dei bordi del ritocco.",
-                    );
-                if crate::preferences::check(ui,&mut self.aligned,"Mantieni distanza")
-                    .on_hover_text("Continua dal punto di origine relativo anche dopo aver rilasciato il mouse.").changed() {self.offset=None;}
+                crate::preferences::check(
+                    ui,
+                    &mut self.blend,
+                    crate::language::tr("Adatta colore e luce"),
+                )
+                .on_hover_text(crate::language::tr(
+                    "Mantiene la trama copiata e la adatta al colore dei bordi del ritocco.",
+                ));
+                if crate::preferences::check(
+                    ui,
+                    &mut self.aligned,
+                    crate::language::tr("Mantieni distanza"),
+                )
+                .on_hover_text(crate::language::tr(
+                    "Continua dal punto di origine relativo anche dopo aver rilasciato il mouse.",
+                ))
+                .changed()
+                {
+                    self.offset = None;
+                }
                 ui.label(if self.choosing_source {
-                    RichText::new("Fai clic sulla zona da copiare.").color(appearance::ui_color(ui.ctx(),BLUE))
+                    RichText::new(crate::language::tr("Fai clic sulla zona da copiare.")).color(appearance::ui_color(ui.ctx(),BLUE))
                 } else {
-                    RichText::new("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic.")
+                    RichText::new(crate::language::tr("Dipingi sulla zona da ritoccare. Puoi scegliere un’altra origine con il pulsante o con ⌥ clic."))
                 });
             } else if self.tool == Tool::Heal {
-                ui.label("Copri tutto l’oggetto e un po’ di sfondo. Se lo sfondo è trasparente, resterà trasparente.");
+                ui.label(crate::language::tr("Copri tutto l’oggetto e un po’ di sfondo. Se lo sfondo è trasparente, resterà trasparente."));
             }
-            ui.label("Dimensione pennello (pixel)");
+            ui.label(crate::language::tr("Dimensione pennello (pixel)"));
             let mut diameter = self.radius * 2.;
             let brush = ui.add(Slider::new(&mut diameter, 2.0..=400.0).logarithmic(true));
             #[cfg(test)]
@@ -1198,46 +1302,70 @@ impl PhotoEditor {
             #[cfg(not(test))]
             let _ = brush;
             self.radius = diameter / 2.;
-            ui.label("Intensità");
+            ui.label(crate::language::tr("Intensità"));
             let mut percent = self.opacity * 100.;
             ui.add(Slider::new(&mut percent, 5.0..=100.0).suffix(" %"));
             self.opacity = percent / 100.;
         }
         if self.tool != Tool::Crop {
-            crate::preferences::check(ui, &mut self.magnify, "Lente di precisione")
-                .on_hover_text("Mostra i pixel della foto attorno al puntatore.");
+            crate::preferences::check(
+                ui,
+                &mut self.magnify,
+                crate::language::tr("Lente di precisione"),
+            )
+            .on_hover_text(crate::language::tr(
+                "Mostra i pixel della foto attorno al puntatore.",
+            ));
         }
         ui.separator();
-        if button(ui, "Ruota a destra", !self.locked && self.crop.is_none()) {
+        if button(
+            ui,
+            crate::language::tr("Ruota a destra"),
+            !self.locked && self.crop.is_none(),
+        ) {
             self.queue(&ctx, Operation::Rotate);
         }
         if self.locked {
-            ui.label(RichText::new("Dimensioni bloccate. Per ritagliare o ruotare, chiudi l’editor e sbloccale nel pannello.").small());
+            ui.label(RichText::new(crate::language::tr("Dimensioni bloccate. Per ritagliare o ruotare, chiudi l’editor e sbloccale nel pannello.")).small());
         }
         ui.separator();
-        if button(ui, "Rimuovi sfondo automaticamente", self.crop.is_none()) {
+        if button(
+            ui,
+            crate::language::tr("Rimuovi sfondo automaticamente"),
+            self.crop.is_none(),
+        ) {
             self.queue(&ctx, Operation::Background);
         }
-        if button(ui, "Sfondo uniforme", self.crop.is_none()) {
+        if button(
+            ui,
+            crate::language::tr("Sfondo uniforme"),
+            self.crop.is_none(),
+        ) {
             self.queue(&ctx, Operation::UniformBackground);
         }
-        ui.small("Elimina la tinta unita a partire dai margini. Usa «Ripristina bordi» per recuperare i dettagli.");
-        ui.label(RichText::new("Rifinisci il bordo").strong());
+        ui.small(crate::language::tr("Elimina la tinta unita a partire dai margini. Usa «Ripristina bordi» per recuperare i dettagli."));
+        ui.label(RichText::new(crate::language::tr("Rifinisci il bordo")).strong());
         ui.horizontal_wrapped(|ui| {
             for (edge, label) in [
-                (Edge::Shrink, "Riduci"),
-                (Edge::Grow, "Espandi"),
-                (Edge::Soften, "Sfuma"),
+                (Edge::Shrink, crate::language::tr("Riduci")),
+                (Edge::Grow, crate::language::tr("Espandi")),
+                (Edge::Soften, crate::language::tr("Sfuma")),
             ] {
                 if button(ui, label, self.crop.is_none()) {
                     self.queue(&ctx, Operation::Edge(edge));
                 }
             }
         });
-        if button(ui, "Pulisci aloni", self.crop.is_none()) {
+        if button(
+            ui,
+            crate::language::tr("Pulisci aloni"),
+            self.crop.is_none(),
+        ) {
             self.queue(&ctx, Operation::CleanHalos);
         }
-        ui.small("Corregge il colore dei margini semitrasparenti senza cambiare la sagoma.");
+        ui.small(crate::language::tr(
+            "Corregge il colore dei margini semitrasparenti senza cambiare la sagoma.",
+        ));
     }
 
     fn footer(&mut self, ui: &mut Ui, outcome: &mut Outcome) {
@@ -1250,28 +1378,28 @@ impl PhotoEditor {
         ui.horizontal(|ui| {
             if button(
                 ui,
-                "Annulla ritocco",
+                crate::language::tr("Annulla ritocco"),
                 ready && (pending.is_some() || self.working.as_ref().is_some_and(Editor::can_undo)),
             ) {
                 self.undo(ui.ctx());
             }
             if button(
                 ui,
-                "Ripeti ritocco",
+                crate::language::tr("Ripeti ritocco"),
                 ready && pending.is_none() && self.working.as_ref().is_some_and(Editor::can_redo),
             ) {
                 self.queue(ui.ctx(), Operation::Redo);
             }
             if button(
                 ui,
-                "Ripristina originale",
+                crate::language::tr("Ripristina originale"),
                 ready && (pending.is_some() || self.working.as_ref().is_some_and(Editor::changed)),
             ) {
                 self.clear_filter();
                 self.queue(ui.ctx(), Operation::Reset);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "Applica foto", ready) {
+                if button(ui, crate::language::tr("Applica foto"), ready) {
                     if let Some(filter) = pending {
                         self.apply_on_complete = true;
                         self.queue(ui.ctx(), Operation::Filter(filter));
@@ -1279,7 +1407,7 @@ impl PhotoEditor {
                         *outcome = Outcome::Apply;
                     }
                 }
-                if button(ui, "Annulla foto", true) {
+                if button(ui, crate::language::tr("Annulla foto"), true) {
                     *outcome = Outcome::Cancel;
                 }
             });
@@ -1409,7 +1537,7 @@ impl PhotoEditor {
                 zoom < PhotoView::MAX,
                 Button::new("+").min_size(Vec2::splat(24.)),
             );
-            let fit = ui.add_enabled(zoom > 1., Button::new("Adatta"));
+            let fit = ui.add_enabled(zoom > 1., Button::new(crate::language::tr("Adatta")));
             #[cfg(test)]
             for (name, r) in [
                 ("Riduci foto", &minus),
@@ -1418,16 +1546,25 @@ impl PhotoEditor {
             ] {
                 interaction::record(ui, name, r.rect);
             }
-            if minus.on_hover_text("Riduci anteprima").clicked() {
+            if minus
+                .on_hover_text(crate::language::tr("Riduci anteprima"))
+                .clicked()
+            {
                 self.zoom_preview(1. / step);
             }
-            label.on_hover_text(
+            label.on_hover_text(crate::language::tr(
                 "Zoom rispetto alla foto intera. Pizzica o usa ⌘/Ctrl e la rotellina.",
-            );
-            if plus.on_hover_text("Ingrandisci anteprima").clicked() {
+            ));
+            if plus
+                .on_hover_text(crate::language::tr("Ingrandisci anteprima"))
+                .clicked()
+            {
                 self.zoom_preview(step);
             }
-            if fit.on_hover_text("Mostra la foto intera").clicked() {
+            if fit
+                .on_hover_text(crate::language::tr("Mostra la foto intera"))
+                .clicked()
+            {
                 self.view = PhotoView::default();
             }
             if zoom != self.view.zoom {
@@ -1554,7 +1691,7 @@ impl PhotoEditor {
                 ui.painter().text(
                     outer.left_bottom() + vec2(8., -5.),
                     Align2::LEFT_BOTTOM,
-                    "Anteprima…",
+                    crate::language::tr("Anteprima…"),
                     FontId::proportional(12.),
                     INK,
                 );
@@ -1679,7 +1816,7 @@ impl PhotoEditor {
             ui.painter().text(
                 outer.center(),
                 Align2::CENTER_CENTER,
-                "Elaborazione…",
+                crate::language::tr("Elaborazione…"),
                 FontId::proportional(17.),
                 INK,
             );
@@ -1703,7 +1840,10 @@ fn button(ui: &mut Ui, label: &str, enabled: bool) -> bool {
 impl Studio {
     pub(super) fn open_photo_editor(&mut self, ctx: &Context) -> Result<()> {
         if self.edit.is_some() || self.ui.dialog.is_some() || self.ui.settings_open {
-            return Err("Completa la modifica aperta prima di aprire l’editor foto.".into());
+            return Err(crate::language::tr(
+                "Completa la modifica aperta prima di aprire l’editor foto.",
+            )
+            .into());
         }
         if let Some(panel) = &self.ui.graphic {
             let g = self.graphic(panel.index)?;
@@ -1719,7 +1859,8 @@ impl Studio {
                     .graphic_image(self.current().history.current(), target.page, g)?;
             self.pause_update_installation();
             self.ui.photo_editor = Some(PhotoEditor::open(ctx, target, None, false, image));
-            self.status = "Il ritocco riguarda solo l’elemento selezionato.".into();
+            self.status =
+                crate::language::tr("Il ritocco riguarda solo l’elemento selezionato.").into();
             return Ok(());
         }
         self.prepare_image_editor()?;
@@ -1735,17 +1876,17 @@ impl Studio {
                         || (points[1] - (bounds[3] - bounds[1])).abs() > 0.001
                 })
             }) {
-                return Err(
-                    "Applica o ripristina le misure nel pannello prima di aprire l’editor foto."
-                        .into(),
-                );
+                return Err(crate::language::tr(
+                    "Applica o ripristina le misure nel pannello prima di aprire l’editor foto.",
+                )
+                .into());
             }
         }
         let selection = self
             .selected
             .as_ref()
             .filter(|s| s.count() == 1)
-            .ok_or("Seleziona una sola immagine.")?
+            .ok_or(crate::language::tr("Seleziona una sola immagine."))?
             .clone();
         let object = selection.indices()[0];
         let image = self.engine.photo_image(&selection)?;
@@ -1769,21 +1910,23 @@ impl Studio {
             locked,
             image,
         ));
-        self.status =
-            "Editor foto aperto: Applica conferma la copia, Annulla conserva il PDF.".into();
+        self.status = crate::language::tr(
+            "Editor foto aperto: Applica conferma la copia, Annulla conserva il PDF.",
+        )
+        .into();
         Ok(())
     }
 
     fn apply_photo_editor(&mut self, ctx: &Context, state: &PhotoEditor) -> Result<()> {
         if !state.target.matches(self) {
-            return Err(
-                "Il documento è cambiato: questa copia non può sostituire l’immagine.".into(),
-            );
+            return Err(crate::language::tr(
+                "Il documento è cambiato: questa copia non può sostituire l’immagine.",
+            )
+            .into());
         }
-        let editor = state
-            .working
-            .as_ref()
-            .ok_or("Attendi l’elaborazione prima di applicare.")?;
+        let editor = state.working.as_ref().ok_or(crate::language::tr(
+            "Attendi l’elaborazione prima di applicare.",
+        ))?;
         if !editor.changed() {
             return Ok(());
         }
@@ -1796,7 +1939,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|e| e.object == state.target.object && e.locked);
         if locked && editor.geometry_changed() {
-            return Err("Dimensioni bloccate: annulla l’editor e sblocca il pannello per ritagliare o ruotare.".into());
+            return Err(crate::language::tr("Dimensioni bloccate: annulla l’editor e sblocca il pannello per ritagliare o ruotare.").into());
         }
         let data = self.current().history.current().clone();
         let next = self.engine.replace_photo(
@@ -1804,7 +1947,7 @@ impl Studio {
             state
                 .selection
                 .as_ref()
-                .ok_or("Immagine non selezionata.")?,
+                .ok_or(crate::language::tr("Immagine non selezionata."))?,
             editor,
         )?;
         if next.as_ref() == data.as_ref() {
@@ -1817,7 +1960,7 @@ impl Studio {
         self.change(
             ctx,
             next,
-            "Foto modificata. Annulla ripristina la foto precedente.",
+            crate::language::tr("Foto modificata. Annulla ripristina la foto precedente."),
         )?;
         self.selected = Some(selection);
         if let Some(item) = self
@@ -1844,8 +1987,10 @@ impl Studio {
             return;
         };
         if !state.target.matches(self) {
-            self.status =
-                "Editor foto chiuso: destinazione cambiata, nessuna modifica applicata.".into();
+            self.status = crate::language::tr(
+                "Editor foto chiuso: destinazione cambiata, nessuna modifica applicata.",
+            )
+            .into();
             return;
         }
         state.poll(ctx);
@@ -1893,27 +2038,27 @@ impl Studio {
                 sheet.begin(ui);
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Editor foto").size(14.).strong());
-                    ui.label(format!("{} × {} pixel", state.pixels[0], state.pixels[1]));
+                    ui.label(RichText::new(crate::language::tr("Editor foto")).size(14.).strong());
+                    ui.label(if crate::language::english() { format!("{} × {} pixels", state.pixels[0], state.pixels[1]) } else { format!("{} × {} pixel", state.pixels[0], state.pixels[1]) });
                     state.zoom_controls(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, "Chiudi editor foto", true) { outcome = Outcome::Cancel; }
-                        let r=ui.add_enabled(state.original.is_some() && !state.busy(),Button::new("Prima / dopo"));
+                        if button(ui, crate::language::tr("Chiudi editor foto"), true) { outcome = Outcome::Cancel; }
+                        let r=ui.add_enabled(state.original.is_some() && !state.busy(),Button::new(crate::language::tr("Prima / dopo")));
                         #[cfg(test)] interaction::record(ui,"Prima / dopo",r.rect);
                         state.comparing=r.is_pointer_button_down_on();
-                        r.on_hover_text("Tieni premuto per mostrare la foto originale.");
+                        r.on_hover_text(crate::language::tr("Tieni premuto per mostrare la foto originale."));
                     });
                 });
                 if let Some(error)=&state.error {
                     ui.label(RichText::new(error).color(appearance::ui_color(ui.ctx(),RED)));
                 } else if state.comparing {
-                    ui.label(RichText::new("Foto originale. Rilascia per tornare alla modifica.").color(appearance::ui_color(ui.ctx(),BLUE)));
+                    ui.label(RichText::new(crate::language::tr("Foto originale. Rilascia per tornare alla modifica.")).color(appearance::ui_color(ui.ctx(),BLUE)));
                 } else if state.filter().is_some() {
-                    ui.label("Anteprima. Conferma per continuare il ritocco o scegli Applica foto per aggiornare il PDF.");
+                    ui.label(crate::language::tr("Anteprima. Conferma per continuare il ritocco o scegli Applica foto per aggiornare il PDF."));
                 } else if state.view.zoom > 1. {
-                    ui.label("Per spostarti nella foto, scorri con due dita o trascina tenendo premuta la barra spaziatrice.");
+                    ui.label(crate::language::tr("Per spostarti nella foto, scorri con due dita o trascina tenendo premuta la barra spaziatrice."));
                 } else {
-                    ui.label("Le modifiche restano in questa copia fino ad Applica foto.");
+                    ui.label(crate::language::tr("Le modifiche restano in questa copia fino ad Applica foto."));
                 }
                 ui.separator();
                 ui.horizontal_top(|ui| {
@@ -1929,7 +2074,8 @@ impl Studio {
         appearance::record_region(ctx, modal.response.rect, 12., glass::Role::Floating);
         match outcome {
             Outcome::Cancel => {
-                self.status = "Editor foto annullato. Il PDF è conservato.".into();
+                self.status =
+                    crate::language::tr("Editor foto annullato. Il PDF è conservato.").into();
             }
             Outcome::Apply => match self.apply_photo_editor(ctx, &state) {
                 Ok(()) => {}

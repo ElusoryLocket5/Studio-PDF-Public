@@ -761,8 +761,12 @@ impl Studio {
                 let response = ui.interact(rect, ui.id().with("pagina-ruotata"), Sense::click());
                 if context_click(&response) && !cfg!(test) {
                     native_menu::popup_at_cursor(&[
-                        native_menu::MenuEntry::item("Stampa…", "print", true),
-                        native_menu::MenuEntry::item("Proprietà", "properties", true),
+                        native_menu::MenuEntry::item(crate::language::tr("Stampa…"), "print", true),
+                        native_menu::MenuEntry::item(
+                            crate::language::tr("Proprietà"),
+                            "properties",
+                            true,
+                        ),
                     ]);
                 }
             }
@@ -935,18 +939,38 @@ impl Studio {
             #[cfg(target_os = "macos")]
             if context_click(&res) && !cfg!(test) {
                 native_menu::popup_at_cursor(&[
-                    native_menu::MenuEntry::item("Copia", "copy", selected.has_selection()),
-                    native_menu::MenuEntry::item("Seleziona tutto", "selectall", true),
+                    native_menu::MenuEntry::item(
+                        crate::language::tr("Copia"),
+                        "copy",
+                        selected.has_selection(),
+                    ),
+                    native_menu::MenuEntry::item(
+                        crate::language::tr("Seleziona tutto"),
+                        "selectall",
+                        true,
+                    ),
                     native_menu::MenuEntry::Separator,
-                    native_menu::MenuEntry::item("Deseleziona", "cancel", true),
+                    native_menu::MenuEntry::item(
+                        crate::language::tr("Deseleziona"),
+                        "cancel",
+                        true,
+                    ),
                 ]);
             }
             if !cfg!(target_os = "macos") || cfg!(test) {
                 res.context_menu(|ui| {
                     for (title, ok, next) in [
-                        ("Copia", selected.has_selection(), Action::Copy),
-                        ("Seleziona tutto", true, Action::Cmd("select-all-text")),
-                        ("Deseleziona", true, Action::Clear),
+                        (
+                            crate::language::tr("Copia"),
+                            selected.has_selection(),
+                            Action::Copy,
+                        ),
+                        (
+                            crate::language::tr("Seleziona tutto"),
+                            true,
+                            Action::Cmd("select-all-text"),
+                        ),
+                        (crate::language::tr("Deseleziona"), true, Action::Clear),
                     ] {
                         if ui.add_enabled(ok, Button::new(title)).clicked() {
                             *action = Some(next);
@@ -1006,18 +1030,25 @@ impl Studio {
             if context_click(&res) && !cfg!(test) {
                 let ready = self.ui.points.len() >= if tool == "measure_area" { 3 } else { 2 };
                 native_menu::popup_at_cursor(&[
-                    native_menu::MenuEntry::item("Completa", "complete-measure", ready),
-                    native_menu::MenuEntry::item("Annulla", "cancel", true),
+                    native_menu::MenuEntry::item(
+                        crate::language::tr("Completa"),
+                        "complete-measure",
+                        ready,
+                    ),
+                    native_menu::MenuEntry::item(crate::language::tr("Annulla"), "cancel", true),
                 ]);
             }
             if !cfg!(target_os = "macos") || cfg!(test) {
                 res.context_menu(|ui| {
                     let ready = self.ui.points.len() >= if tool == "measure_area" { 3 } else { 2 };
-                    if ui.add_enabled(ready, Button::new("Completa")).clicked() {
+                    if ui
+                        .add_enabled(ready, Button::new(crate::language::tr("Completa")))
+                        .clicked()
+                    {
                         *action = Some(Action::Paint(tool, [0.; 4]));
                         ui.close();
                     }
-                    if ui.button("Annulla").clicked() {
+                    if ui.button(crate::language::tr("Annulla")).clicked() {
                         *action = Some(Action::Clear);
                         ui.close();
                     }
@@ -1624,10 +1655,18 @@ impl Studio {
                     if self.select_signature_field(i).is_ok() {
                         if ink {
                             native_menu::popup_at_cursor(&[
-                                native_menu::MenuEntry::item("Ingrandisci firma", "ink-grow", true),
-                                native_menu::MenuEntry::item("Riduci firma", "ink-shrink", true),
                                 native_menu::MenuEntry::item(
-                                    "Elimina firma grafica",
+                                    crate::language::tr("Ingrandisci firma"),
+                                    "ink-grow",
+                                    true,
+                                ),
+                                native_menu::MenuEntry::item(
+                                    crate::language::tr("Riduci firma"),
+                                    "ink-shrink",
+                                    true,
+                                ),
+                                native_menu::MenuEntry::item(
+                                    crate::language::tr("Elimina firma grafica"),
                                     "delete",
                                     true,
                                 ),
@@ -1636,11 +1675,15 @@ impl Studio {
                         }
                         native_menu::popup_at_cursor(&[
                             native_menu::MenuEntry::item(
-                                "Rinomina campo firma…",
+                                crate::language::tr("Rinomina campo firma…"),
                                 "rename-sigfield",
                                 true,
                             ),
-                            native_menu::MenuEntry::item("Elimina campo firma", "delete", true),
+                            native_menu::MenuEntry::item(
+                                crate::language::tr("Elimina campo firma"),
+                                "delete",
+                                true,
+                            ),
                         ]);
                     }
                     return;
@@ -1688,7 +1731,7 @@ impl Studio {
             res.context_menu(|ui| {
                 if !self.ui.mix.is_empty() {
                     self.group_button(ui, action);
-                    if ui.button("Deseleziona").clicked() {
+                    if ui.button(crate::language::tr("Deseleziona")).clicked() {
                         *action = Some(Action::Clear);
                         ui.close();
                     }
@@ -1696,11 +1739,23 @@ impl Studio {
                 }
                 let selected = self.selected.is_some();
                 for (txt, ok, cmd) in [
-                    ("Taglia", selected, Action::Cmd("cut")),
-                    ("Copia", selected, Action::Copy),
-                    ("Incolla", self.clip.is_some(), Action::Paste),
-                    ("Stampa selezione", false, Action::Clear),
-                    ("Elimina", selected, Action::Cmd("delete")),
+                    (crate::language::tr("Taglia"), selected, Action::Cmd("cut")),
+                    (crate::language::tr("Copia"), selected, Action::Copy),
+                    (
+                        crate::language::tr("Incolla"),
+                        self.clip.is_some(),
+                        Action::Paste,
+                    ),
+                    (
+                        crate::language::tr("Stampa selezione"),
+                        false,
+                        Action::Clear,
+                    ),
+                    (
+                        crate::language::tr("Elimina"),
+                        selected,
+                        Action::Cmd("delete"),
+                    ),
                 ] {
                     if ui.add_enabled(ok, Button::new(txt)).clicked() {
                         *action = Some(cmd);
@@ -1710,12 +1765,12 @@ impl Studio {
                 ui.separator();
                 let editable = selected && self.modify && !view.read_only;
                 ui.add_enabled_ui(editable, |ui| {
-                    ui.menu_button("Ordina oggetti", |ui| {
+                    ui.menu_button(crate::language::tr("Ordina oggetti"), |ui| {
                         for (title, cmd) in [
-                            ("Porta in primo piano", "order-front"),
-                            ("Porta avanti", "order-forward"),
-                            ("Porta indietro", "order-backward"),
-                            ("Porta in secondo piano", "order-back"),
+                            (crate::language::tr("Porta in primo piano"), "order-front"),
+                            (crate::language::tr("Porta avanti"), "order-forward"),
+                            (crate::language::tr("Porta indietro"), "order-backward"),
+                            (crate::language::tr("Porta in secondo piano"), "order-back"),
                         ] {
                             if ui.button(title).clicked() {
                                 *action = Some(Action::Cmd(cmd));
@@ -1724,9 +1779,9 @@ impl Studio {
                         }
                     });
                     let (title, cmd) = if self.selected.as_ref().is_some_and(|s| s.is_group()) {
-                        ("Separa oggetti", "ungroup-objects")
+                        (crate::language::tr("Separa oggetti"), "ungroup-objects")
                     } else {
-                        ("Raggruppare oggetti", "group-objects")
+                        (crate::language::tr("Raggruppare oggetti"), "group-objects")
                     };
                     if ui
                         .add_enabled(
@@ -1739,9 +1794,12 @@ impl Studio {
                         ui.close();
                     }
                 });
-                for s in ["Allinea oggetti", "Capovolgi"] {
+                for s in [
+                    crate::language::tr("Allinea oggetti"),
+                    crate::language::tr("Capovolgi"),
+                ] {
                     ui.add_enabled(false, Button::new(s))
-                        .on_hover_text("Funzione da sviluppare");
+                        .on_hover_text(crate::language::tr("Funzione da sviluppare"));
                 }
             });
         }

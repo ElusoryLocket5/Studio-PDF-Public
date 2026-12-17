@@ -81,13 +81,16 @@ impl Edit {
                                 && line.indices[0] == index
                                 && line.text == saved.old
                         })
-                        .ok_or("I frammenti della riga non corrispondono alla bozza.")?;
+                        .ok_or(crate::language::tr(
+                            "I frammenti della riga non corrispondono alla bozza.",
+                        ))?;
                     fragments = Self::parts(&line, &preview.items, &mut geometry)?;
                 } else if !matches!(preview.items.get(index).map(|item| &item.kind), Some(Kind::Text(text)) if text == &saved.old)
                 {
-                    return Err(
-                        "La riga della bozza non corrisponde alla sessione conservata.".into(),
-                    );
+                    return Err(crate::language::tr(
+                        "La riga della bozza non corrisponde alla sessione conservata.",
+                    )
+                    .into());
                 }
                 (
                     EditAt::Existing(index),
@@ -100,7 +103,7 @@ impl Edit {
                     .iter()
                     .all(|value| value.is_finite() && value.abs() < 100_000.)
                 {
-                    return Err("Posizione della bozza non valida.".into());
+                    return Err(crate::language::tr("Posizione della bozza non valida.").into());
                 }
                 let style = saved.original_style.restore()?;
                 (
@@ -122,13 +125,16 @@ impl Edit {
                 || !options.valid_runs(saved.new.chars().count())
                 || options.following.len() > 127
             {
-                return Err("Dimensioni del paragrafo non valide nella bozza.".into());
+                return Err(crate::language::tr(
+                    "Dimensioni del paragrafo non valide nella bozza.",
+                )
+                .into());
             }
             if !options.following.is_empty() {
                 let preview = engine.preview(doc.history.current(), doc.page)?;
                 if !matches!(at,EditAt::Existing(_)) || options.following.iter().any(|(i,s)|
                    !matches!(preview.items.get(*i).map(|o|&o.kind), Some(Kind::Text(t)) if t==s)) {
-                    return Err("Le righe del paragrafo non corrispondono alla bozza.".into());
+                    return Err(crate::language::tr("Le righe del paragrafo non corrispondono alla bozza.").into());
                 }
             }
             edit.paragraph = Some(options.clone());
@@ -165,7 +171,7 @@ impl Edit {
         for (pos, &i) in line.indices.iter().enumerate() {
             let item = &items[i];
             let Kind::Text(s) = &item.kind else {
-                return Err("Riga non disponibile.".into());
+                return Err(crate::language::tr("Riga non disponibile.").into());
             };
             parts.push((i, s.clone()));
             let x = item.bounds[0];
@@ -327,7 +333,7 @@ impl Edit {
                     engine
                         .object_count(&bytes, page)?
                         .checked_sub(1)
-                        .ok_or("Riga assente.")?
+                        .ok_or(crate::language::tr("Riga assente."))?
                 };
                 (bytes, index)
             }
@@ -336,7 +342,7 @@ impl Edit {
                 let index = engine
                     .object_count(&bytes, page)?
                     .checked_sub(1)
-                    .ok_or("Riga assente.")?;
+                    .ok_or(crate::language::tr("Riga assente."))?;
                 (bytes, index)
             }
         };
@@ -393,7 +399,7 @@ impl Edit {
                     let unavailable = studio_pdf::fonts::installed()
                         .get(id as usize)
                         .and_then(|f| f.unavailable);
-                    if !message.starts_with("Font incorporato incompleto.")
+                    if !message.starts_with(crate::language::tr("Font incorporato incompleto."))
                         && unavailable != Some(message.as_str())
                     {
                         return Err(err);
@@ -897,7 +903,7 @@ impl Edit {
         let width = (bounds.width() - 36.).clamp(240., 380.);
         let frame = preferences::frame(ctx, Frame::window(&ctx.style()));
         let mut sheet = lens::Sheet::new(ctx, frame);
-        let window = Window::new("Modifica testo")
+        let window = Window::new(crate::language::tr("Modifica testo"))
             .id(Id::new("editor-blocco"))
             .title_bar(false)
             .frame(sheet.frame)
@@ -907,8 +913,11 @@ impl Edit {
             .show(ctx, |ui| {
                 sheet.begin(ui);
                 ui.set_width(width);
-                preferences::heading(ui, "Modifica testo", false);
-                preferences::hint(ui, "Invio aggiunge una riga. Esc annulla le modifiche.");
+                preferences::heading(ui, crate::language::tr("Modifica testo"), false);
+                preferences::hint(
+                    ui,
+                    crate::language::tr("Invio aggiunge una riga. Esc annulla le modifiche."),
+                );
                 let response = ScrollArea::vertical()
                     .id_salt("blocco-testo")
                     .max_height(210.)
@@ -942,14 +951,14 @@ impl Edit {
                     if ui
                         .add_enabled(
                             self.problem().is_none() && !self.new.trim().is_empty(),
-                            Button::new(RichText::new("Applica").color(WHITE))
+                            Button::new(RichText::new(crate::language::tr("Applica")).color(WHITE))
                                 .fill(appearance::primary(ctx)),
                         )
                         .clicked()
                     {
                         *action = Some(Action::Replace);
                     }
-                    if ui.button("Annulla").clicked() {
+                    if ui.button(crate::language::tr("Annulla")).clicked() {
                         *action = Some(Action::Clear);
                     }
                 });
@@ -983,7 +992,7 @@ impl Edit {
         let original_width = options.width;
         let frame = preferences::frame(ctx, Frame::window(&ctx.style()));
         let mut sheet = lens::Sheet::new(ctx, frame);
-        let window = Window::new("Paragrafo")
+        let window = Window::new(crate::language::tr("Paragrafo"))
             .title_bar(false)
             .id(Id::new("editor-paragrafo"))
             .frame(sheet.frame)
@@ -995,8 +1004,11 @@ impl Edit {
             .show(ctx, |ui| {
                 sheet.begin(ui);
                 ui.set_width(width);
-                preferences::heading(ui, "Paragrafo", false);
-                preferences::hint(ui, "Seleziona le parole e usa la barra Carattere.");
+                preferences::heading(ui, crate::language::tr("Paragrafo"), false);
+                preferences::hint(
+                    ui,
+                    crate::language::tr("Seleziona le parole e usa la barra Carattere."),
+                );
                 let previous = (!options.spans.is_empty()).then(|| self.new.clone());
                 let output = ScrollArea::vertical()
                     .id_salt("testo-paragrafo-scroll")
@@ -1008,7 +1020,7 @@ impl Edit {
                             .desired_width(f32::INFINITY)
                             .desired_rows(5)
                             .font(FontId::proportional(15.))
-                            .hint_text("Invio inserisce una nuova riga")
+                            .hint_text(crate::language::tr("Invio inserisce una nuova riga"))
                             .show(ui)
                     })
                     .inner;
@@ -1058,15 +1070,17 @@ impl Edit {
                 if !cfg!(test) && context_click(&response) {
                     use native_menu::MenuEntry;
                     native_menu::popup_text_at_cursor(&[
-                        MenuEntry::item("Taglia", "cut", true),
-                        MenuEntry::item("Copia", "copy", true),
-                        MenuEntry::item("Incolla", "paste", true),
+                        MenuEntry::item(crate::language::tr("Taglia"), "cut", true),
+                        MenuEntry::item(crate::language::tr("Copia"), "copy", true),
+                        MenuEntry::item(crate::language::tr("Incolla"), "paste", true),
                         MenuEntry::Separator,
-                        MenuEntry::item("Seleziona tutto", "selectall", true),
+                        MenuEntry::item(crate::language::tr("Seleziona tutto"), "selectall", true),
                     ]);
                 }
                 if let Some((index, text)) = next {
-                    let add = ui.button("Includi la riga seguente").on_hover_text(text);
+                    let add = ui
+                        .button(crate::language::tr("Includi la riga seguente"))
+                        .on_hover_text(text);
                     #[cfg(test)]
                     interaction::record(ui, "paragrafo-unisci", add.rect);
                     if add.clicked() {
@@ -1081,12 +1095,18 @@ impl Edit {
                 }
                 if !options.following.is_empty() {
                     let count = 1 + options.following.len();
-                    ui.small(format!("{count} righe incluse nel paragrafo."));
+                    ui.small(if crate::language::english() {
+                        format!("{count} lines included in the paragraph.")
+                    } else {
+                        format!("{count} righe incluse nel paragrafo.")
+                    });
                 }
                 ui.separator();
                 paragraph_controls(ui, options, limit);
                 if overlap {
-                    let hint = "Nella colonna c’è altro testo. Verifica le sovrapposizioni.";
+                    let hint = crate::language::tr(
+                        "Nella colonna c’è altro testo. Verifica le sovrapposizioni.",
+                    );
                     ui.colored_label(
                         if ui.visuals().dark_mode {
                             ui.visuals().warn_fg_color
@@ -1097,23 +1117,30 @@ impl Edit {
                     );
                 } else {
                     if let Some(range) = &self.selection {
-                        ui.small(format!("Stile su {} caratteri selezionati.", range.len()));
+                        ui.small(if crate::language::english() {
+                            format!("Style applied to {} selected characters.", range.len())
+                        } else {
+                            format!("Stile su {} caratteri selezionati.", range.len())
+                        });
                     } else {
-                        ui.small("Senza selezione lo stile si applica al paragrafo.");
+                        ui.small(crate::language::tr(
+                            "Senza selezione lo stile si applica al paragrafo.",
+                        ));
                     }
                 }
                 ui.separator();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let valid = self.draft.as_ref().is_none_or(|d| d.rendered.is_ok());
-                    let confirm = Button::new(RichText::new("Applica").color(WHITE))
-                        .fill(appearance::primary(ui.ctx()));
+                    let confirm =
+                        Button::new(RichText::new(crate::language::tr("Applica")).color(WHITE))
+                            .fill(appearance::primary(ui.ctx()));
                     let apply = ui.add_enabled(valid && !self.new.trim().is_empty(), confirm);
                     #[cfg(test)]
                     interaction::record(ui, "paragrafo-applica", apply.rect);
                     if apply.clicked() {
                         *action = Some(Action::Replace);
                     }
-                    if ui.button("Annulla").clicked() {
+                    if ui.button(crate::language::tr("Annulla")).clicked() {
                         *action = Some(Action::Clear);
                     }
                     let single = options.spans.is_empty()
@@ -1121,7 +1148,7 @@ impl Edit {
                         && options.indent + options.first_indent + options.right_indent == 0.
                         && options.following.is_empty()
                         && !self.new.contains('\n');
-                    if single && ui.button("Riga singola").clicked() {
+                    if single && ui.button(crate::language::tr("Riga singola")).clicked() {
                         open = false;
                     }
                 });
@@ -1159,7 +1186,7 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
     Grid::new("misure-paragrafo")
         .spacing(vec2(14., 8.))
         .show(ui, |ui| {
-            ui.label("Larghezza");
+            ui.label(crate::language::tr("Larghezza"));
             ui.horizontal(|ui| {
                 ui.add(
                     DragValue::new(&mut options.width)
@@ -1168,12 +1195,12 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
                         .range(4.0..=limit)
                         .suffix(" pt"),
                 );
-                if ui.button("Fino al bordo").clicked() {
+                if ui.button(crate::language::tr("Fino al bordo")).clicked() {
                     options.width = limit;
                 }
             });
             ui.end_row();
-            ui.label("Interlinea");
+            ui.label(crate::language::tr("Interlinea"));
             ui.add(
                 DragValue::new(&mut options.spacing)
                     .speed(0.01)
@@ -1185,21 +1212,21 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
         });
     ui.horizontal_wrapped(|ui| {
         for (value, label) in [
-            (Alignment::Left, "Sinistra"),
-            (Alignment::Center, "Centro"),
-            (Alignment::Right, "Destra"),
-            (Alignment::Justify, "Giustificato"),
+            (Alignment::Left, crate::language::tr("Sinistra")),
+            (Alignment::Center, crate::language::tr("Centro")),
+            (Alignment::Right, crate::language::tr("Destra")),
+            (Alignment::Justify, crate::language::tr("Giustificato")),
         ] {
             ui.selectable_value(&mut options.alignment, value, label);
         }
     });
 
-    ui.collapsing("Rientri ed elenchi", |ui| {
+    ui.collapsing(crate::language::tr("Rientri ed elenchi"), |ui| {
         Grid::new("rientri-paragrafo").show(ui, |ui| {
             for (name, value) in [
-                ("Sinistro", &mut options.indent),
-                ("Destro", &mut options.right_indent),
-                ("Prima riga", &mut options.first_indent),
+                (crate::language::tr("Sinistro"), &mut options.indent),
+                (crate::language::tr("Destro"), &mut options.right_indent),
+                (crate::language::tr("Prima riga"), &mut options.first_indent),
             ] {
                 ui.label(name);
                 ui.add(
@@ -1214,20 +1241,22 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
         });
         ui.horizontal_wrapped(|ui| {
             for (value, name) in [
-                (ListKind::None, "Nessuno"),
-                (ListKind::Bullet, "Punti"),
-                (ListKind::Number, "Numeri"),
+                (ListKind::None, crate::language::tr("Nessuno")),
+                (ListKind::Bullet, crate::language::tr("Punti")),
+                (ListKind::Number, crate::language::tr("Numeri")),
             ] {
                 ui.selectable_value(&mut options.list, value, name);
             }
         });
-        ui.small("Invio inizia una voce. Il testo va a capo automaticamente.");
+        ui.small(crate::language::tr(
+            "Invio inizia una voce. Il testo va a capo automaticamente.",
+        ));
     });
-    ui.collapsing("Spaziatura tra paragrafi", |ui| {
+    ui.collapsing(crate::language::tr("Spaziatura tra paragrafi"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (name, value) in [
-                ("Prima", &mut options.space_before),
-                ("Dopo", &mut options.space_after),
+                (crate::language::tr("Prima"), &mut options.space_before),
+                (crate::language::tr("Dopo"), &mut options.space_after),
             ] {
                 ui.label(name);
                 ui.add(
@@ -1239,6 +1268,8 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
                 );
             }
         });
-        ui.small("Invio separa i paragrafi. Le righe a capo automatico conservano l’interlinea.");
+        ui.small(crate::language::tr(
+            "Invio separa i paragrafi. Le righe a capo automatico conservano l’interlinea.",
+        ));
     });
 }

@@ -38,7 +38,7 @@ impl Studio {
             .as_ref()
             .filter(|v| self.modify && !v.read_only)
             .and_then(|v| v.graphics.get(index))
-            .ok_or_else(|| "Seleziona un elemento modificabile.".into())
+            .ok_or_else(|| crate::language::tr("Seleziona un elemento modificabile.").into())
     }
 
     pub(super) fn pick_graphic(&mut self, ctx: &Context, index: usize, open: bool) -> Result<()> {
@@ -58,7 +58,10 @@ impl Studio {
             original,
             color: original,
         });
-        self.status = "Trascina per spostare o fai doppio clic per aprire l’editor foto.".into();
+        self.status = crate::language::tr(
+            "Trascina per spostare o fai doppio clic per aprire l’editor foto.",
+        )
+        .into();
         if open {
             self.open_photo_editor(ctx)?;
         }
@@ -82,7 +85,7 @@ impl Studio {
         self.change(
             ctx,
             next,
-            "Grafica modificata. Annulla ripristina l’originale.",
+            crate::language::tr("Grafica modificata. Annulla ripristina l’originale."),
         )?;
         if matches!(edit, GraphicEdit::Photo(_)) {
             // La sostituzione è già stata verificata dal motore. Un eventuale
@@ -118,10 +121,12 @@ impl Studio {
         };
         let name = match g.kind {
             GraphicKind::Logo => "logo",
-            GraphicKind::Badge if matches!(view.items[g.indices[0]].kind, Kind::Other) => "bollino",
-            GraphicKind::Badge => "icona",
-            GraphicKind::Background => "sfondo",
-            GraphicKind::Shape => "forma",
+            GraphicKind::Badge if matches!(view.items[g.indices[0]].kind, Kind::Other) => {
+                crate::language::tr("bollino")
+            }
+            GraphicKind::Badge => crate::language::tr("icona"),
+            GraphicKind::Background => crate::language::tr("sfondo"),
+            GraphicKind::Shape => crate::language::tr("forma"),
         };
         let reveal = appearance::transition(ctx, "photo", view.items.len() + 1 + panel.index);
         let side=SidePanel::right("modifica-immagine")
@@ -134,20 +139,20 @@ impl Studio {
                 ui.multiply_opacity(0.60+0.40*reveal);
                 ui.spacing_mut().item_spacing.y=9.;
                 ui.horizontal(|ui|{
-                    ui.label(RichText::new(format!("Modifica {name}")).strong().size(16.));
+                    ui.label(RichText::new(if crate::language::english() { format!("Edit {name}") } else { format!("Modifica {name}") }).strong().size(16.));
                     ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                        if ui.small_button("×").on_hover_text("Deseleziona").clicked(){*act=Some(Action::Clear);}
+                        if ui.small_button("×").on_hover_text(crate::language::tr("Deseleziona")).clicked(){*act=Some(Action::Clear);}
                     });
                 });
                 ui.separator();
                 ScrollArea::vertical().show(ui,|ui|{
                     if !panel.colors.is_empty(){
                         if g.kind==GraphicKind::Background{
-                            ui.small("La foto può coprire lo sfondo o prenderne la tinta. Per togliere lo sfondo dentro la foto, apri l’editor della foto e scegli «Rimuovi sfondo automaticamente».");
+                            ui.small(crate::language::tr("La foto può coprire lo sfondo o prenderne la tinta. Per togliere lo sfondo dentro la foto, apri l’editor della foto e scegli «Rimuovi sfondo automaticamente»."));
                         }
-                        ui.strong("Colore della grafica");
+                        ui.strong(crate::language::tr("Colore della grafica"));
                         if panel.colors.len()>1{
-                            ui.label("Scegli il colore da sostituire");
+                            ui.label(crate::language::tr("Scegli il colore da sostituire"));
                             ui.horizontal_wrapped(|ui|{
                                 for &rgb in &panel.colors {
                                     let [r,g,b]=rgb;
@@ -158,28 +163,28 @@ impl Studio {
                             });
                         }
                         ui.horizontal(|ui|{
-                            ui.label("Nuovo colore");
-                            formatting::color_field(ui, &mut panel.color, "Colore della grafica");
+                            ui.label(crate::language::tr("Nuovo colore"));
+                            formatting::color_field(ui, &mut panel.color, crate::language::tr("Colore della grafica"));
                         });
-                        let apply=ui.add_enabled(panel.color!=panel.original,Button::new("Applica colore"));
+                        let apply=ui.add_enabled(panel.color!=panel.original,Button::new(crate::language::tr("Applica colore")));
                         #[cfg(test)] interaction::record(ui,"Applica colore",apply.rect);
                         if apply.clicked(){*act=Some(Action::GraphicColor(panel.original,panel.color));}
                         ui.add_space(5.);
                         ui.separator();
                     }
-                    ui.strong("Ritocco");
-                    let photo=ui.button("Apri editor foto…");
+                    ui.strong(crate::language::tr("Ritocco"));
+                    let photo=ui.button(crate::language::tr("Apri editor foto…"));
                     #[cfg(test)] interaction::record(ui,"Apri editor foto",photo.rect);
                     if photo.clicked(){*act=Some(Action::PhotoOpen);}
-                    ui.small("Applicare un ritocco converte solo questo elemento in immagine. Il cambio colore conserva i tracciati.");
+                    ui.small(crate::language::tr("Applicare un ritocco converte solo questo elemento in immagine. Il cambio colore conserva i tracciati."));
                     ui.add_space(5.);
                     ui.separator();
                     if g.kind==GraphicKind::Background {
                         if let Some(i)=g.indices.last().map(|n|n+1).filter(|&i|view.items.get(i).is_some_and(|o|matches!(o.kind,Kind::Image))) {
-                            if ui.button("Torna alla foto").clicked(){*act=Some(Action::Pick(i,false));}
+                            if ui.button(crate::language::tr("Torna alla foto")).clicked(){*act=Some(Action::Pick(i,false));}
                         }
                     }
-                    if ui.button(format!("Elimina {name}")).clicked(){*act=Some(Action::Cmd("delete"));}
+                    if ui.button(if crate::language::english() { format!("Delete {name}") } else { format!("Elimina {name}") }).clicked(){*act=Some(Action::Cmd("delete"));}
                 });
             });
         appearance::record_region(ctx, side.response.rect, 0., glass::Role::Sidebar);

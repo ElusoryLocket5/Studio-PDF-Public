@@ -328,7 +328,9 @@ pub const HELP: &[(&str, &str)] = &[
     ),
 ];
 pub fn help(cmd: &str) -> &'static str {
-    HELP.iter()
-        .find(|(k, _)| *k == cmd)
-        .map_or("Trascina un riquadro sulla pagina.", |(_, s)| s)
+    crate::language::tr(
+        HELP.iter()
+            .find(|(k, _)| *k == cmd)
+            .map_or("Trascina un riquadro sulla pagina.", |(_, s)| s),
+    )
 }

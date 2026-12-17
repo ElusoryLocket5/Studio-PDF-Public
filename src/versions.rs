@@ -83,10 +83,28 @@ impl Entry {
     fn stamp(&self) -> String {
         let mins = now().saturating_sub(self.time) / 60_000_000_000;
         match mins {
-            0 => "Meno di un minuto fa".to_owned(),
-            1..=59 => format!("{mins} min fa"),
-            60..=1439 => format!("{} h {} min fa", mins / 60, mins % 60),
-            _ => format!("{} h fa", mins / 60),
+            0 => crate::language::tr("Meno di un minuto fa").to_owned(),
+            1..=59 => {
+                if crate::language::english() {
+                    format!("{mins} min ago")
+                } else {
+                    format!("{mins} min fa")
+                }
+            }
+            60..=1439 => {
+                if crate::language::english() {
+                    format!("{} hr {} min ago", mins / 60, mins % 60)
+                } else {
+                    format!("{} h {} min fa", mins / 60, mins % 60)
+                }
+            }
+            _ => {
+                if crate::language::english() {
+                    format!("{} hr ago", mins / 60)
+                } else {
+                    format!("{} h fa", mins / 60)
+                }
+            }
         }
     }
 
@@ -124,7 +142,11 @@ impl Archive {
             ..Self::default()
         };
         if let Err(error) = archive.initialize() {
-            archive.message = format!("Cronologia non disponibile. {error}");
+            archive.message = if crate::language::english() {
+                format!("Version history is unavailable. {error}")
+            } else {
+                format!("Cronologia non disponibile. {error}")
+            };
         }
         archive
     }
@@ -134,7 +156,11 @@ impl Archive {
         if !private_exists(root)? {
             return Ok(());
         }
-        secure_existing(root.parent().ok_or("Percorso non valido.")?, true)?;
+        secure_existing(
+            root.parent()
+                .ok_or(crate::language::tr("Percorso non valido."))?,
+            true,
+        )?;
         secure_existing(root, true)?;
         self.check()?;
         secure_existing(&root.join(SWITCH), false)?;
@@ -150,12 +176,16 @@ impl Archive {
     fn root(&self) -> Result<&Path> {
         self.root
             .as_deref()
-            .ok_or_else(|| "Cronologia non disponibile.".into())
+            .ok_or_else(|| crate::language::tr("Cronologia non disponibile.").into())
     }
 
     fn check(&self) -> Result<()> {
         let root = self.root()?;
-        private_metadata(root.parent().ok_or("Percorso non valido.")?, true)?;
+        private_metadata(
+            root.parent()
+                .ok_or(crate::language::tr("Percorso non valido."))?,
+            true,
+        )?;
         private_metadata(root, true)?;
         Ok(())
     }
@@ -168,7 +198,10 @@ impl Archive {
     fn enable(&mut self, value: bool) -> Result<()> {
         let root = self.root()?;
         if value {
-            create_private_directory(root.parent().ok_or("Percorso non valido.")?)?;
+            create_private_directory(
+                root.parent()
+                    .ok_or(crate::language::tr("Percorso non valido."))?,
+            )?;
             create_private_directory(root)?;
         }
         self.check()?;
@@ -244,7 +277,10 @@ impl Archive {
             fs::remove_file(entry.path)?;
         }
         if skipped {
-            return Err("Alcuni elementi non hanno permessi sicuri e sono stati ignorati.".into());
+            return Err(crate::language::tr(
+                "Alcuni elementi non hanno permessi sicuri e sono stati ignorati.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -256,10 +292,10 @@ impl Archive {
         }
         self.check()?;
         if !self.has_consent()? {
-            return Err("Cronologia disattivata.".into());
+            return Err(crate::language::tr("Cronologia disattivata.").into());
         }
         if old.len() as u64 > MAX_FILE {
-            return Err("La versione precedente supera 64 MiB.".into());
+            return Err(crate::language::tr("La versione precedente supera 64 MiB.").into());
         }
         let key = digest(path.as_os_str().as_encoded_bytes());
         let filename = format!("{key}-{:020}-{}-{}.pdf", now(), digest(old), digest(new));
@@ -304,69 +340,84 @@ impl Archive {
     fn read(&self, entry: &Entry) -> Result<Snapshot> {
         self.check()?;
         if entry.path.parent() != Some(self.root()?) {
-            return Err("Versione non valida.".into());
+            return Err(crate::language::tr("Versione non valida.").into());
         }
         let bytes = read_private(&entry.path, MAX_FILE)?;
         if digest(&bytes) != entry.before {
-            return Err("Questa versione è incompleta o è stata alterata.".into());
+            return Err(
+                crate::language::tr("Questa versione è incompleta o è stata alterata.").into(),
+            );
         }
         Ok(bytes.into())
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui) {
-        workflows::section_title(ui, "Cronologia locale");
+        workflows::section_title(ui, crate::language::tr("Cronologia locale"));
         let mut enabled = self.enabled;
         if ui
             .add_enabled_ui(self.root.is_some(), |ui| {
                 preferences::check(
                     ui,
                     &mut enabled,
-                    "Conserva le versioni salvate su questo Mac",
+                    crate::language::tr("Conserva le versioni salvate su questo Mac"),
                 )
             })
             .inner
             .changed()
         {
             self.message = match self.enable(enabled) {
-                Ok(()) if enabled => {
-                    "La cronologia inizierà al prossimo salvataggio sullo stesso file.".into()
-                }
-                Ok(()) => {
-                    "Registrazione disattivata. Puoi eliminare le copie esistenti qui sotto.".into()
-                }
+                Ok(()) if enabled => crate::language::tr(
+                    "La cronologia inizierà al prossimo salvataggio sullo stesso file.",
+                )
+                .into(),
+                Ok(()) => crate::language::tr(
+                    "Registrazione disattivata. Puoi eliminare le copie esistenti qui sotto.",
+                )
+                .into(),
                 Err(error) => error.to_string(),
             };
         }
-        preferences::hint(ui,"Le copie restano sul Mac senza cifratura aggiuntiva. Studio PDF conserva fino a 10 versioni per PDF e 50 in totale (64 MiB per copia, 256 MiB complessivi).");
+        preferences::hint(ui,crate::language::tr("Le copie restano sul Mac senza cifratura aggiuntiva. Studio PDF conserva fino a 10 versioni per PDF e 50 in totale (64 MiB per copia, 256 MiB complessivi)."));
         preferences::hint(
             ui,
-            "Le copie più vecchie di 30 giorni vengono eliminate all’avvio o al salvataggio.",
+            crate::language::tr(
+                "Le copie più vecchie di 30 giorni vengono eliminate all’avvio o al salvataggio.",
+            ),
         );
         ui.separator();
         if self.confirm {
-            ui.label(
+            ui.label(crate::language::tr(
                 "Eliminare tutte le versioni conservate? I PDF originali resteranno invariati.",
-            );
+            ));
             ui.horizontal(|ui| {
-                if ui.button("Annulla").clicked() {
+                if ui.button(crate::language::tr("Annulla")).clicked() {
                     self.confirm = false;
                 }
                 if ui
                     .button(
-                        RichText::new("Elimina versioni")
+                        RichText::new(crate::language::tr("Elimina versioni"))
                             .color(appearance::ui_color(ui.ctx(), RED)),
                     )
                     .clicked()
                 {
                     self.confirm = false;
                     self.message = match self.clear() {
-                        Ok(()) => "Cronologia eliminata.".into(),
-                        Err(error) => format!("Eliminazione incompleta. {error}"),
+                        Ok(()) => crate::language::tr("Cronologia eliminata.").into(),
+                        Err(error) => {
+                            if crate::language::english() {
+                                format!("Some versions could not be deleted. {error}")
+                            } else {
+                                format!("Eliminazione incompleta. {error}")
+                            }
+                        }
                     };
                 }
             });
         } else if ui
-            .add_enabled(self.root.is_some(), Button::new("Elimina cronologia…"))
+            .add_enabled(
+                self.root.is_some(),
+                Button::new(crate::language::tr("Elimina cronologia…")),
+            )
             .clicked()
         {
             self.confirm = true;
@@ -388,18 +439,22 @@ pub(super) fn list_ui(ui: &mut Ui, d: &mut Dialog) {
 impl Studio {
     pub(super) fn show_versions(&mut self) -> Result<()> {
         let doc = self.current();
-        let mut dialog = Dialog::new("versions", "Versioni precedenti", "");
+        let mut dialog = Dialog::new("versions", crate::language::tr("Versioni precedenti"), "");
         if let Some(path) = doc.path.as_deref().filter(|_| !doc.locked) {
             dialog.extra.versions = self.versions.list(path, &doc.saved)?;
         }
         dialog.text = if !dialog.extra.versions.is_empty() {
-            format!("{}\nDalla più recente. La versione scelta si aprirà in una nuova scheda, senza cambiare il documento corrente.",doc.name)
+            if crate::language::english() {
+                format!("{}\nNewest first. The selected version will open in a new tab and leave the current document unchanged.",doc.name)
+            } else {
+                format!("{}\nDalla più recente. La versione scelta si aprirà in una nuova scheda, senza cambiare il documento corrente.",doc.name)
+            }
         } else if doc.locked {
-            "La cronologia non è disponibile per documenti protetti.".into()
+            crate::language::tr("La cronologia non è disponibile per documenti protetti.").into()
         } else if !self.versions.enabled {
-            "Nessuna versione disponibile. Attiva la cronologia in Impostazioni per i prossimi salvataggi.".into()
+            crate::language::tr("Nessuna versione disponibile. Attiva la cronologia in Impostazioni per i prossimi salvataggi.").into()
         } else {
-            "Nessuna versione disponibile. La cronologia conserva il PDF precedente quando salvi le modifiche sullo stesso file.".into()
+            crate::language::tr("Nessuna versione disponibile. La cronologia conserva il PDF precedente quando salvi le modifiche sullo stesso file.").into()
         };
         self.ui.dialog = Some(dialog);
         Ok(())
@@ -407,7 +462,10 @@ impl Studio {
 
     pub(super) fn open_previous(&mut self, ctx: &Context, entry: &Entry) -> Result<()> {
         let doc = self.current();
-        let path = doc.path.as_deref().ok_or("Documento non disponibile.")?;
+        let path = doc
+            .path
+            .as_deref()
+            .ok_or(crate::language::tr("Documento non disponibile."))?;
         if doc.locked
             || !self
                 .versions
@@ -415,9 +473,15 @@ impl Studio {
                 .iter()
                 .any(|e| e.path == entry.path)
         {
-            return Err("Documento cambiato. Riapri Versioni precedenti.".into());
+            return Err(
+                crate::language::tr("Documento cambiato. Riapri Versioni precedenti.").into(),
+            );
         }
-        let name = format!("{} - versione precedente", doc.name);
+        let name = if crate::language::english() {
+            format!("{} - previous version", doc.name)
+        } else {
+            format!("{} - versione precedente", doc.name)
+        };
         let bytes = self.versions.read(entry)?;
         self.open_generated(ctx, &name, bytes)
     }

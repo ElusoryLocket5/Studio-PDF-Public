@@ -61,7 +61,9 @@ pub(super) fn save(d: &Dialog, directory: &Path) -> Result<()> {
     let mut store = d.extra.store.clone();
     let p = &mut store.profile;
     if p.mode != 0 && p.name.trim().is_empty() {
-        return Err("Indica il nome per conservare la firma su questo Mac.".into());
+        return Err(
+            crate::language::tr("Indica il nome per conservare la firma su questo Mac.").into(),
+        );
     }
     p.validate()?;
     // Non archiviare una foto provvisoria o tratti scartati cambiando metodo.
@@ -79,7 +81,7 @@ pub(super) fn save(d: &Dialog, directory: &Path) -> Result<()> {
 fn source_for_preview(image: DynamicImage) -> Result<DynamicImage> {
     let (w, h) = (image.width(), image.height());
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 80_000_000 {
-        return Err("Dimensioni della firma non supportate.".into());
+        return Err(crate::language::tr("Dimensioni della firma non supportate.").into());
     }
     Ok(if w.max(h) > 1800 {
         image.thumbnail(1800, 1800)
@@ -149,7 +151,10 @@ fn processed(source: &DynamicImage, options: Options, color: [u8; 3]) -> Result<
         }
     }
     if r <= l || t <= b {
-        return Err("Nessun tratto visibile. Prova con più contrasto o conserva lo sfondo.".into());
+        return Err(crate::language::tr(
+            "Nessun tratto visibile. Prova con più contrasto o conserva lo sfondo.",
+        )
+        .into());
     }
     let mut result = DynamicImage::ImageRgba8(img);
     if options.trim {
@@ -175,7 +180,7 @@ fn encode(mut image: DynamicImage) -> Result<Vec<u8>> {
         }
         let side = image.width().max(image.height()) * 3 / 4;
         if side < 256 {
-            return Err("Immagine di firma troppo grande.".into());
+            return Err(crate::language::tr("Immagine di firma troppo grande.").into());
         }
         image = image.thumbnail(side, side);
     }
@@ -194,7 +199,7 @@ fn prepare_image(
 
 pub(super) fn received(d: &mut Dialog, ctx: &Context, image: DynamicImage) -> Result<()> {
     if !matches!(d.cmd, "quick-signature" | "my_signature") {
-        return Err("Finestra Firma non disponibile.".into());
+        return Err(crate::language::tr("Finestra Firma non disponibile.").into());
     }
     let source = source_for_preview(image)?;
     let color = d.extra.store.profile.color;
@@ -221,7 +226,7 @@ pub(super) fn received(d: &mut Dialog, ctx: &Context, image: DynamicImage) -> Re
 
 pub(super) fn command(d: &mut Dialog, ctx: &Context, cmd: &str, directory: &Path) -> Result<()> {
     if !matches!(d.cmd, "quick-signature" | "my_signature") {
-        return Err("Apri prima la finestra Firma.".into());
+        return Err(crate::language::tr("Apri prima la finestra Firma.").into());
     }
     let state = &mut d.extra.signature;
     match cmd {
@@ -233,7 +238,8 @@ pub(super) fn command(d: &mut Dialog, ctx: &Context, cmd: &str, directory: &Path
             d.extra.preview = None;
             d.extra.signature = State::default();
             d.extra.signature.notice =
-                "Profilo rimosso da questo Mac. I PDF restano invariati.".into();
+                crate::language::tr("Profilo rimosso da questo Mac. I PDF restano invariati.")
+                    .into();
         }
         "signature_image" => {
             state.invalidate();
@@ -250,7 +256,7 @@ pub(super) fn command(d: &mut Dialog, ctx: &Context, cmd: &str, directory: &Path
                     .map_err(|e| studio_pdf::Incident::SignatureCapture.classify(e))?;
             }
         }
-        _ => return Err("Comando di firma non disponibile.".into()),
+        _ => return Err(crate::language::tr("Comando di firma non disponibile.").into()),
     }
     Ok(())
 }
@@ -266,7 +272,7 @@ fn pen(p: &Profile) -> f32 {
 #[cfg(any(test, target_os = "macos"))]
 fn set_ink(p: &mut Profile, state: &mut State, strokes: Vec<Vec<[f32; 2]>>) -> Result<()> {
     let capture = Profile {
-        name: "Anteprima".into(),
+        name: crate::language::tr("Anteprima").into(),
         strokes,
         mode: 1,
         aspect: 3.,
@@ -451,7 +457,7 @@ fn draw_pad(ui: &mut Ui, p: &mut Profile, state: &mut State) {
                         break;
                     }
                     if count>=20_000 {
-                        state.notice="Hai raggiunto il limite del disegno. Annulla l’ultimo tratto per continuare.".into();
+                        state.notice=crate::language::tr("Hai raggiunto il limite del disegno. Annulla l’ultimo tratto per continuare.").into();
                         state.drawing=false; break;
                     }
                     if line.last()!=Some(&pt) {line.push(pt);count+=1;}
@@ -472,7 +478,7 @@ fn draw_pad(ui: &mut Ui, p: &mut Profile, state: &mut State) {
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
-            "Disegna qui con il mouse",
+            crate::language::tr("Disegna qui con il mouse"),
             FontId::proportional(14.),
             SLATE,
         );
@@ -482,19 +488,31 @@ fn draw_pad(ui: &mut Ui, p: &mut Profile, state: &mut State) {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     ui.horizontal_wrapped(|ui| {
-        if button(ui, "Annulla tratto", !p.strokes.is_empty()) {
+        if button(
+            ui,
+            crate::language::tr("Annulla tratto"),
+            !p.strokes.is_empty(),
+        ) {
             state.invalidate();
             if let Some(last) = p.strokes.pop() {
                 state.redo.push(last);
             }
         }
-        if button(ui, "Ripeti tratto", !state.redo.is_empty()) {
+        if button(
+            ui,
+            crate::language::tr("Ripeti tratto"),
+            !state.redo.is_empty(),
+        ) {
             state.invalidate();
             if let Some(last) = state.redo.pop() {
                 p.strokes.push(last);
             }
         }
-        if button(ui, "Cancella disegno", !p.strokes.is_empty()) {
+        if button(
+            ui,
+            crate::language::tr("Cancella disegno"),
+            !p.strokes.is_empty(),
+        ) {
             state.invalidate();
             state.redo.extend(p.strokes.drain(..).rev());
         }
@@ -507,37 +525,45 @@ fn image_controls(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     let mut opt = state.options;
     let old_color = p.color;
     ui.horizontal_wrapped(|ui| {
-        if button(ui, "Carica immagine…", true) {
+        if button(ui, crate::language::tr("Carica immagine…"), true) {
             *action = Some(Action::Cmd("signature_image"));
         }
         if !p.image.is_empty() {
-            if button(ui, "Ruota", true) {
+            if button(ui, crate::language::tr("Ruota"), true) {
                 opt.turns = (opt.turns + 1) % 4;
             }
-            if button(ui, "Originale", state.options != Options::default()) {
+            if button(
+                ui,
+                crate::language::tr("Originale"),
+                state.options != Options::default(),
+            ) {
                 opt = Options::default();
             }
         } else {
             preferences::hint(
                 ui,
                 if cfg!(target_os = "macos") {
-                    "PNG, JPEG o HEIC"
+                    crate::language::tr("PNG, JPEG o HEIC")
                 } else {
-                    "PNG o JPEG"
+                    crate::language::tr("PNG o JPEG")
                 },
             );
         }
     });
     if !p.image.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            preferences::check(ui, &mut opt.paper, "Rimuovi carta");
-            preferences::check(ui, &mut opt.trim, "Ritaglia margini");
-            preferences::check(ui, &mut opt.tint, "Usa colore");
+            preferences::check(ui, &mut opt.paper, crate::language::tr("Rimuovi carta"));
+            preferences::check(ui, &mut opt.trim, crate::language::tr("Ritaglia margini"));
+            preferences::check(ui, &mut opt.tint, crate::language::tr("Usa colore"));
             if opt.tint {
                 if !opt.paper {
                     opt.paper = true;
                 }
-                formatting::color_field(ui, &mut p.color, "Colore della firma");
+                formatting::color_field(
+                    ui,
+                    &mut p.color,
+                    crate::language::tr("Colore della firma"),
+                );
             }
         });
         if opt != state.options || p.color != old_color {
@@ -546,7 +572,10 @@ fn image_controls(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
                     state.source = Some(source_for_preview(::image::load_from_memory(&p.image)?)?);
                 }
                 prepare_image(
-                    state.source.as_ref().ok_or("Immagine assente.")?,
+                    state
+                        .source
+                        .as_ref()
+                        .ok_or(crate::language::tr("Immagine assente."))?,
                     opt,
                     p.color,
                     ui.ctx(),
@@ -580,7 +609,7 @@ fn image_controls(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
-            "Anteprima della firma",
+            crate::language::tr("Anteprima della firma"),
             FontId::proportional(14.),
             SLATE,
         );
@@ -593,23 +622,30 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     if quick {
         fill_sign::signature_actions(ui, action);
     }
-    workflows::section_title(ui, "Identità");
+    workflows::section_title(ui, crate::language::tr("Identità"));
     let p = &mut d.extra.store.profile;
-    workflows::field(ui, "Nome", &mut p.name, false);
+    workflows::field(ui, crate::language::tr("Nome"), &mut p.name, false);
     ui.horizontal(|ui| {
-        ui.add_sized([144., 28.], Label::new("Iniziali").halign(Align::RIGHT));
+        ui.add_sized(
+            [144., 28.],
+            Label::new(crate::language::tr("Iniziali")).halign(Align::RIGHT),
+        );
         ui.add_sized([66., 26.], TextEdit::singleline(&mut p.initials));
         ui.label("Email");
         ui.add_sized([186., 26.], TextEdit::singleline(&mut p.email));
     });
     ui.separator();
-    workflows::section_title(ui, "Aspetto della firma");
+    workflows::section_title(ui, crate::language::tr("Aspetto della firma"));
     let old = p.mode;
     ui.horizontal_wrapped(|ui| {
         preferences::segments(
             ui,
             "firma-metodo",
-            &["Digita", "Disegna", "Immagine"],
+            &[
+                crate::language::tr("Digita"),
+                crate::language::tr("Disegna"),
+                crate::language::tr("Immagine"),
+            ],
             &mut p.mode,
             false,
         );
@@ -618,7 +654,7 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
             if button(ui, "Trackpad…", true) {
                 *action = Some(Action::Cmd("signature_trackpad"));
             }
-            if button(ui, "iPhone o iPad…", true) {
+            if button(ui, crate::language::tr("iPhone o iPad…"), true) {
                 *action = Some(Action::Cmd("signature_device"));
             }
         }
@@ -627,14 +663,14 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         d.extra.signature.invalidate();
     }
     #[cfg(target_os="macos")]
-    preferences::hint(ui,"Su iPhone o iPad scegli «Aggiungi disegno». Firma con il dito o con Apple Pencil su iPad, poi tocca Fine.");
+    preferences::hint(ui,crate::language::tr("Su iPhone o iPad scegli «Aggiungi disegno». Firma con il dito o con Apple Pencil su iPad, poi tocca Fine."));
     if p.mode != 2 {
         ui.horizontal(|ui| {
-            ui.label("Colore");
-            formatting::color_field(ui, &mut p.color, "Colore della firma");
+            ui.label(crate::language::tr("Colore"));
+            formatting::color_field(ui, &mut p.color, crate::language::tr("Colore della firma"));
             if p.mode == 1 {
                 ui.add_space(12.);
-                ui.label("Spessore");
+                ui.label(crate::language::tr("Spessore"));
                 let mut width = pen(p);
                 if ui
                     .add(
@@ -660,7 +696,7 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
-                    "Inserisci il nome per vedere la firma",
+                    crate::language::tr("Inserisci il nome per vedere la firma"),
                     FontId::proportional(14.),
                     SLATE,
                 );
@@ -678,25 +714,27 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         preferences::check(
             ui,
             &mut d.extra.flags[0],
-            "Aggiorna anche il profilo E-Sign su questo Mac",
+            crate::language::tr("Aggiorna anche il profilo E-Sign su questo Mac"),
         );
         preferences::hint(
             ui,
-            "Scegli Posiziona, poi fai clic o trascina sul PDF. Esc annulla l’inserimento.",
+            crate::language::tr(
+                "Scegli Posiziona, poi fai clic o trascina sul PDF. Esc annulla l’inserimento.",
+            ),
         );
     } else {
-        preferences::hint(ui,"Salva il profilo solo su questo Mac. Per firmare con certificato usa Protezione → Firma digitale.");
+        preferences::hint(ui,crate::language::tr("Salva il profilo solo su questo Mac. Per firmare con certificato usa Protezione → Firma digitale."));
         if state.saved {
             ui.horizontal_wrapped(|ui| {
                 if state.forget {
-                    ui.label("Rimuovere il profilo dal Mac?");
-                    if button(ui, "Mantieni", true) {
+                    ui.label(crate::language::tr("Rimuovere il profilo dal Mac?"));
+                    if button(ui, crate::language::tr("Mantieni"), true) {
                         state.forget = false;
                     }
-                    if button(ui, "Rimuovi profilo", true) {
+                    if button(ui, crate::language::tr("Rimuovi profilo"), true) {
                         *action = Some(Action::Cmd("signature_forget"));
                     }
-                } else if button(ui, "Rimuovi profilo dal Mac…", true) {
+                } else if button(ui, crate::language::tr("Rimuovi profilo dal Mac…"), true) {
                     state.forget = true;
                 }
             });

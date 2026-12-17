@@ -27,7 +27,10 @@ impl Drop for Temporary {
 // atomically replace a file with one of the same size and timestamp.
 fn same_version(before: &fs::Metadata, after: &fs::Metadata) -> Result<()> {
     if !after.is_file() || before.modified()? != after.modified()? || before.len() != after.len() {
-        return Err("Il file è cambiato durante il salvataggio. Usa Salva con nome.".into());
+        return Err(crate::language::tr(
+            "Il file è cambiato durante il salvataggio. Usa Salva con nome.",
+        )
+        .into());
     }
     #[cfg(unix)]
     {
@@ -38,9 +41,10 @@ fn same_version(before: &fs::Metadata, after: &fs::Metadata) -> Result<()> {
             || after.ctime() != before.ctime()
             || after.ctime_nsec() != before.ctime_nsec()
         {
-            return Err(
-                "Il file è stato sostituito durante il salvataggio. Usa Salva con nome.".into(),
-            );
+            return Err(crate::language::tr(
+                "Il file è stato sostituito durante il salvataggio. Usa Salva con nome.",
+            )
+            .into());
         }
     }
     Ok(())
@@ -48,10 +52,11 @@ fn same_version(before: &fs::Metadata, after: &fs::Metadata) -> Result<()> {
 
 // Read in chunks so a very large external file cannot exhaust memory.
 fn unchanged(path: &Path, baseline: &[u8]) -> Result<fs::Metadata> {
-    let conflict =
-        "Il PDF sul disco è cambiato. Usa Salva con nome per conservare le tue modifiche.";
+    let conflict = crate::language::tr(
+        "Il PDF sul disco è cambiato. Usa Salva con nome per conservare le tue modifiche.",
+    );
     let meta = fs::symlink_metadata(path)
-        .map_err(|_| "File spostato o non accessibile. Usa Salva con nome.")?;
+        .map_err(|_| crate::language::tr("File spostato o non accessibile. Usa Salva con nome."))?;
     if !meta.is_file() || meta.permissions().readonly() || meta.len() != baseline.len() as u64 {
         return Err(conflict.into());
     }
@@ -59,7 +64,10 @@ fn unchanged(path: &Path, baseline: &[u8]) -> Result<fs::Metadata> {
     {
         use std::os::unix::fs::MetadataExt;
         if meta.nlink() != 1 {
-            return Err("File collegato ad altri percorsi. Usa Salva con nome.".into());
+            return Err(crate::language::tr(
+                "File collegato ad altri percorsi. Usa Salva con nome.",
+            )
+            .into());
         }
     }
     let mut options = fs::OpenOptions::new();
@@ -174,7 +182,9 @@ pub(super) fn write_prepared(
                 // RENAME_EXCL
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    return Err("Nome già in uso. Scegli un altro nome.".into());
+                    return Err(
+                        crate::language::tr("Nome già in uso. Scegli un altro nome.").into(),
+                    );
                 }
                 return Err(Incident::SaveReplace.classify(error));
             }
@@ -184,7 +194,7 @@ pub(super) fn write_prepared(
     }
     #[cfg(unix)]
     fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| {
-        Incident::SaveVerify.classify(format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}"))
+        Incident::SaveVerify.classify(if crate::language::english() { format!("File written, but the disk did not confirm the save. Keep a copy with a different name. {error}") } else { format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}") })
     })?;
     Ok(())
 }
@@ -193,16 +203,18 @@ impl Studio {
     fn save_to(&mut self, index: usize, mode: Mode, path: PathBuf) -> Result<()> {
         let doc = &self.docs[index];
         if doc.pending_edit.is_some() || (index == self.active && self.edit.is_some()) {
-            return Err("Completa la modifica del testo prima di salvare.".into());
+            return Err(
+                crate::language::tr("Completa la modifica del testo prima di salvare.").into(),
+            );
         }
         let current = doc.history.current().clone();
         let same = doc.path.as_ref() == Some(&path);
         if same && mode == Mode::Copy {
-            return Err("Scegli un nome diverso per la copia.".into());
+            return Err(crate::language::tr("Scegli un nome diverso per la copia.").into());
         }
         if same && !doc.dirty() {
             unchanged(&path, &doc.saved)?;
-            self.status = "Il documento è già salvato.".into();
+            self.status = crate::language::tr("Il documento è già salvato.").into();
             return Ok(());
         }
         if same
@@ -213,15 +225,19 @@ impl Studio {
                     .enumerate()
                     .any(|(i, d)| i != index && d.path.as_ref() == Some(&path) && d.dirty()))
         {
-            return Err(
-                "Originale bloccato o modificato in un’altra scheda. Usa Salva con nome.".into(),
-            );
+            return Err(crate::language::tr(
+                "Originale bloccato o modificato in un’altra scheda. Usa Salva con nome.",
+            )
+            .into());
         }
         if same
             && (!self.engine.allows_replacement(&current)?
                 || !self.engine.allows_replacement(&doc.saved)?)
         {
-            return Err("Documento firmato o protetto. Salva una copia separata.".into());
+            return Err(crate::language::tr(
+                "Documento firmato o protetto. Salva una copia separata.",
+            )
+            .into());
         }
         write_pdf(&path, &current, same.then_some(doc.saved.as_ref()))?;
         let archive_warning = if same {
@@ -239,13 +255,18 @@ impl Studio {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into();
-            self.status = "Documento salvato.".into();
+            self.status = crate::language::tr("Documento salvato.").into();
         } else {
-            self.status = "Copia salvata. Il documento aperto resta invariato.".into();
+            self.status =
+                crate::language::tr("Copia salvata. Il documento aperto resta invariato.").into();
         }
         if let Some(error) = archive_warning {
             self.error = true;
-            self.status = format!("PDF salvato. Versione precedente non archiviata. {error}");
+            self.status = if crate::language::english() {
+                format!("PDF saved. Previous version could not be archived. {error}")
+            } else {
+                format!("PDF salvato. Versione precedente non archiviata. {error}")
+            };
         }
         self.remember(path);
         self.recovery_changed();
@@ -274,9 +295,9 @@ impl Studio {
                     .add_filter("PDF", &["pdf"])
                     .set_file_name(name)
                     .set_title(if mode == Mode::Copy {
-                        "Salva una copia"
+                        crate::language::tr("Salva una copia")
                     } else {
-                        "Salva con nome"
+                        crate::language::tr("Salva con nome")
                     });
                 if let Some(parent) = doc.path.as_deref().and_then(Path::parent) {
                     dialog = dialog.set_directory(parent);
@@ -299,7 +320,9 @@ impl Studio {
 
     pub(super) fn finish_normal_close(&mut self, ctx: &Context) -> Result<bool> {
         if self.ui.photo_editor.is_some() {
-            return Err("Applica o annulla l’editor foto prima di chiudere.".into());
+            return Err(
+                crate::language::tr("Applica o annulla l’editor foto prima di chiudere.").into(),
+            );
         }
         if !self.allow_close(ctx, true)? {
             return Ok(false);
@@ -329,8 +352,12 @@ impl Studio {
             let decision = native_menu::confirm_close(name)?;
             #[cfg(not(target_os = "macos"))]
             let decision = match rfd::MessageDialog::new()
-                .set_title("Modifiche da salvare")
-                .set_description(format!("Salvare le modifiche a «{name}»?"))
+                .set_title(crate::language::tr("Modifiche da salvare"))
+                .set_description(if crate::language::english() {
+                    format!("Save changes to “{name}”?")
+                } else {
+                    format!("Salvare le modifiche a «{name}»?")
+                })
                 .set_buttons(rfd::MessageButtons::YesNoCancel)
                 .show()
             {

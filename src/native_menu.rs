@@ -275,6 +275,7 @@ fn native_text_command(id: &str) -> bool {
 }
 
 fn new_menu(mtm: MainThreadMarker, title: &str) -> Retained<NSMenu> {
+    let title = crate::language::tr(title);
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
     menu.setAutoenablesItems(true);
     menu
@@ -286,6 +287,7 @@ fn item(
     action: Option<Sel>,
     key: &str,
 ) -> Retained<NSMenuItem> {
+    let title = crate::language::tr(title);
     // SAFETY: selectors are standard AppKit actions or methods on our own targets.
     unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -332,6 +334,7 @@ impl ChoiceMenu {
         menu.setAutoenablesItems(false);
         for (index, label) in entries.iter().enumerate() {
             let entry = item(mtm, label, Some(sel!(studioPickIndex:)), "");
+            entry.setTitle(&NSString::from_str(label));
             entry.setTag(index as isize);
             entry.setState(isize::from(index == current));
             // SAFETY: our retained target implements this item's action.
@@ -544,7 +547,18 @@ impl Controller {
         file.setDelegate(Some(ProtocolObject::from_ref(&*controller.target)));
 
         let edit = submenu(mtm, &controller.menu, "Modifica");
-        controller.add(mtm, &edit, "Annulla", "undo", "z", cmd);
+        controller.add(
+            mtm,
+            &edit,
+            if crate::language::english() {
+                "Undo"
+            } else {
+                "Annulla"
+            },
+            "undo",
+            "z",
+            cmd,
+        );
         controller.add(mtm, &edit, "Ripeti", "redo", "z", shift);
         separator(mtm, &edit);
         controller.add(mtm, &edit, "Taglia", "cut", "x", cmd);
@@ -733,11 +747,11 @@ pub(super) fn confirm_close(name: &str) -> Result<super::saving::Decision> {
     alert.setInformativeText(&NSString::from_str(
         "Se scegli Non salvare, le modifiche a questo documento andranno perse.",
     ));
-    let save = alert.addButtonWithTitle(&NSString::from_str("Salva"));
+    let save = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Salva")));
     save.setKeyEquivalent(&NSString::from_str("\r"));
-    let discard = alert.addButtonWithTitle(&NSString::from_str("Non salvare"));
+    let discard = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Non salvare")));
     discard.setKeyEquivalent(&NSString::from_str(""));
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("Annulla"));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str(crate::language::tr("Annulla")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     let result = alert.runModal();
     Ok(if result == NSAlertFirstButtonReturn {
@@ -759,6 +773,16 @@ pub(super) fn install(context: &Context) -> Result<()> {
         }
     });
     Ok(())
+}
+
+pub(super) fn rebuild(ctx: &Context) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        CONTROLLER.with(|controller| {
+            let previous = controller.borrow_mut().take();
+            drop(previous);
+            *controller.borrow_mut() = Some(Controller::new(mtm, ctx));
+        });
+    }
 }
 
 pub(super) fn update(state: State) {

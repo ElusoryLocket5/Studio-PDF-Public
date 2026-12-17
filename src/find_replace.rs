@@ -23,15 +23,18 @@ struct Query {
 impl Query {
     fn check(&self) -> Result<()> {
         if self.find.is_empty() || (self.exact_case && self.find == self.replace) {
-            return Err(
-                "Indica due valori diversi. Per eliminare lascia vuoto «Sostituisci con».".into(),
-            );
+            return Err(crate::language::tr(
+                "Indica due valori diversi. Per eliminare lascia vuoto «Sostituisci con».",
+            )
+            .into());
         }
         if [&self.find, &self.replace]
             .iter()
             .any(|s| s.chars().count() > MAX_CHARS || s.chars().any(char::is_control))
         {
-            return Err("Inserisci una sola riga di massimo 8192 caratteri.".into());
+            return Err(
+                crate::language::tr("Inserisci una sola riga di massimo 8192 caratteri.").into(),
+            );
         }
         Ok(())
     }
@@ -50,7 +53,7 @@ impl Query {
             (before, self.find.as_str())
         } else {
             if before.len() > MAX_CHARS * 4 {
-                return Err("Riga troppo lunga per la sostituzione.".into());
+                return Err(crate::language::tr("Riga troppo lunga per la sostituzione.").into());
             }
             needle = self
                 .find
@@ -88,12 +91,14 @@ impl Query {
                 continue;
             }
             if before.len() > MAX_CHARS * 4 {
-                return Err("Riga troppo lunga per la sostituzione.".into());
+                return Err(crate::language::tr("Riga troppo lunga per la sostituzione.").into());
             }
             after.push_str(&before[start..index]);
             after.push_str(&self.replace);
             if after.len() > MAX_CHARS * 4 {
-                return Err("La sostituzione supera 8192 caratteri per riga.".into());
+                return Err(
+                    crate::language::tr("La sostituzione supera 8192 caratteri per riga.").into(),
+                );
             }
             start = end;
             count += 1;
@@ -103,7 +108,9 @@ impl Query {
         }
         after.push_str(&before[start..]);
         if after.chars().count() > MAX_CHARS {
-            return Err("La sostituzione supera 8192 caratteri per riga.".into());
+            return Err(
+                crate::language::tr("La sostituzione supera 8192 caratteri per riga.").into(),
+            );
         }
         Ok(Some((after, count)))
     }
@@ -127,7 +134,7 @@ struct Page {
 fn inspect(engine: &Engine, source: &Snapshot, page: i32) -> Result<Page> {
     let preview = engine.preview(source, page)?;
     if preview.read_only {
-        return Err("Pagina in sola lettura.".into());
+        return Err(crate::language::tr("Pagina in sola lettura.").into());
     }
     let lines = match preview.inspection {
         Some(inspection) => inspection.lines,
@@ -157,7 +164,7 @@ fn scan_page(
     let mut add = |text: &str, indices: &[usize], bounds: [f32; 4]| -> Result<()> {
         if let Some((after, count)) = query.transform(text)? {
             if rows.len() >= MAX_ROWS {
-                return Err("Oltre 512 righe trovate. Limita la ricerca alla pagina corrente o cerca un testo più specifico.".into());
+                return Err(crate::language::tr("Oltre 512 righe trovate. Limita la ricerca alla pagina corrente o cerca un testo più specifico.").into());
             }
             rows.push(Row {
                 page,
@@ -176,7 +183,9 @@ fn scan_page(
     let mut joined = vec![false; items.len()];
     for line in &lines {
         for &idx in &line.indices {
-            *joined.get_mut(idx).ok_or("Frammento non disponibile.")? = true;
+            *joined
+                .get_mut(idx)
+                .ok_or(crate::language::tr("Frammento non disponibile."))? = true;
         }
         add(&line.text, &line.indices, line.bounds)?;
     }
@@ -195,7 +204,11 @@ impl Row {
     // Verifica anche il riquadro per distinguere scritte identiche.
     fn apply(&self, engine: &Engine, source: &Snapshot) -> Result<(Snapshot, bool)> {
         let page = self.page;
-        let index = *self.line.indices.first().ok_or("Riga assente.")?;
+        let index = *self
+            .line
+            .indices
+            .first()
+            .ok_or(crate::language::tr("Riga assente."))?;
         let Page {
             items,
             lines,
@@ -216,12 +229,14 @@ impl Row {
                         && line.text == self.line.text
                         && same_box(line.bounds)
                 })
-                .ok_or("I frammenti della riga sono cambiati.")?;
+                .ok_or(crate::language::tr("I frammenti della riga sono cambiati."))?;
             Edit::parts(line, &items, &mut geometry)?
         } else {
-            let item = items.get(index).ok_or("Riga assente.")?;
+            let item = items
+                .get(index)
+                .ok_or(crate::language::tr("Riga assente."))?;
             if !matches!(&item.kind,Kind::Text(s) if *s==self.line.text) || !same_box(item.bounds) {
-                return Err("La riga è cambiata.".into());
+                return Err(crate::language::tr("La riga è cambiata.").into());
             }
             vec![]
         };
@@ -239,7 +254,7 @@ impl Row {
             let original = rect(self.line.bounds);
             let revised = rect(layout.bounds);
             if !visible.union(original).expand(0.01).contains_rect(revised) {
-                return Err("Il nuovo testo uscirebbe dalla pagina.".into());
+                return Err(crate::language::tr("Il nuovo testo uscirebbe dalla pagina.").into());
             }
             for (i, item) in items.iter().enumerate() {
                 if self.line.indices.contains(&i) || !matches!(item.kind, Kind::Text(_)) {
@@ -251,9 +266,10 @@ impl Row {
                     && overlap.height() > 0.25
                     && !original.expand(0.25).contains_rect(overlap)
                 {
-                    return Err(
-                        "Il nuovo testo coprirebbe un’altra riga. Accorcia la sostituzione.".into(),
-                    );
+                    return Err(crate::language::tr(
+                        "Il nuovo testo coprirebbe un’altra riga. Accorcia la sostituzione.",
+                    )
+                    .into());
                 }
             }
         }
@@ -281,7 +297,7 @@ impl Task {
     fn run(self, engine: &Engine, mut source: Snapshot, progress: &Progress) -> Result<Output> {
         let check = || -> Result<()> {
             if progress.cancel.load(Ordering::Relaxed) {
-                return Err("Operazione interrotta.".into());
+                return Err(crate::language::tr("Operazione interrotta.").into());
             }
             Ok(())
         };
@@ -291,8 +307,13 @@ impl Task {
                 let mut rows = Vec::new();
                 for page in pages {
                     check()?;
-                    scan_page(engine, &source, page, &query, &mut rows)
-                        .map_err(|e| format!("Pagina {} · {e}", page + 1))?;
+                    scan_page(engine, &source, page, &query, &mut rows).map_err(|e| {
+                        if crate::language::english() {
+                            format!("Page {} · {e}", page + 1)
+                        } else {
+                            format!("Pagina {} · {e}", page + 1)
+                        }
+                    })?;
                     progress.done.fetch_add(1, Ordering::Relaxed);
                 }
                 rows.sort_by_key(|r| (r.page, r.line.indices.first().copied()));
@@ -301,7 +322,7 @@ impl Task {
             Self::Apply(mut rows) => {
                 rows.retain(|row| row.selected);
                 if rows.is_empty() {
-                    return Err("Seleziona almeno una riga.".into());
+                    return Err(crate::language::tr("Seleziona almeno una riga.").into());
                 }
                 // Se si elimina un oggetto, gli indici precedenti restano validi.
                 rows.sort_by_key(|r| {
@@ -317,7 +338,7 @@ impl Task {
                     let (next,fallback)=row.apply(engine,&source).map_err(|e|{
                         let sample=row.line.text.chars().take(32).collect::<String>();
                         let page=row.page+1;
-                        format!("Pagina {page} · «{sample}» · {e} Nessuna modifica applicata. Puoi deselezionare la riga e riprovare.")
+                        if crate::language::english() { format!("Page {page} · “{sample}” · {e} No changes applied. You can deselect the line and try again.") } else { format!("Pagina {page} · «{sample}» · {e} Nessuna modifica applicata. Puoi deselezionare la riga e riprovare.") }
                     })?;
                     source = next;
                     substitutions += row.count;
@@ -366,9 +387,9 @@ impl Panel {
         let worker = progress.clone();
         let (sender, receiver) = mpsc::channel();
         let (label, total) = match &task {
-            Task::Preview(_, range) => ("Ricerca nelle pagine", range.len()),
+            Task::Preview(_, range) => (crate::language::tr("Ricerca nelle pagine"), range.len()),
             Task::Apply(rows) => (
-                "Verifica delle righe",
+                crate::language::tr("Verifica delle righe"),
                 rows.iter().filter(|r| r.selected).count(),
             ),
         };
@@ -397,7 +418,8 @@ impl Panel {
         match job.receiver.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                self.notice = "Operazione interrotta. Il PDF è invariato.".into()
+                self.notice =
+                    crate::language::tr("Operazione interrotta. Il PDF è invariato.").into()
             }
             Ok(Err(message)) => self.notice = message,
             Ok(Ok(Output::Preview(rows))) => self.rows = Some(rows),
@@ -414,9 +436,15 @@ impl Panel {
         }
         if let Some(job) = &self.job {
             let done = job.progress.done.load(Ordering::Relaxed);
-            ui.label(format!("{} · {} di {}", job.label, done, job.total));
+            ui.label(if crate::language::english() {
+                format!("{} · {} of {}", job.label, done, job.total)
+            } else {
+                format!("{} · {} di {}", job.label, done, job.total)
+            });
             ui.add(ProgressBar::new(done as f32 / job.total.max(1) as f32));
-            ui.small("Chiudi per interrompere senza modifiche.");
+            ui.small(crate::language::tr(
+                "Chiudi per interrompere senza modifiche.",
+            ));
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
             return;
@@ -426,7 +454,7 @@ impl Panel {
         Grid::new("ricerca-sostituzione")
             .spacing([12., 8.])
             .show(ui, |ui| {
-                ui.label("Trova");
+                ui.label(crate::language::tr("Trova"));
                 let field = ui.add(
                     TextEdit::singleline(&mut self.query.find)
                         .desired_width(330.)
@@ -436,35 +464,42 @@ impl Panel {
                     field.request_focus();
                 }
                 ui.end_row();
-                ui.label("Sostituisci con");
+                ui.label(crate::language::tr("Sostituisci con"));
                 let second = ui.add(
                     TextEdit::singleline(&mut self.query.replace)
                         .desired_width(330.)
                         .char_limit(MAX_CHARS)
-                        .hint_text("Lascia vuoto per eliminare"),
+                        .hint_text(crate::language::tr("Lascia vuoto per eliminare")),
                 );
                 enter = (field.lost_focus() || second.lost_focus())
                     && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.end_row();
             });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.query.exact_case, "Maiuscole/minuscole");
-            ui.checkbox(&mut self.query.whole, "Parole intere");
+            ui.checkbox(
+                &mut self.query.exact_case,
+                crate::language::tr("Maiuscole/minuscole"),
+            );
+            ui.checkbox(&mut self.query.whole, crate::language::tr("Parole intere"));
             ui.checkbox(
                 &mut self.query.current,
-                format!("Solo pagina {}", self.page + 1),
+                if crate::language::english() {
+                    format!("Page {} only", self.page + 1)
+                } else {
+                    format!("Solo pagina {}", self.page + 1)
+                },
             );
         });
-        ui.small(
+        ui.small(crate::language::tr(
             "Cerca nelle righe di testo modificabili. Sono escluse le immagini e i campi modulo.",
-        );
+        ));
         if self.query != previous {
             self.rows = None;
             self.notice.clear();
         }
         let valid = self.query.check().is_ok();
         if ui
-            .add_enabled(valid, Button::new("Mostra anteprima"))
+            .add_enabled(valid, Button::new(crate::language::tr("Mostra anteprima")))
             .clicked()
             || (valid && enter)
         {
@@ -486,7 +521,9 @@ impl Panel {
             return;
         };
         if rows.is_empty() {
-            ui.label("Nessuna corrispondenza nel testo modificabile.");
+            ui.label(crate::language::tr(
+                "Nessuna corrispondenza nel testo modificabile.",
+            ));
             return;
         }
         ui.separator();
@@ -494,7 +531,11 @@ impl Panel {
         if ui
             .checkbox(
                 &mut all,
-                format!("Seleziona tutte le righe ({})", rows.len()),
+                if crate::language::english() {
+                    format!("Select all lines ({})", rows.len())
+                } else {
+                    format!("Seleziona tutte le righe ({})", rows.len())
+                },
             )
             .changed()
         {
@@ -519,14 +560,18 @@ impl Panel {
                                 [105., row_height],
                                 Checkbox::new(
                                     &mut row.selected,
-                                    format!("Pag. {} · {}", row.page + 1, row.count),
+                                    if crate::language::english() {
+                                        format!("Page {} · {}", row.page + 1, row.count)
+                                    } else {
+                                        format!("Pag. {} · {}", row.page + 1, row.count)
+                                    },
                                 ),
                             );
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width().min(360.));
                                 ui.add(Label::new(&row.line.text).truncate());
                                 let next = if row.after.trim().is_empty() {
-                                    "→ Elimina riga".to_owned()
+                                    crate::language::tr("→ Elimina riga").to_owned()
                                 } else {
                                     format!("→ {}", row.after)
                                 };
@@ -537,12 +582,21 @@ impl Panel {
                 }
             });
         let count: usize = rows.iter().filter(|r| r.selected).map(|r| r.count).sum();
-        ui.small("Le righe selezionate si applicano e si annullano insieme.");
+        ui.small(crate::language::tr(
+            "Le righe selezionate si applicano e si annullano insieme.",
+        ));
         if ui
             .add_enabled(
                 count > 0,
-                Button::new(RichText::new(format!("Sostituisci ({count})")).color(WHITE))
-                    .fill(appearance::primary(ui.ctx())),
+                Button::new(
+                    RichText::new(if crate::language::english() {
+                        format!("Replace ({count})")
+                    } else {
+                        format!("Sostituisci ({count})")
+                    })
+                    .color(WHITE),
+                )
+                .fill(appearance::primary(ui.ctx())),
             )
             .clicked()
         {
@@ -563,20 +617,28 @@ impl Studio {
             || self.current().locked
             || self.view.as_ref().is_none_or(|v| v.read_only)
         {
-            return Err("Attiva Modifica su un PDF modificabile.".into());
+            return Err(crate::language::tr("Attiva Modifica su un PDF modificabile.").into());
         }
         Ok(())
     }
     pub(super) fn start_replace(&mut self) -> Result<()> {
         self.check_replace()?;
         let doc = self.current();
-        let mut dialog = Dialog::new("find-replace", "Trova e sostituisci", "");
+        let mut dialog = Dialog::new(
+            "find-replace",
+            crate::language::tr("Trova e sostituisci"),
+            "",
+        );
         dialog.extra.replace = Some(Box::new(Panel {
             id: doc.id,
             revision: doc.revision,
             source: doc.history.current().clone(),
             page: doc.page,
-            pages: self.view.as_ref().ok_or("Documento assente.")?.pages,
+            pages: self
+                .view
+                .as_ref()
+                .ok_or(crate::language::tr("Documento assente."))?
+                .pages,
             query: Query {
                 find: self.ui.query.clone(),
                 ..Default::default()
@@ -598,28 +660,35 @@ impl Studio {
             .dialog
             .as_ref()
             .and_then(|d| d.extra.replace.as_ref())
-            .ok_or("Anteprima assente.")?;
+            .ok_or(crate::language::tr("Anteprima assente."))?;
         let doc = self.current();
         if panel.id != doc.id
             || panel.revision != doc.revision
             || !Arc::ptr_eq(&panel.source, doc.history.current())
         {
             self.ui.dialog = None;
-            return Err("Il documento è cambiato. Ripeti la ricerca.".into());
+            return Err(crate::language::tr("Il documento è cambiato. Ripeti la ricerca.").into());
         }
         let panel = self
             .ui
             .dialog
             .as_mut()
             .and_then(|d| d.extra.replace.as_mut())
-            .ok_or("Anteprima assente.")?;
+            .ok_or(crate::language::tr("Anteprima assente."))?;
         let Some(Output::Revision(bytes, count, fonts)) = panel.ready.take() else {
-            return Err("Verifica non completata.".into());
+            return Err(crate::language::tr("Verifica non completata.").into());
         };
-        let mut msg =
-            format!("Sostituzioni effettuate: {count}. Annulla per ripristinare tutte le righe.");
+        let mut msg = if crate::language::english() {
+            format!("Replacements made: {count}. Undo to restore all lines.")
+        } else {
+            format!("Sostituzioni effettuate: {count}. Annulla per ripristinare tutte le righe.")
+        };
         if fonts > 0 {
-            msg.push_str(&format!(" Righe con font sostitutivo: {fonts}."));
+            msg.push_str(&if crate::language::english() {
+                format!(" Lines with a substitute font: {fonts}.")
+            } else {
+                format!(" Righe con font sostitutivo: {fonts}.")
+            });
         }
         self.change(ctx, bytes, &msg)?;
         self.ui.dialog = None;

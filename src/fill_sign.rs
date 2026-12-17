@@ -19,12 +19,12 @@ pub(super) fn today() -> String {
 fn symbol(check: bool) -> Profile {
     let (name, strokes) = if check {
         (
-            "Spunta",
+            crate::language::tr("Spunta"),
             vec![vec![[0.08, 0.46], [0.39, 0.15], [0.93, 0.89]]],
         )
     } else {
         (
-            "Croce",
+            crate::language::tr("Croce"),
             vec![
                 vec![[0.10, 0.10], [0.90, 0.90]],
                 vec![[0.10, 0.90], [0.90, 0.10]],
@@ -43,19 +43,19 @@ fn symbol(check: bool) -> Profile {
 pub(super) fn signature_actions(ui: &mut Ui, action: &mut Option<Action>) {
     ui.horizontal_wrapped(|ui| {
         for (label, cmd) in [
-            ("Spunta", "quick-check"),
-            ("Croce", "quick-cross"),
-            ("Disegna sulla pagina", "quick-ink"),
-            ("Salva copia firmata…", "signed-copy"),
+            (crate::language::tr("Spunta"), "quick-check"),
+            (crate::language::tr("Croce"), "quick-cross"),
+            (crate::language::tr("Disegna sulla pagina"), "quick-ink"),
+            (crate::language::tr("Salva copia firmata…"), "signed-copy"),
         ] {
             if ui.button(label).clicked() {
                 *action = Some(Action::Cmd(cmd));
             }
         }
     });
-    ui.small(
+    ui.small(crate::language::tr(
         "La copia contiene solo ciò che è già sul PDF. La firma grafica non è una firma digitale.",
-    );
+    ));
     ui.separator();
 }
 
@@ -79,19 +79,23 @@ pub(super) fn field_ui(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>)
         return;
     };
     if f.check || f.radio.is_some() {
-        ui.checkbox(&mut d.extra.flags[0], "Selezionato");
+        ui.checkbox(&mut d.extra.flags[0], crate::language::tr("Selezionato"));
     } else if !f.choices.is_empty() {
-        workflows::section_title(ui, "Valore del campo");
-        ui.selectable_value(&mut d.text, String::new(), "Nessuna scelta");
+        workflows::section_title(ui, crate::language::tr("Valore del campo"));
+        ui.selectable_value(
+            &mut d.text,
+            String::new(),
+            crate::language::tr("Nessuna scelta"),
+        );
         for choice in &f.choices {
             ui.selectable_value(&mut d.text, choice.clone(), choice);
         }
     } else {
         let text = if f.multiline {
-            ui.label("Testo su più righe");
+            ui.label(crate::language::tr("Testo su più righe"));
             TextEdit::multiline(&mut d.text).desired_rows(5)
         } else {
-            ui.label("Valore del campo");
+            ui.label(crate::language::tr("Valore del campo"));
             TextEdit::singleline(&mut d.text)
         };
         let response = ui.add(text.id_salt(("campo-pdf", f.id)).desired_width(452.));
@@ -100,26 +104,30 @@ pub(super) fn field_ui(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>)
             d.focus = false;
         }
         if let Some(max) = f.max_len {
-            ui.small(format!("{} / {max} caratteri", d.text.chars().count()));
+            ui.small(if crate::language::english() {
+                format!("{} / {max} characters", d.text.chars().count())
+            } else {
+                format!("{} / {max} caratteri", d.text.chars().count())
+            });
         }
     }
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button("Precedente").clicked() {
+        if ui.button(crate::language::tr("Precedente")).clicked() {
             *action = Some(Action::Cmd("prev-field"));
         }
-        if ui.button("Successivo").clicked() {
+        if ui.button(crate::language::tr("Successivo")).clicked() {
             *action = Some(Action::Cmd("next-field"));
         }
     });
-    ui.small("Tab e Maiusc ⇧ Tab applicano il valore e passano al campo successivo o precedente della pagina.");
+    ui.small(crate::language::tr("Tab e Maiusc ⇧ Tab applicano il valore e passano al campo successivo o precedente della pagina."));
 }
 
 pub(super) fn dialog_for(f: &Field) -> Dialog {
     let mut d = Dialog::new(
         "fill",
         if f.name.is_empty() {
-            "Compila campo"
+            crate::language::tr("Compila campo")
         } else {
             &f.name
         },
@@ -133,7 +141,10 @@ pub(super) fn dialog_for(f: &Field) -> Dialog {
 impl Studio {
     pub(super) fn fill_tool(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
         if self.ui.empty || self.view.as_ref().is_none_or(|v| v.read_only) {
-            return Err("Apri una pagina modificabile per compilare il documento.".into());
+            return Err(crate::language::tr(
+                "Apri una pagina modificabile per compilare il documento.",
+            )
+            .into());
         }
         match c {
             "next-field" | "prev-field" => return self.next_field(ctx, c == "prev-field"),
@@ -148,13 +159,15 @@ impl Studio {
                 self.ui.signature = Some(symbol(c == "quick-check"));
                 self.ui.dialog = None;
                 self.begin("quick-symbol");
-                self.status="Fai clic sul PDF per inserire il segno o trascina per scegliere la dimensione.".into();
+                self.status=crate::language::tr("Fai clic sul PDF per inserire il segno o trascina per scegliere la dimensione.").into();
                 return Ok(());
             }
             "quick-ink" => {
                 self.ui.dialog = None;
                 self.begin("signature");
-                self.status = "Disegna direttamente sul foglio. Esc per annullare.".into();
+                self.status =
+                    crate::language::tr("Disegna direttamente sul foglio. Esc per annullare.")
+                        .into();
                 return Ok(());
             }
             _ => {}
@@ -170,9 +183,13 @@ impl Studio {
         };
         let p = &store.profile;
         let mut d = match c {
-            "signature" => Dialog::new("quick-signature", "Firma", ""),
-            "date" => Dialog::new("quick-text", "Data firma", &today()),
-            "name" => Dialog::new("quick-text", "Nome firmatario", &p.name),
+            "signature" => Dialog::new("quick-signature", crate::language::tr("Firma"), ""),
+            "date" => Dialog::new("quick-text", crate::language::tr("Data firma"), &today()),
+            "name" => Dialog::new(
+                "quick-text",
+                crate::language::tr("Nome firmatario"),
+                &p.name,
+            ),
             "initial" => {
                 let initial = if p.initials.is_empty() {
                     p.name
@@ -184,9 +201,9 @@ impl Studio {
                 } else {
                     p.initials.clone()
                 };
-                Dialog::new("quick-text", "Iniziali", &initial)
+                Dialog::new("quick-text", crate::language::tr("Iniziali"), &initial)
             }
-            _ => return Err("Strumento di firma sconosciuto.".into()),
+            _ => return Err(crate::language::tr("Strumento di firma sconosciuto.").into()),
         };
         d.extra.store = store;
         if c == "signature" {
@@ -197,11 +214,15 @@ impl Studio {
     }
 
     pub(super) fn prepare_stamp(&mut self, directory: &Path) -> Result<()> {
-        let d = self.ui.dialog.as_ref().ok_or("Firma assente.")?;
+        let d = self
+            .ui
+            .dialog
+            .as_ref()
+            .ok_or(crate::language::tr("Firma assente."))?;
         let mut p = d.extra.store.profile.clone();
         let kind = if d.cmd == "quick-text" {
             if d.text.trim().is_empty() || d.text.chars().any(char::is_control) {
-                return Err("Inserisci un valore su una sola riga.".into());
+                return Err(crate::language::tr("Inserisci un valore su una sola riga.").into());
             }
             p = Profile {
                 name: d.text.trim().into(),
@@ -222,8 +243,10 @@ impl Studio {
         self.ui.signature_preview = d.extra.preview.clone().filter(|_| p.mode == 2);
         self.ui.signature = Some(p);
         self.begin(kind);
-        self.status =
-            "Fai clic sul foglio o trascina il riquadro di inserimento. Esc per annullare.".into();
+        self.status = crate::language::tr(
+            "Fai clic sul foglio o trascina il riquadro di inserimento. Esc per annullare.",
+        )
+        .into();
         Ok(())
     }
 
@@ -232,7 +255,7 @@ impl Studio {
             .ui
             .signature
             .as_ref()
-            .ok_or("Scegli un elemento da inserire.")?;
+            .ok_or(crate::language::tr("Scegli un elemento da inserire."))?;
         if c == "quick-symbol" {
             let size = (rect[2] - rect[0]).min(rect[3] - rect[1]);
             rect[2] = rect[0] + size;
@@ -246,7 +269,7 @@ impl Studio {
         self.change(
             ctx,
             out,
-            "Elemento inserito. Da Firma puoi salvare una copia separata.",
+            crate::language::tr("Elemento inserito. Da Firma puoi salvare una copia separata."),
         )?;
         self.ui.signature = None;
         self.ui.draw = "";
@@ -267,8 +290,15 @@ impl Studio {
     }
 
     pub(super) fn submit_form(&mut self, ctx: &Context) -> Result<()> {
-        let d = self.ui.dialog.as_ref().ok_or("Campo assente.")?;
-        let f = d.field.as_ref().ok_or("Campo assente.")?;
+        let d = self
+            .ui
+            .dialog
+            .as_ref()
+            .ok_or(crate::language::tr("Campo assente."))?;
+        let f = d
+            .field
+            .as_ref()
+            .ok_or(crate::language::tr("Campo assente."))?;
         let input = if f.check || f.radio.is_some() {
             if d.extra.flags[0] == f.value.is_empty() {
                 if d.extra.flags[0] {
@@ -287,7 +317,7 @@ impl Studio {
             let out = self
                 .engine
                 .fill(doc.history.current(), doc.page, f.id, input)?;
-            self.change(ctx, out, "Campo aggiornato.")?;
+            self.change(ctx, out, crate::language::tr("Campo aggiornato."))?;
         }
         self.ui.dialog = None;
         Ok(())
@@ -303,7 +333,10 @@ impl Studio {
         if current.is_some() {
             self.submit_form(ctx)?;
         }
-        let view = self.view.as_ref().ok_or("Pagina assente.")?;
+        let view = self
+            .view
+            .as_ref()
+            .ok_or(crate::language::tr("Pagina assente."))?;
         let fields = view
             .fields
             .iter()
@@ -311,7 +344,7 @@ impl Studio {
             .collect::<Vec<_>>();
         let count = fields.len();
         if count == 0 {
-            return Err("Questa pagina non ha campi compilabili.".into());
+            return Err(crate::language::tr("Questa pagina non ha campi compilabili.").into());
         }
         let at = fields.iter().position(|f| Some(f.id) == current);
         let index = match (at, backwards) {

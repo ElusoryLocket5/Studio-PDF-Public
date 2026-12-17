@@ -123,8 +123,10 @@ pub(super) fn heading(ui: &mut Ui, title: &str, closable: bool) -> bool {
                 ui.id().with("close"),
                 Sense::click(),
             )
-            .on_hover_text("Chiudi (Esc)");
-        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Chiudi"));
+            .on_hover_text(crate::language::tr("Chiudi (Esc)"));
+        r.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, true, crate::language::tr("Chiudi"))
+        });
         if r.hovered() || r.has_focus() {
             ui.painter()
                 .circle_filled(c, 10., ui.visuals().widgets.hovered.bg_fill);
@@ -261,13 +263,14 @@ fn style_label(ui: &mut Ui, label: &str) {
 }
 
 fn appearance_tab(ui: &mut Ui, chosen: &mut appearance::ThemeMode, dark: &mut bool) {
+    crate::language::controls(ui);
     use appearance::ThemeMode::{Classic, Glass};
     let mut style = usize::from(*chosen == Glass);
     Grid::new("settings-style")
         .spacing(vec2(14., 10.))
         .num_columns(2)
         .show(ui, |ui| {
-            style_label(ui, "Stile");
+            style_label(ui, crate::language::tr("Stile"));
             segments(
                 ui,
                 "theme",
@@ -277,11 +280,11 @@ fn appearance_tab(ui: &mut Ui, chosen: &mut appearance::ThemeMode, dark: &mut bo
             );
             *chosen = if style == 0 { Classic } else { Glass };
             ui.end_row();
-            style_label(ui, "Colore dei comandi");
+            style_label(ui, crate::language::tr("Colore dei comandi"));
             optics::accent_choice(ui);
             ui.end_row();
             ui.label("");
-            let _toggle = check(ui, dark, "Modalità scura");
+            let _toggle = check(ui, dark, crate::language::tr("Modalità scura"));
             #[cfg(test)]
             interaction::record(ui, "Modalità scura", _toggle.rect);
             ui.end_row();
@@ -291,9 +294,9 @@ fn appearance_tab(ui: &mut Ui, chosen: &mut appearance::ThemeMode, dark: &mut bo
         let id = Id::new("settings-glass-expanded");
         let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let label = if expanded {
-            "▾  Regolazioni Liquid Glass"
+            crate::language::tr("▾  Regolazioni Liquid Glass")
         } else {
-            "▸  Regolazioni Liquid Glass"
+            crate::language::tr("▸  Regolazioni Liquid Glass")
         };
         if ui
             .add(Button::new(RichText::new(label).color(appearance::accent(ui.ctx()))).frame(false))
@@ -308,38 +311,47 @@ fn appearance_tab(ui: &mut Ui, chosen: &mut appearance::ThemeMode, dark: &mut bo
         hint(
             ui,
             match glass::availability().kind {
-                glass::MaterialKind::LiquidGlass => "Materiale Liquid Glass nativo di macOS.",
+                glass::MaterialKind::LiquidGlass => {
+                    crate::language::tr("Materiale Liquid Glass nativo di macOS.")
+                }
                 glass::MaterialKind::Vibrancy => {
-                    "Materiale compatibile con questa versione di macOS."
+                    crate::language::tr("Materiale compatibile con questa versione di macOS.")
                 }
-                glass::MaterialKind::Opaque => {
-                    "Superfici opache per rispettare accessibilità e contrasto."
-                }
+                glass::MaterialKind::Opaque => crate::language::tr(
+                    "Superfici opache per rispettare accessibilità e contrasto.",
+                ),
             },
         );
     } else {
         hint(
             ui,
-            "Lo stile e il colore dei comandi non modificano l’aspetto del PDF.",
+            crate::language::tr(
+                "Lo stile e il colore dei comandi non modificano l’aspetto del PDF.",
+            ),
         );
     }
 }
 
 impl Studio {
     fn recovery_tab(&mut self, ui: &mut Ui) {
-        workflows::section_title(ui, "Bozze private su questo Mac");
+        workflows::section_title(ui, crate::language::tr("Bozze private su questo Mac"));
         let intervals = [5, 10, 30, 60];
         let seconds = self.recovery.as_ref().map_or(10, |r| r.interval());
         let mut i = intervals.iter().position(|&s| s == seconds).unwrap_or(1);
         ui.horizontal(|ui| {
-            ui.label("Conserva una bozza privata ogni");
+            ui.label(crate::language::tr("Conserva una bozza privata ogni"));
             let r = ui.add_enabled_ui(self.recovery.is_some(), |ui| {
                 crate::choices::popup(
                     ui,
                     "intervallo-recupero",
                     116.,
                     &mut i,
-                    &["5 secondi", "10 secondi", "30 secondi", "1 minuto"],
+                    &[
+                        crate::language::tr("5 secondi"),
+                        crate::language::tr("10 secondi"),
+                        crate::language::tr("30 secondi"),
+                        crate::language::tr("1 minuto"),
+                    ],
                 )
             });
             if let Some(recovery) = &mut self.recovery {
@@ -351,31 +363,36 @@ impl Studio {
             }
         });
         if self.recovery.is_none() && self.ui.capture.is_none() {
-            ui.label("Recupero automatico non disponibile in questa sessione.");
+            ui.label(crate::language::tr(
+                "Recupero automatico non disponibile in questa sessione.",
+            ));
         }
         ui.separator();
-        hint(ui,"L’originale cambia solo quando premi Salva. Nell’editor foto, scegli Applica foto per includere il ritocco nella bozza.");
+        hint(ui,crate::language::tr("L’originale cambia solo quando premi Salva. Nell’editor foto, scegli Applica foto per includere il ritocco nella bozza."));
     }
 
     #[cfg(target_os = "macos")]
     fn updates_tab(&self, ui: &mut Ui, action: &mut Option<Action>) {
         workflows::section_title(ui, &format!("Studio PDF {}", env!("CARGO_PKG_VERSION")));
         let status = if cfg!(test) || self.ui.capture.is_some() {
-            "Controllo automatico sospeso durante la prova.".into()
+            crate::language::tr("Controllo automatico sospeso durante la prova.").into()
         } else {
             updates::status().unwrap_or_else(|e| e.to_string())
         };
         ui.label(status);
         ui.horizontal(|ui| {
-            if ui.button("Verifica aggiornamenti…").clicked() {
+            if ui
+                .button(crate::language::tr("Verifica aggiornamenti…"))
+                .clicked()
+            {
                 *action = Some(Action::Cmd("updates"));
             }
-            if ui.button("Informazioni…").clicked() {
+            if ui.button(crate::language::tr("Informazioni…")).clicked() {
                 *action = Some(Action::Cmd("updateaccess"));
             }
         });
         ui.separator();
-        hint(ui,"Gli aggiornamenti sono pubblici e non richiedono un account. Al riavvio Studio PDF riapre i documenti con le modifiche in corso, senza sovrascrivere gli originali.");
+        hint(ui,crate::language::tr("Gli aggiornamenti sono pubblici e non richiedono un account. Al riavvio Studio PDF riapre i documenti con le modifiche in corso, senza sovrascrivere gli originali."));
     }
 
     pub(super) fn settings_ui(&mut self, ctx: &Context, _action: &mut Option<Action>) {
@@ -390,7 +407,7 @@ impl Studio {
         let mut tab = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
         let mut sheet = lens::Sheet::new(ctx, frame(ctx, Frame::window(&ctx.style())));
         let width = 602.;
-        let response = Window::new("Impostazioni")
+        let response = Window::new(crate::language::tr("Impostazioni"))
             .frame(sheet.frame)
             .id(Id::new("impostazioni-studio-pdf"))
             .title_bar(false)
@@ -403,13 +420,13 @@ impl Studio {
                 sheet.begin(ui);
                 ui.set_width(width);
                 ui.multiply_opacity(0.65 + 0.35 * reveal);
-                close |= heading(ui, "Impostazioni", true);
+                close |= heading(ui, crate::language::tr("Impostazioni"), true);
                 let labels = [
-                    "Aspetto",
-                    "Recupero automatico",
-                    "Versioni precedenti",
+                    crate::language::tr("Aspetto"),
+                    crate::language::tr("Recupero automatico"),
+                    crate::language::tr("Versioni precedenti"),
                     #[cfg(target_os = "macos")]
-                    "Aggiornamenti",
+                    crate::language::tr("Aggiornamenti"),
                     #[cfg(target_os = "macos")]
                     "Privacy",
                 ];
@@ -448,7 +465,10 @@ impl Studio {
                 ui.horizontal(|ui| {
                     hint(ui, concat!("Studio PDF ", env!("CARGO_PKG_VERSION")));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(primary_button(ctx, "Fine")).clicked() {
+                        if ui
+                            .add(primary_button(ctx, crate::language::tr("Fine")))
+                            .clicked()
+                        {
                             close = true;
                         }
                     });

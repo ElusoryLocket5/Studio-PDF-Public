@@ -26,9 +26,14 @@ impl Plan {
             .map(|r| usize::from(r.suggest(profile, today)))
             .sum::<usize>();
         self.notice = if n == 0 {
-            "Nessun suggerimento per i campi vuoti. Puoi compilarli a mano.".into()
+            crate::language::tr("Nessun suggerimento per i campi vuoti. Puoi compilarli a mano.")
+                .into()
         } else {
-            format!("Valori suggeriti: {n}. Verificali prima di applicare.")
+            if crate::language::english() {
+                format!("Suggested values: {n}. Review them before applying.")
+            } else {
+                format!("Valori suggeriti: {n}. Verificali prima di applicare.")
+            }
         };
     }
     fn count(&self) -> usize {
@@ -43,7 +48,10 @@ impl Studio {
             || self.current().locked
             || self.view.as_ref().is_none_or(|v| v.read_only)
         {
-            return Err("Per compilare i campi serve una pagina modificabile.".into());
+            return Err(crate::language::tr(
+                "Per compilare i campi serve una pagina modificabile.",
+            )
+            .into());
         }
         let doc = &self.docs[self.active];
         self.ui
@@ -57,7 +65,9 @@ impl Studio {
                     && p.page == doc.page
                     && Arc::ptr_eq(&p.base, doc.history.current())
             })
-            .ok_or_else(|| "Pagina o documento cambiati. Ripeti il riconoscimento.".into())
+            .ok_or_else(|| {
+                crate::language::tr("Pagina o documento cambiati. Ripeti il riconoscimento.").into()
+            })
     }
 
     pub(super) fn smart_command(&mut self, cmd: &str) -> Result<()> {
@@ -68,7 +78,10 @@ impl Studio {
                     || self.current().locked
                     || self.view.as_ref().is_none_or(|v| v.read_only)
                 {
-                    return Err("Per compilare i campi serve una pagina modificabile.".into());
+                    return Err(crate::language::tr(
+                        "Per compilare i campi serve una pagina modificabile.",
+                    )
+                    .into());
                 }
                 let doc = self.current();
                 let base = doc.history.current().clone();
@@ -76,7 +89,11 @@ impl Studio {
                 let rows = self.engine.recognize_fields(&base, page)?;
                 let mut d = Dialog::new(
                     "smart-fill",
-                    &format!("Riconosci campi · Pagina {}", page + 1),
+                    &if crate::language::english() {
+                        format!("Detect fields · Page {}", page + 1)
+                    } else {
+                        format!("Riconosci campi · Pagina {}", page + 1)
+                    },
                     "",
                 );
                 d.extra.smart = Some(Box::new(Plan {
@@ -93,7 +110,7 @@ impl Studio {
             }
             "smart-suggest" => {
                 if self.smart_plan()?.draft.is_some() {
-                    return Err("Torna alla modifica dei campi.".into());
+                    return Err(crate::language::tr("Torna alla modifica dei campi.").into());
                 }
                 let directory = match &self.ui.esign_directory {
                     Some(path) => path.clone(),
@@ -103,7 +120,7 @@ impl Studio {
                 self.smart_plan()?.suggest(&profile, &fill_sign::today());
             }
             "smart-back" => self.smart_plan()?.draft = None,
-            _ => return Err("Comando sconosciuto.".into()),
+            _ => return Err(crate::language::tr("Comando sconosciuto.").into()),
         }
         Ok(())
     }
@@ -114,7 +131,7 @@ impl Studio {
             self.change(
                 ctx,
                 bytes,
-                "Pagina compilata. Puoi annullare in un solo passaggio.",
+                crate::language::tr("Pagina compilata. Puoi annullare in un solo passaggio."),
             )?;
             self.ui.dialog = None;
             return Ok(());
@@ -124,11 +141,11 @@ impl Studio {
             .dialog
             .as_ref()
             .and_then(|d| d.extra.smart.as_ref())
-            .ok_or("Proposta assente.")?;
+            .ok_or(crate::language::tr("Proposta assente."))?;
         let bytes = self.engine.fill_recognized(&p.base, p.page, &p.rows)?;
         let v = self.engine.preview(&bytes, p.page)?;
         let image = ctx.load_texture(
-            "Anteprima modulo",
+            crate::language::tr("Anteprima modulo"),
             ColorImage::from_rgba_unmultiplied(v.size, &v.rgba),
             TextureOptions::LINEAR,
         );
@@ -146,8 +163,12 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         return;
     };
     if let Some(draft) = &p.draft {
-        ui.strong(format!("Anteprima · Campi modificati: {}", p.count()));
-        ui.small("Solo i campi indicati verranno aggiornati. I contorni colorati sono visibili solo qui.");
+        ui.strong(if crate::language::english() {
+            format!("Preview · Fields changed: {}", p.count())
+        } else {
+            format!("Anteprima · Campi modificati: {}", p.count())
+        });
+        ui.small(crate::language::tr("Solo i campi indicati verranno aggiornati. I contorni colorati sono visibili solo qui."));
         let size = draft.image.size_vec2();
         let k = (ui.available_width() / size.x)
             .min((ui.ctx().content_rect().height() - 270.).clamp(280., 670.) / size.y);
@@ -171,9 +192,9 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         ui.separator();
         for row in p.rows.iter().filter(|r| r.changed()) {
             let value = match (row.check, row.input.is_empty()) {
-                (true, true) => "Non selezionata",
-                (true, false) => "Selezionata",
-                (false, true) => "Campo svuotato",
+                (true, true) => crate::language::tr("Non selezionata"),
+                (true, false) => crate::language::tr("Selezionata"),
+                (false, true) => crate::language::tr("Campo svuotato"),
                 _ => &row.input,
             };
             ui.label(format!("{}  ·  {value}", row.label));
@@ -181,19 +202,27 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         return;
     }
     if p.rows.is_empty() {
-        ui.strong("Nessun campo compilabile riconosciuto su questa pagina.");
-        ui.label("Per i moduli scansionati o i campi non riconosciuti puoi usare Aggiungi testo o Spunta. I campi protetti e condivisi restano invariati.");
+        ui.strong(crate::language::tr(
+            "Nessun campo compilabile riconosciuto su questa pagina.",
+        ));
+        ui.label(crate::language::tr("Per i moduli scansionati o i campi non riconosciuti puoi usare Aggiungi testo o Spunta. I campi protetti e condivisi restano invariati."));
         return;
     }
-    ui.strong(format!("Campi disponibili · {}", p.rows.len()));
-    ui.label("Compila solo le voci che ti interessano. Le righe e le caselle statiche compilate diventeranno campi PDF modificabili.");
+    ui.strong(if crate::language::english() {
+        format!("Available fields · {}", p.rows.len())
+    } else {
+        format!("Campi disponibili · {}", p.rows.len())
+    });
+    ui.label(crate::language::tr("Compila solo le voci che ti interessano. Le righe e le caselle statiche compilate diventeranno campi PDF modificabili."));
     if ui
-        .button("Suggerisci dal profilo e dalla data odierna")
+        .button(crate::language::tr(
+            "Suggerisci dal profilo e dalla data odierna",
+        ))
         .clicked()
     {
         *action = Some(Action::Cmd("smart-suggest"));
     }
-    ui.small("Solo su questo Mac. Nome, email, iniziali e data vengono proposti nei campi vuoti. Nessun invio.");
+    ui.small(crate::language::tr("Solo su questo Mac. Nome, email, iniziali e data vengono proposti nei campi vuoti. Nessun invio."));
     if !p.notice.is_empty() {
         ui.label(&p.notice);
     }
@@ -206,17 +235,20 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
                     ui.add(Label::new(&row.label).truncate())
                         .on_hover_text(&row.label);
                     ui.weak(if row.native() {
-                        "Campo PDF"
+                        crate::language::tr("Campo PDF")
                     } else if row.check {
-                        "Casella rilevata"
+                        crate::language::tr("Casella rilevata")
                     } else {
-                        "Spazio rilevato"
+                        crate::language::tr("Spazio rilevato")
                     });
                 });
                 ui.allocate_ui(vec2(230., 26.), |ui| {
                     if row.check {
                         let mut checked = !row.input.is_empty();
-                        if ui.checkbox(&mut checked, "Selezionata").changed() {
+                        if ui
+                            .checkbox(&mut checked, crate::language::tr("Selezionata"))
+                            .changed()
+                        {
                             row.input = if checked { "Yes".into() } else { String::new() };
                         }
                     } else {
@@ -224,12 +256,15 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
                             TextEdit::singleline(&mut row.input)
                                 .char_limit(250)
                                 .desired_width(218.)
-                                .hint_text("Inserisci valore"),
+                                .hint_text(crate::language::tr("Inserisci valore")),
                         );
                     }
                 });
                 if ui
-                    .add_enabled(row.changed(), Button::new("Ripristina"))
+                    .add_enabled(
+                        row.changed(),
+                        Button::new(crate::language::tr("Ripristina")),
+                    )
                     .clicked()
                 {
                     row.input.clone_from(&row.initial);
@@ -242,7 +277,11 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
 pub(super) fn footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bool {
     if let Some(p) = d.extra.smart.as_deref().filter(|p| !p.rows.is_empty()) {
         let preview = p.draft.is_some();
-        let label = if preview { "Applica" } else { "Anteprima" };
+        let label = if preview {
+            crate::language::tr("Applica")
+        } else {
+            crate::language::tr("Anteprima")
+        };
         if ui
             .add_enabled(
                 p.count() > 0,
@@ -254,12 +293,19 @@ pub(super) fn footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bo
         {
             *action = Some(Action::Submit);
         }
-        if preview && ui.add_sized([82., 26.], Button::new("Modifica")).clicked() {
+        if preview
+            && ui
+                .add_sized([82., 26.], Button::new(crate::language::tr("Modifica")))
+                .clicked()
+        {
             *action = Some(Action::Cmd("smart-back"));
         }
-        return ui.add_sized([78., 26.], Button::new("Annulla")).clicked();
+        return ui
+            .add_sized([78., 26.], Button::new(crate::language::tr("Annulla")))
+            .clicked();
     }
-    ui.add_sized([78., 26.], Button::new("Chiudi")).clicked()
+    ui.add_sized([78., 26.], Button::new(crate::language::tr("Chiudi")))
+        .clicked()
 }
 
 #[cfg(test)]
