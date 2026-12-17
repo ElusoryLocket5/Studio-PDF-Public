@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.7.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.7.1   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.7.1
+
+Il recupero della sessione conserva lo scorrimento verticale o orizzontale, l’orientamento della vista e la pagina attiva nella coppia affiancata.
+
+La richiesta di password appare quando il lettore segnala che il PDF la richiede. Errori di lettura, protezioni non supportate e tempi di attesa scaduti hanno messaggi distinti.
 
 NOVITÀ DELLA VERSIONE 2.7.0
 
