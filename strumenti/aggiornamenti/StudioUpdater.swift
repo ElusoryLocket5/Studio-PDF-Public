@@ -1,7 +1,11 @@
 // Anonymous public Sparkle updater. No credential provider, Keychain access,
-// broker, local relay or authentication transport is compiled into this bridge.
+// broker or authentication transport. A one-use IPv4 loopback endpoint serves
+// only the pinned, verified public ZIP to the bundled Sparkle downloader.
 import AppKit
 import Foundation
+import CryptoKit
+import Network
+import CFNetwork
 import Sparkle
 import UserNotifications
 
@@ -12,7 +16,10 @@ private func failure(_ text: String) -> NSError {
 private enum PublicUpdatePolicy {
     static let repository = "ElusoryLocket5/Studio-PDF-Public"
     static let feed = URL(string: "https://raw.githubusercontent.com/\(repository)/main/updates/appcast.xml")!
-    static let maximumArchive: UInt64 = 1_073_741_824
+    // Independent of the mutable bundle metadata. Any deliberate key rotation
+    // must ship in a bridge update verified by the preceding production key.
+    static let signingKey = "9/oWq8876b3qNEA2PChIVZqrcGBg++///ZhRIVV3AIA="
+    static let maximumArchive: UInt64 = 128 * 1024 * 1024
     static func feedAllowed(_ url: URL?) -> Bool { url?.absoluteString == feed.absoluteString }
     static func archiveAllowed(_ url: URL?) -> Bool {
         guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -37,7 +44,8 @@ private enum PublicUpdatePolicy {
               info["SURequireFeedBundleIdentifier"] as? Bool == true,
               (info["SUSignedFeedFailureExpirationInterval"] as? NSNumber)?.doubleValue == 0,
               let key = info["SUPublicEDKey"] as? String,
-              Data(base64Encoded: key)?.count == 32 else { return false }
+              key == signingKey, let bytes = Data(base64Encoded: key),
+              bytes.count == 32, bytes.base64EncodedString() == key else { return false }
         return true
     }
     static func signatureAllowed(_ value: String?) -> Bool {
@@ -62,6 +70,242 @@ private enum PublicUpdatePolicy {
     }
 }
 
+/// Identity comes exclusively from Sparkle's signed, policy-checked enclosure.
+private struct SignedArchive: Equatable {
+    let source: URL
+    let size: Int
+    let signature: Data
+    let build: String
+
+    init?(_ item: SUAppcastItem) {
+        guard PublicUpdatePolicy.itemAllowed(item), let url = item.fileURL,
+              let enclosure = item.propertiesDictionary["enclosure"] as? [String: Any],
+              let encoded = enclosure["sparkle:edSignature"] as? String,
+              let raw = Data(base64Encoded: encoded), raw.count == 64 else { return nil }
+        source = url; size = Int(item.contentLength); signature = raw; build = item.versionString
+    }
+    func verify(_ data: Data) -> VerifiedArchive? {
+        guard data.count == size, let bytes = Data(base64Encoded: PublicUpdatePolicy.signingKey),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes),
+              key.isValidSignature(signature, for: data) else { return nil }
+        return VerifiedArchive(archive: self, body: data)
+    }
+    struct VerifiedArchive {
+        let archive: SignedArchive
+        let body: Data
+        fileprivate init(archive: SignedArchive, body: Data) { self.archive = archive; self.body = body }
+    }
+}
+
+/// A serial URLSession data delegate, never a download task. No unverified ZIP
+/// is written to a file, cached, or made available to Sparkle.
+private final class ArchiveFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let archive: SignedArchive
+    private let progress: (UInt64) -> Void
+    private let completion: (SignedArchive.VerifiedArchive?) -> Void
+    private var body = Data()
+    private var redirects = 0
+    private var accepted = false
+
+    init(_ archive: SignedArchive, progress: @escaping (UInt64) -> Void,
+         completion: @escaping (SignedArchive.VerifiedArchive?) -> Void) {
+        self.archive = archive; self.progress = progress; self.completion = completion
+    }
+
+    static func configuration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil; config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 300
+        config.connectionProxyDictionary = [:]
+        return config
+    }
+    func start() -> URLSession {
+        let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: Self.configuration(), delegate: self, delegateQueue: queue)
+        session.dataTask(with: Self.request(archive.source)).resume()
+        return session
+    }
+    private static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return request
+    }
+    static func allowedDestination(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.port == nil, parts.user == nil,
+              parts.password == nil, parts.fragment == nil,
+              ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(parts.host ?? "")
+        else { return false }
+        return parts.percentEncodedPath.hasPrefix("/github-production-release-asset/")
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        redirects += 1
+        guard redirects == 1, response.url == archive.source,
+              let url = request.url, Self.allowedDestination(url) else {
+            completionHandler(nil); return
+        }
+        completionHandler(Self.request(url))
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+            ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard !accepted, let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let url = response.url, url == archive.source || Self.allowedDestination(url),
+              response.expectedContentLength == -1 || response.expectedContentLength == Int64(archive.size),
+              (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity"
+        else { completionHandler(.cancel); return }
+        body.reserveCapacity(archive.size); accepted = true; completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard accepted, data.count <= archive.size - body.count else {
+            accepted = false; dataTask.cancel(); return
+        }
+        body.append(data)
+        let count = UInt64(data.count)
+        DispatchQueue.main.async { [progress] in progress(count) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { session.finishTasksAndInvalidate() }
+        let verified = error == nil && accepted ? archive.verify(body) : nil
+        body = Data()
+        DispatchQueue.main.async { [completion] in completion(verified) }
+    }
+}
+
+/// Sparkle 2.11 accepts only HTTP(S). One IPv4 loopback connection receives the
+/// already verified bytes. The source URL, signed parameters and archive remain
+/// private to this process until the fixed-length handoff to Sparkle.
+// Every NW callback and operation on this object is confined to the main queue.
+private final class ArchiveHandoff: @unchecked Sendable {
+    private let verified: SignedArchive.VerifiedArchive
+    private let path: String
+    private var listener: NWListener?
+    private var connection: NWConnection?
+    private var endpoint: URL?
+    private var ready: ((Bool) -> Void)?
+    private var deadline: DispatchWorkItem?
+    private var header = Data()
+    private var offered = false
+    init(_ verified: SignedArchive.VerifiedArchive) {
+        self.verified = verified
+        path = "/" + UUID().uuidString + "/" + verified.archive.source.lastPathComponent
+    }
+    static func directOnly(_ url: URL) -> Bool {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
+              let proxies = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]],
+              proxies.count == 1, let type = proxies.first?[kCFProxyTypeKey as String] as? String
+        else { return false }
+        return type == kCFProxyTypeNone as String
+    }
+    func start(_ completion: @escaping (Bool) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        ready = completion
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        parameters.requiredInterfaceType = .loopback
+        guard let server = try? NWListener(using: parameters) else { stop(); return }
+        listener = server
+        server.newConnectionLimit = 1
+        server.stateUpdateHandler = { [weak self, weak server] state in
+            guard let self, let server, self.listener === server else { return }
+            switch state {
+            case .ready:
+                guard let port = server.port,
+                      let url = URL(string: "http://127.0.0.1:\(port.rawValue)\(self.path)"),
+                      Self.directOnly(url) else { self.stop(); return }
+                self.endpoint = url
+                let callback = self.ready; self.ready = nil; callback?(true)
+            case .failed, .cancelled: self.stop()
+            default: break
+            }
+        }
+        server.newConnectionHandler = { [weak self] connection in
+            guard let self, self.listener != nil, self.offered, self.connection == nil,
+                  case let .hostPort(.ipv4(peer), _) = connection.endpoint,
+                  peer.rawValue == IPv4Address.loopback.rawValue else { connection.cancel(); self?.stop(); return }
+            self.listener?.cancel(); self.listener = nil
+            self.connection = connection
+            connection.start(queue: .main)
+            self.read()
+        }
+        let timeout = DispatchWorkItem { [weak self] in self?.stop() }
+        deadline = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
+        server.start(queue: .main)
+    }
+    func take(_ archive: SignedArchive) -> URL? {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !offered, archive == verified.archive, let endpoint, Self.directOnly(endpoint),
+              listener != nil else { return nil }
+        offered = true
+        return endpoint
+    }
+    private func read() {
+        connection?.receive(minimumIncompleteLength: 1, maximumLength: 8192 - header.count) {
+            [weak self] data, _, done, error in
+            guard let self else { return }
+            guard error == nil, let data, !data.isEmpty else { self.stop(); return }
+            self.header.append(data)
+            guard self.header.range(of: Data("\r\n\r\n".utf8)) != nil else {
+                if done || self.header.count >= 8192 { self.stop() } else { self.read() }
+                return
+            }
+            guard let port = self.endpoint?.port, let raw = String(data: self.header, encoding: .ascii),
+                  Self.validRequest(raw, path: self.path, port: port) else { self.stop(); return }
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: \(self.verified.body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            self.connection?.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] err in
+                if err == nil { self?.send(0) } else { self?.stop() }
+            })
+        }
+    }
+    static func validRequest(_ raw: String, path: String, port: Int) -> Bool {
+        guard raw.hasSuffix("\r\n\r\n") else { return false }
+        let lines = String(raw.dropLast(2)).components(separatedBy: "\r\n")
+        guard lines.first == "GET \(path) HTTP/1.1" else { return false }
+        var host = false
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex else { return false }
+            let name = line[..<colon].lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            switch name {
+            case "host":
+                guard !host, value == "127.0.0.1:\(port)" else { return false }
+                host = true
+            case "transfer-encoding", "authorization", "proxy-authorization", "origin", "range": return false
+            case "content-length": if value != "0" { return false }
+            default: break
+            }
+        }
+        return host
+    }
+    private func send(_ offset: Int) {
+        let end = min(offset + 256 * 1024, verified.body.count)
+        let final = end == verified.body.count
+        connection?.send(content: verified.body.subdata(in: offset..<end),
+                         contentContext: final ? .finalMessage : .defaultMessage, isComplete: true,
+                         completion: .contentProcessed { [weak self] error in
+            if error != nil || final { self?.stop() } else { self?.send(end) }
+        })
+    }
+    func stop() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        deadline?.cancel(); deadline = nil
+        listener?.cancel(); listener = nil
+        connection?.cancel(); connection = nil; endpoint = nil
+        let callback = ready; ready = nil; callback?(false)
+    }
+}
+
 private final class InstallConsent {
     private var accepted = false
     func record(_ choice: SPUUserUpdateChoice) { accepted = choice == .install }
@@ -81,29 +325,121 @@ private final class InstallConsent {
     }
 }
 
-// The user's initial Install click authorizes download + install + relaunch.
-// Sparkle still verifies signatures and the editor still approves its checkpoint.
-// Background checks or a cancelled session never grant installation consent.
+/// Main-queue ownership of a single, consented transfer. The generation check
+/// rejects callbacks from older, cancelled tasks. No automatic retry.
+@MainActor private final class ArchiveTransfer {
+    enum Outcome { case ready, cancelled, failed }
+    private var generation: UUID?
+    private var session: URLSession?
+    private var handoff: ArchiveHandoff?
+    private var completed: ((Outcome) -> Void)?
+    var validConfiguration: () -> Bool = { false }
+    var reportFailure: () -> Void = {}
+
+    func begin(_ item: SUAppcastItem, progress: @escaping (UInt64) -> Void,
+               completion: @escaping (Outcome) -> Void) {
+        guard generation == nil, validConfiguration(), let archive = SignedArchive(item)
+        else { completion(.failed); return }
+        let id = UUID()
+        generation = id; completed = completion
+        let fetch = ArchiveFetch(archive, progress: { [weak self] count in
+            if self?.generation == id { progress(count) }
+        }, completion: { [weak self] verified in
+            guard let self, self.generation == id else { return }
+            self.session = nil
+            guard let verified, self.validConfiguration() else { self.finish(.failed); return }
+            let local = ArchiveHandoff(verified)
+            self.handoff = local
+            local.start { [weak self] ready in
+                guard let self, self.generation == id else { return }
+                self.finish(ready && self.validConfiguration() ? .ready : .failed)
+            }
+        })
+        session = fetch.start()
+    }
+    private func finish(_ result: Outcome) {
+        let callback = completed; completed = nil
+        if result != .ready {
+            generation = nil
+            session?.invalidateAndCancel(); session = nil
+            handoff?.stop(); handoff = nil
+        }
+        callback?(result)
+    }
+    func cancel() { finish(.cancelled) }
+    func redirect(_ item: SUAppcastItem, request: NSMutableURLRequest) {
+        PublicUpdatePolicy.stripAuthentication(request)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let requested = request.url
+        // Explicit rejection before network dispatch, including all unexpected
+        // scheduled, repeated, or stale download requests.
+        request.url = URL(string: "about:blank")!
+        guard validConfiguration(), let archive = SignedArchive(item), requested == archive.source,
+              request.httpMethod == "GET", let url = handoff?.take(archive) else { cancel(); return }
+        request.url = url
+    }
+}
+
+// Honor one click. Delay Sparkle's install reply until the ZIP has been verified,
+// keeping its standard progress window and cancel action during the first phase.
 private final class OneClickUserDriver: SPUStandardUserDriver {
     private let consent = InstallConsent()
+    var transfer: ArchiveTransfer?
+    private var showingProgress = false
+    private var cancelHandoff: (() -> Void)?
+
     override func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         consent.reset()
         super.showUpdateFound(with: item, state: state) { [weak self] choice in
-            self?.consent.record(choice)
-            reply(choice)
+            guard let self, let transfer = self.transfer else { reply(.dismiss); return }
+            guard choice == .install, state.stage == .notDownloaded else {
+                self.consent.record(choice); reply(choice); return
+            }
+            self.beginProgress(length: item.contentLength)
+            transfer.begin(item, progress: { [weak self] count in self?.progress(count) }) { [weak self] result in
+                guard let self, result == .ready else {
+                    reply(.dismiss)
+                    if result == .failed { transfer.reportFailure() }
+                    return
+                }
+                self.consent.record(.install)
+                reply(.install)
+            }
         }
     }
+    private func beginProgress(length: UInt64) {
+        showingProgress = true
+        super.showDownloadInitiated { [weak self] in
+            guard let self else { return }
+            self.consent.reset()
+            let cancel = self.cancelHandoff; self.cancelHandoff = nil
+            self.transfer?.cancel(); cancel?()
+        }
+        super.showDownloadDidReceiveExpectedContentLength(length)
+    }
+    private func progress(_ bytes: UInt64) { super.showDownloadDidReceiveData(ofLength: bytes) }
     override func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         if consent.consume() { reply(.install) }
         else { super.showReady(toInstallAndRelaunch: reply) }
     }
     override func showDownloadInitiated(cancellation: @escaping () -> Void) {
-        super.showDownloadInitiated { [weak self] in
-            self?.consent.reset(); cancellation()
-        }
+        guard showingProgress else { cancellation(); return }
+        cancelHandoff = cancellation
+    }
+    override func showDownloadDidReceiveExpectedContentLength(_ length: UInt64) {
+        if !showingProgress { super.showDownloadDidReceiveExpectedContentLength(length) }
+    }
+    override func showDownloadDidReceiveData(ofLength length: UInt64) {
+        if !showingProgress { super.showDownloadDidReceiveData(ofLength: length) }
+    }
+    override func showDownloadDidStartExtractingUpdate() {
+        cancelHandoff = nil; showingProgress = false
+        super.showDownloadDidStartExtractingUpdate()
     }
     override func dismissUpdateInstallation() {
-        consent.reset()
+        consent.reset(); showingProgress = false; cancelHandoff = nil
+        transfer?.cancel()
         super.dismissUpdateInstallation()
     }
 }
@@ -208,6 +544,7 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
     private let metadata: () -> [String: Any]
     private let factory: ((Bridge) -> PublicUpdateController)?
     private let showInformation: (String) -> Void
+    private let transfer = ArchiveTransfer()
     private var controller: PublicUpdateController?
     private var reminder: UpdateReminder?
     private var backgroundCheck = false
@@ -268,6 +605,16 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         if let factory { updater = factory(self) }
         else {
             let driver = OneClickUserDriver(hostBundle: .main, delegate: nil)
+            transfer.validConfiguration = { [weak self] in
+                guard let self, !self.terminating else { return false }
+                return PublicUpdatePolicy.configurationAllowed(self.metadata())
+            }
+            transfer.reportFailure = { [weak self] in
+                guard let self, !self.terminating else { return }
+                self.status = "Aggiornamento interrotto. Download o verifica della firma non riusciti."
+                self.stateChanged()
+            }
+            driver.transfer = transfer
             let native = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
             native.automaticallyDownloadsUpdates = false
             native.sendsSystemProfile = false
@@ -327,14 +674,10 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         }
     }
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
-        PublicUpdatePolicy.stripAuthentication(request)
-        guard PublicUpdatePolicy.configurationAllowed(metadata()), PublicUpdatePolicy.itemAllowed(item),
-              PublicUpdatePolicy.archiveAllowed(request.url) else {
-            request.url = URL(string: "https://invalid.invalid/rejected")!
-            return
-        }
-        request.url = item.fileURL
+        transfer.redirect(item, request: request)
     }
+    func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) { transfer.cancel() }
+    func userDidCancelDownload(_ updater: SPUUpdater) { transfer.cancel() }
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         postponeInstallation(installHandler)
         return true
@@ -364,12 +707,14 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         guard !presentingSettings else { return false }
         if terminating { return true }
         terminating = true
+        transfer.cancel()
         let install = pendingInstall
         pendingOnQuit = nil; pendingInstall = nil; quitRequested = false
         install?()
         return true
     }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        transfer.cancel()
         guard !terminating else { return }
         // Sparkle also reports a completed check with no offer as SUNoUpdateError.
         let detail = error as NSError
@@ -435,17 +780,20 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         noticesState.pending = nil
         guard !noticesState.finish(30, delivered: true), noticesState.sent == 28 else { return false }
         let signature = Data(repeating: 0, count: 64).base64EncodedString()
-        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        let key = "9/oWq8876b3qNEA2PChIVZqrcGBg++///ZhRIVV3AIA="
+        let alternate = Data(repeating: 1, count: 32).base64EncodedString()
         let info: [String: Any] = ["StudioPDFUpdateChannel": "public", "CFBundleIdentifier": "local.studiopdf.pilot", "CFBundleVersion": "27",
             "SUFeedURL": PublicUpdatePolicy.feed.absoluteString, "SUPublicEDKey": key,
             "SURequireSignedFeed": true, "SUVerifyUpdateBeforeExtraction": true,
             "SURequireFeedBundleIdentifier": true, "SUSignedFeedFailureExpirationInterval": 0]
         guard PublicUpdatePolicy.configurationAllowed(info) else { return false }
+        if Bundle.main.infoDictionary?["StudioPDFUpdateChannel"] as? String == "public",
+           !PublicUpdatePolicy.configurationAllowed(Bundle.main.infoDictionary ?? [:]) { return false }
         for name in ["StudioPDFUpdateChannel", "CFBundleIdentifier", "SUFeedURL", "SUPublicEDKey", "SURequireSignedFeed", "SUVerifyUpdateBeforeExtraction", "SURequireFeedBundleIdentifier", "SUSignedFeedFailureExpirationInterval"] {
             var missing = info; missing.removeValue(forKey: name)
             if PublicUpdatePolicy.configurationAllowed(missing) { return false }
         }
-        for (name, value) in [("StudioPDFUpdateChannel", "private" as Any), ("SUPublicEDKey", "invalid"), ("SURequireSignedFeed", false), ("SUVerifyUpdateBeforeExtraction", false), ("SURequireFeedBundleIdentifier", false), ("SUSignedFeedFailureExpirationInterval", 60), ("SUFeedURL", "https://example.org/appcast.xml")] {
+        for (name, value) in [("StudioPDFUpdateChannel", "private" as Any), ("SUPublicEDKey", "invalid"), ("SUPublicEDKey", alternate), ("SUPublicEDKey", key + "\n"), ("SURequireSignedFeed", false), ("SUVerifyUpdateBeforeExtraction", false), ("SURequireFeedBundleIdentifier", false), ("SUSignedFeedFailureExpirationInterval", 60), ("SUFeedURL", "https://example.org/appcast.xml")] {
             var invalid = info; invalid[name] = value
             if PublicUpdatePolicy.configurationAllowed(invalid) { return false }
         }
@@ -465,7 +813,33 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         // Exercise the real public AppcastItem dictionary shape, without a feed,
         // request or download. Sparkle performs cryptographic verification later.
         guard let item = SUAppcastItem(dictionary: ["enclosure": ["url": archive, "length": "1", "sparkle:version": "28", "sparkle:shortVersionString": "0.8.6", "sparkle:edSignature": signature, "sparkle:installationType": "application"]]), PublicUpdatePolicy.itemAllowed(item) else { return false }
+        guard let enclosure = SignedArchive(item), enclosure.verify(Data([0])) == nil else { return false }
+        let config = ArchiveFetch.configuration()
+        guard config.urlCache == nil, config.urlCredentialStorage == nil, config.httpCookieStorage == nil,
+              !config.httpShouldSetCookies, PublicUpdatePolicy.maximumArchive == 128 * 1024 * 1024 else { return false }
+        let cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1/asset"
+        guard ArchiveFetch.allowedDestination(URL(string: cdn)!) else { return false }
+        for destination in [cdn.replacingOccurrences(of: "https:", with: "http:"),
+                            cdn.replacingOccurrences(of: ".com/", with: ".com.invalid/"),
+                            cdn.replacingOccurrences(of: "/github-production-release-asset/", with: "/other/"),
+                            cdn.replacingOccurrences(of: "https://", with: "https://user@"), archive] {
+            if ArchiveFetch.allowedDestination(URL(string: destination)!) { return false }
+        }
+        let path = "/test/Studio-PDF-1.zip"
+        let get = "GET \(path) HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n\r\n"
+        guard ArchiveHandoff.validRequest(get, path: path, port: 8000) else { return false }
+        for bad in [get + get, get.replacingOccurrences(of: "GET", with: "POST"),
+                    get.replacingOccurrences(of: "127.0.0.1", with: "localhost"),
+                    get.replacingOccurrences(of: "/test/", with: "/other/"),
+                    get.replacingOccurrences(of: "Host:", with: "Origin: invalid\r\nHost:")] {
+            if ArchiveHandoff.validRequest(bad, path: path, port: 8000) { return false }
+        }
         let request = NSMutableURLRequest(url: URL(string: archive)!)
+        let unprepared = ArchiveTransfer()
+        unprepared.validConfiguration = { true }
+        unprepared.redirect(item, request: request)
+        guard request.url?.absoluteString == "about:blank" else { return false }
+        unprepared.cancel(); unprepared.cancel()
         for header in ["Authorization", "Proxy-Authorization", "Cookie"] { request.setValue("synthetic-fixture", forHTTPHeaderField: header) }
         PublicUpdatePolicy.stripAuthentication(request)
         guard !request.httpShouldHandleCookies, ["Authorization", "Proxy-Authorization", "Cookie"].allSatisfy({ request.value(forHTTPHeaderField: $0) == nil }) else { return false }
@@ -533,7 +907,8 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         onQuit.pendingOnQuit = { installed += 100 }
         onQuit.sync(true)
         guard onQuit.prepareToQuit(), installed == 1 else { return false }
-        for invalidInfo in [[:], ["StudioPDFUpdateChannel": "private"]] as [[String: Any]] {
+        var swapped = info; swapped["SUPublicEDKey"] = alternate
+        for invalidInfo in [[:], ["StudioPDFUpdateChannel": "private"], swapped] as [[String: Any]] {
             let rejected = Fake()
             let bad = Bridge(metadata: { invalidInfo }, factory: { _ in rejected }, information: { _ in })
             bad.start(); bad.check(); bad.sync(true)
@@ -542,6 +917,9 @@ private final class Bridge: NSObject, SPUUpdaterDelegate {
         }
         return bridge.responds(to: NSSelectorFromString("updaterShouldPromptForPermissionToCheckForUpdates:"))
             && bridge.responds(to: #selector(SPUUpdaterDelegate.updater(_:mayPerform:)))
+            && bridge.responds(to: NSSelectorFromString("updater:willDownloadUpdate:withRequest:"))
+            && bridge.responds(to: NSSelectorFromString("updater:didDownloadUpdate:"))
+            && bridge.responds(to: NSSelectorFromString("userDidCancelDownload:"))
             && bridge.responds(to: NSSelectorFromString("updater:didFindValidUpdate:"))
             && bridge.responds(to: NSSelectorFromString("updater:userDidMakeChoice:forUpdate:state:"))
             && bridge.responds(to: NSSelectorFromString("updater:willInstallUpdateOnQuit:immediateInstallationBlock:"))
