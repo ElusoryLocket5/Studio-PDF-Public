@@ -320,7 +320,7 @@ impl Engine {
         if background(self, before, page, removed.iter().copied())?
             != background(self, after, page, added)?
         {
-            return Err(UNSAFE.into());
+            return Err(Incident::TextBackdrop.classify(UNSAFE));
         }
         Ok(())
     }

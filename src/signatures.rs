@@ -76,6 +76,7 @@ impl Engine {
                 let mut pdf = crypto::unsigned_document(bytes)?;
                 add_ink(&mut pdf, page, rect, profile)?;
                 self.write_structured(pdf, before.pages)
+                    .map_err(|e| Incident::SignatureInsert.classify(e))
             }
             2 => {
                 if profile.image.is_empty() || profile.image.len() > 4 * 1024 * 1024 {
@@ -94,7 +95,8 @@ impl Engine {
                 let mut pdf = crypto::unsigned_document(bytes)?;
                 add_raster(&mut pdf, page, fit, &image)?;
                 let saved = self.write_structured(pdf, before.pages)?;
-                self.verify_signature_image(&before, &saved, page, fit)?;
+                self.verify_signature_image(&before, &saved, page, fit)
+                    .map_err(|e| Incident::SignatureInsert.classify(e))?;
                 Ok(saved)
             }
             _ => Err("Tipo di firma grafica non valido.".into()),

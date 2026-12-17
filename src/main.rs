@@ -25,6 +25,7 @@ mod commands;
 #[cfg(target_os = "macos")]
 mod continuity;
 mod continuous;
+mod diagnostics;
 mod fill_sign;
 mod font_picker;
 mod formatting;
@@ -658,6 +659,7 @@ struct UiState {
     appearance: appearance::Preferences,
     classic_visuals: Option<Visuals>,
     settings_open: bool,
+    diagnostics: diagnostics::State,
     update_error: Option<String>,
     updates_ready: Option<bool>,
     update_close_approved: bool,
@@ -705,6 +707,8 @@ struct UiState {
     upright: bool,
     width_fit: bool,
     facing: bool,
+    layout_document: Option<u64>,
+    spread: sheet::Spread,
     continuous: continuous::Reader,
     compare: bool,
     compare_with: Option<review_ui::Partner>,
@@ -726,6 +730,7 @@ struct UiState {
     recent: Vec<PathBuf>,
     sheet_rect: Option<Rect>,
     canvas_viewport: Option<Rect>,
+    pressed_viewport_width: Option<f32>,
     zoom_anchor: Option<(Vec2, Pos2)>,
     #[cfg(target_os = "macos")]
     native_ready: bool,
@@ -864,6 +869,7 @@ impl Studio {
                     && env::var("STUDIO_TEST_PREFERENCES").as_deref() == Ok("1"),
                 capture,
                 appearance: appearance::Preferences::load(default_glass, isolated),
+                diagnostics: diagnostics::State::load(isolated),
                 ..Default::default()
             },
             active: usize::from(demo),
@@ -1157,10 +1163,7 @@ impl Studio {
                 self.ui.sidebar = n == 4;
                 self.ui.bookmarks_open = false;
                 self.ui.angle = 0;
-                self.ui.facing = false;
-                if n != 0 {
-                    self.ui.continuous = Default::default();
-                }
+                // La modalità di pagina è indipendente dalla categoria della barra.
                 self.ui.compare = false;
             }
             Cmd("paragraph") if writable => {
@@ -1264,9 +1267,9 @@ impl Studio {
                     .add_filter("PDF", &["pdf"])
                     .pick_files()
                 {
-                    for path in files {
-                        self.open_path(ctx, path)?;
-                    }
+                    // Come dal Finder, attendi il completamento della richiesta
+                    // di password prima di passare al documento successivo.
+                    open_events::enqueue_paths(files);
                 }
             }
             Save | SaveAs | SaveCopy => {
@@ -1285,6 +1288,9 @@ impl Studio {
                 let next = if i == 0 { 1 } else { i - 1 };
                 self.refresh(ctx, next, self.docs[next].page)?;
                 self.docs.remove(i);
+                if !self.docs.iter().any(|d| d.history.current() == &data) {
+                    self.engine.forget_password(&data);
+                }
                 self.recovery_changed();
                 if next > i {
                     self.active -= 1;
@@ -1295,6 +1301,7 @@ impl Studio {
                     return Ok(());
                 }
                 self.docs[0] = Document::new("", self.engine.blank()?);
+                self.engine.forget_password(&data);
                 self.ui.home = true;
                 self.ui.empty = true;
                 self.ui.menu = false;
@@ -1304,7 +1311,10 @@ impl Studio {
                 self.view = None;
                 self.reset_page();
             }
-            Page(p) => self.refresh(ctx, i, p)?,
+            Page(p) => {
+                self.refresh(ctx, i, p)?;
+                self.start_spread();
+            }
             Zoom(z) => {
                 self.set_document_zoom(z, None);
             }
@@ -1789,10 +1799,10 @@ impl Studio {
             }
             if !overlay {
                 if i.key_pressed(Key::PageDown) {
-                    return Some(Page(self.current().page + 1));
+                    return self.page_step(1);
                 }
                 if i.key_pressed(Key::PageUp) {
-                    return Some(Page(self.current().page - 1));
+                    return self.page_step(-1);
                 }
                 if let Some(action) = self.arrow_action(i) {
                     return Some(action);
@@ -1857,6 +1867,21 @@ impl Studio {
     fn preference_shot(&mut self, ctx: &Context) -> Option<String> {
         use appearance::ThemeMode::{Classic, Glass};
         let step = self.ui.capture_step;
+        if env::var_os("STUDIO_TEST_COMPARE").is_some() {
+            let (mode, dark, name) = match step {
+                0 => (Classic, false, "studio-classico"),
+                1 => (Glass, true, "studio-glass"),
+                _ => return None,
+            };
+            if self.ui.capture_wait == 0 {
+                self.ui.appearance.set_appearance(mode, dark).unwrap();
+                optics::capture_accent(ctx, 0);
+                self.action(ctx, Action::Tab(3)).unwrap();
+                self.action(ctx, Action::Cmd("fit")).unwrap();
+                self.ui.sidebar = true;
+            }
+            return Some(name.to_string());
+        }
         let (mode, dark, accent, theme) = match step {
             0 | 1 | 9..=11 => (Classic, false, 0, "classico-chiaro-ambra"),
             2 | 3 => (Classic, true, 2, "classico-scuro-giada"),
@@ -2358,6 +2383,8 @@ impl Studio {
     }
 
     fn draw(&mut self, ctx: &Context) {
+        let report_active = self.ui.diagnostics.previewing();
+        self.ui.diagnostics.tick(ctx);
         self.initialize_session(ctx);
         self.pause_update_installation();
         let classic = self
@@ -2434,6 +2461,7 @@ impl Studio {
                 Ok(view) => self.view = Some(view),
                 Err(e) => {
                     self.error = true;
+                    self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
                     self.status = e.to_string();
                     self.ui.tip = Some(f64::INFINITY);
                 }
@@ -2441,7 +2469,7 @@ impl Studio {
         }
         self.capture(ctx);
         #[cfg(target_os = "macos")]
-        let native_action = if self.ui.capture_preferences {
+        let native_action = if self.ui.capture_preferences || report_active {
             None
         } else {
             self.native_frame(ctx)
@@ -2449,14 +2477,14 @@ impl Studio {
         #[cfg(not(target_os = "macos"))]
         let native_action = None;
         let mut action = native_action.or_else(|| {
-            if self.ui.settings_open {
+            if self.ui.settings_open || report_active {
                 None
             } else {
                 self.shortcuts(ctx)
             }
         });
         #[cfg(target_os = "macos")]
-        if !self.ui.capture_preferences {
+        if !self.ui.capture_preferences && !report_active {
             self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
         }
         open_events::enqueue_paths(ctx.input(|i| {
@@ -2468,7 +2496,9 @@ impl Studio {
         }));
         self.receive_open_requests(
             ctx,
-            !self.ui.capture_preferences
+            !report_active
+                && !self.ui.diagnostics.previewing()
+                && !self.ui.capture_preferences
                 && action.is_none()
                 && !self.ui.settings_open
                 && self.ui.photo_editor.is_none(),
@@ -2535,11 +2565,7 @@ impl Studio {
                 );
             }
             if self.ui.continuous.flow.is_some()
-                && (self.modify
-                    || self.ui.facing
-                    || self.ui.compare
-                    || self.ui.angle != 0
-                    || !self.ui.draw.is_empty())
+                && (self.ui.facing || self.ui.compare || self.ui.angle != 0)
             {
                 self.ui.continuous = Default::default();
             }
@@ -2560,6 +2586,21 @@ impl Studio {
                         if ui.button("Sblocca documento…").clicked() { self.request_session_unlock(); }
                     });
                 } else if !self.ui.empty {
+                    // Cambiando pagina può chiudersi l’ispettore di destra.
+                    // Concludi il gesto nelle coordinate in cui è iniziato.
+                    let mut bounds = ui.available_rect_before_wrap();
+                    if let Some(width) = self.ui.pressed_viewport_width.take() {
+                        if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                            bounds.set_width(width.min(bounds.width()));
+                            if ui.input(|i| i.pointer.any_down()) {
+                                self.ui.pressed_viewport_width = Some(width);
+                            } else {
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    }
+                    let mut canvas = ui.new_child(UiBuilder::new().id_salt("area-pagine").max_rect(bounds));
+                    let ui = &mut canvas;
                     let area = ScrollArea::both()
                         .scroll_source(
                             egui::scroll_area::ScrollSource::SCROLL_BAR
@@ -2570,9 +2611,9 @@ impl Studio {
                     let area = if let Some(layout) = &layout {
                         layout.scroll_area(area, self.current().id)
                     } else {
-                        area.id_salt((self.active, self.current().page))
+                        self.page_scroll_area(ui, area)
                     };
-                    let mut scroll = area.show_viewport(ui, |ui, viewport| {
+                    let scroll = area.show_viewport(ui, |ui, viewport| {
                             if let Some(layout) = &layout {
                                 self.continuous_ui(ui, layout, viewport, &mut action);
                             } else {
@@ -2581,19 +2622,8 @@ impl Studio {
                             viewport.min.to_vec2()
                         });
                     self.ui.canvas_viewport = Some(scroll.inner_rect);
-                    if let Some((point, pointer)) = self.ui.zoom_anchor.take() {
-                        if let Some(rect) = self.ui.sheet_rect {
-                            let translated = rect.min + point * rect.size();
-                            let limit =
-                                (scroll.content_size - scroll.inner_rect.size()).max(Vec2::ZERO);
-                            // end() ha già limitato l'offset alla nuova dimensione:
-                            // l'ancora va corretta rispetto all'offset usato nel disegno.
-                            scroll.state.offset =
-                                (scroll.inner + (translated - pointer)).clamp(Vec2::ZERO, limit);
-                            scroll.state.store(ctx, scroll.id);
-                            ctx.request_repaint();
-                        }
-                    }
+                    self.spread_scroll(ui, &scroll, &mut action);
+
                 }
             });
         let style_before = self.ui.style;
@@ -2601,6 +2631,10 @@ impl Studio {
         self.overlays(ctx, &mut action);
         self.settings_ui(ctx, &mut action);
         self.photo_editor_ui(ctx, &mut action);
+        if report_active || self.ui.diagnostics.previewing() {
+            action = None;
+            self.ui.diagnostics.dialog(ctx);
+        }
         if !cfg!(test) {
             let enabled = self.ui.appearance.mode() == appearance::ThemeMode::Glass;
             if let Err(error) = glass::sync(ctx, enabled, &appearance::regions(ctx)) {
@@ -2619,7 +2653,9 @@ impl Studio {
         }
         if let Some(cmd) = action {
             self.status.clear();
+            self.ui.diagnostics.discard();
             if let Err(e) = self.action(ctx, cmd) {
+                self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
                 self.status = e.to_string();
                 self.error = true;
             }

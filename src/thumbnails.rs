@@ -45,7 +45,12 @@ fn color_image(image: RgbaImage) -> ColorImage {
 }
 
 impl Pending {
-    fn start(ctx: &Context, source: &Snapshot, pages: Vec<i32>) -> std::io::Result<Self> {
+    fn start(
+        ctx: &Context,
+        source: &Snapshot,
+        pages: Vec<i32>,
+        access: Option<studio_pdf::ReadAccess>,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let pending = Self {
@@ -59,10 +64,13 @@ impl Pending {
         std::thread::Builder::new()
             .name("Miniature PDF".into())
             .spawn(move || {
-                // The thread_safe PDFium bindings serialize native calls. Never
-                // transfer PDF handles, passwords or mutable history to this thread.
+                // The background engine gets read access to this snapshot
+                // only. PDF handles and the full session stay on the UI thread.
                 if !cancel.load(Ordering::Acquire) {
                     if let Ok(engine) = library().and_then(|path| Engine::load(&path)) {
+                        if let Some(access) = access {
+                            access.attach(&engine);
+                        }
                         let _ = engine.thumbnails(&source, &pages, |page, image| {
                             if cancel.load(Ordering::Acquire)
                                 || tx.send((page, image.map(color_image))).is_err()
@@ -204,7 +212,7 @@ impl Thumbnails {
         visible.truncate(MAX_BATCH);
         let first = visible[0];
         if !self.local_only {
-            match Pending::start(ctx, source, visible) {
+            match Pending::start(ctx, source, visible, engine.read_access(source)) {
                 Ok(worker) => {
                     self.pending = Some(worker);
                     #[cfg(test)]
@@ -217,8 +225,7 @@ impl Thumbnails {
                 Err(_) => self.local_only = true,
             }
         }
-        // An encrypted document can require the authenticated engine. In
-        // this case, or if thread creation fails, do only one item per frame.
+        // If the background task failed, do only one item per frame.
         let image = engine.render_page(source, first, 174).ok().map(color_image);
         self.insert(ctx, first, image);
         ctx.request_repaint();
@@ -496,7 +503,7 @@ mod tests {
 
     #[test]
     #[ignore = "richiede PDFIUM_LIB"]
-    fn authenticated_documents_use_local_session_only() -> Result<()> {
+    fn authenticated_documents_batch_with_snapshot_scoped_access() -> Result<()> {
         let ctx = Context::default();
         let engine = Engine::load(&library()?)?;
         let bytes = include_bytes!("../output/pdf/B-destinazione.pdf");
@@ -535,7 +542,8 @@ mod tests {
         let engine = &studio.engine;
         let mut cache = Thumbnails::default();
         settle(&mut cache, &ctx, engine, &protected, 0..2);
-        assert!(cache.local_only);
+        assert!(!cache.local_only);
+        assert!(cache.texture(0).is_some() && cache.texture(1).is_some());
         assert_eq!(cache.batches, 1);
         assert!(engine.preview(&protected, 0)?.read_only);
         cache.reset(None);

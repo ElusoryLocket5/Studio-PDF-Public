@@ -1,10 +1,19 @@
-//! Lettura continua. Le dimensioni sono in punti PDF, i bitmap esistono solo
-//! per le pagine visibili. L'editor continua a usare una sola pagina attiva.
+//! Lettura e modifica in un'unica striscia di pagine. Lo scorrimento usa la
+//! sola geometria. Le anteprime e gli oggetti della nuova pagina centrale
+//! vengono preparati fuori dal ciclo di disegno.
 use super::*;
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+    Weak,
+};
+use std::time::Duration;
 
 const GAP: f32 = 20.;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+const QUIET: f64 = 0.10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Flow {
@@ -15,12 +24,18 @@ pub(super) enum Flow {
 #[derive(Default)]
 pub(super) struct Reader {
     pub(super) flow: Option<Flow>,
-    source: Option<std::sync::Weak<[u8]>>,
+    source: Option<Weak<[u8]>>,
+    access: Option<studio_pdf::ReadAccess>,
     pages: Vec<PageBox>,
     largest: Vec2,
     expected: Option<usize>,
-    last_scale: f32,
+    prior: Option<(Layout, Vec2)>,
+    last_viewport: Option<Rect>,
+    idle_after: f64,
+    following: bool,
     visible: BTreeMap<usize, Option<TextureHandle>>,
+    pending: Option<Pending>,
+    failed_page: Option<usize>,
 }
 
 struct PageBox {
@@ -28,6 +43,98 @@ struct PageBox {
     turn: u8,
     points: Vec2,
     offset: f32,
+}
+
+// Ogni lettore dispone di un solo risultato in transito. Il vincolo per
+// contesto impedisce di moltiplicare i lettori anche passando rapidamente
+// ad altre schede, cambiando direzione o annullando una modifica.
+struct Busy(Arc<AtomicBool>);
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Job {
+    Raster(usize, i32),
+    Activate(usize),
+}
+
+enum Output {
+    Raster(ColorImage),
+    Activate(Box<View>),
+}
+
+struct Pending {
+    job: Job,
+    rx: Receiver<Output>,
+}
+
+impl Job {
+    fn start(
+        self,
+        ctx: &Context,
+        bytes: &Snapshot,
+        access: Option<&studio_pdf::ReadAccess>,
+    ) -> Option<Pending> {
+        let busy = ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Arc<AtomicBool>>(Id::new("lettore-continuo-occupato"))
+                .clone()
+        });
+        if busy.swap(true, Ordering::AcqRel) {
+            ctx.request_repaint_after(Duration::from_millis(32));
+            return None;
+        }
+        let guard = Busy(busy);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let access = access.cloned();
+        let data = bytes.clone();
+        let context = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("Pagina continua".into())
+            .spawn(move || {
+                let render = || -> Result<Output> {
+                    let engine = Engine::load(&library()?)?;
+                    if let Some(access) = access {
+                        access.attach(&engine);
+                    }
+                    match self {
+                        Job::Raster(page, width) => {
+                            let image = engine.render_page(&data, page as i32, width)?;
+                            if image.len() > MAX_BYTES {
+                                return Err("Anteprima troppo grande.".into());
+                            }
+                            let size = [image.width() as usize, image.height() as usize];
+                            Ok(Output::Raster(ColorImage::from_rgba_unmultiplied(
+                                size,
+                                image.as_raw(),
+                            )))
+                        }
+                        Job::Activate(page) => {
+                            let preview = engine.preview(&data, page as i32)?;
+                            Ok(Output::Activate(Box::new(View::from_preview(
+                                &context,
+                                &engine,
+                                &data,
+                                page as i32,
+                                preview,
+                            ))))
+                        }
+                    }
+                };
+                if let Ok(result) = render() {
+                    let _ = tx.send(result);
+                }
+                drop(tx);
+                drop(guard);
+                context.request_repaint();
+            });
+        // In caso di errore di avvio il canale risulta chiuso, come per
+        // una pagina non leggibile. Nessuna lettura sincrona di ripiego.
+        ctx.request_repaint_after(Duration::from_millis(100));
+        Some(Pending { job: self, rx })
+    }
 }
 
 impl Reader {
@@ -45,6 +152,7 @@ impl Reader {
         let mut reader = Self {
             flow: Some(flow),
             source: Some(Arc::downgrade(bytes)),
+            access: engine.read_access(bytes),
             ..Default::default()
         };
         let mut offset = 0.;
@@ -78,19 +186,158 @@ impl Reader {
         Ok(reader)
     }
 
+    fn same(&self, source: Option<&Snapshot>) -> bool {
+        self.source
+            .as_ref()
+            .zip(source)
+            .is_some_and(|(old, new)| old.ptr_eq(&Arc::downgrade(new)))
+    }
+
     pub(super) fn reset(&mut self, source: Option<&Snapshot>) {
-        if self.flow.is_some()
-            && !self
-                .source
-                .as_ref()
-                .zip(source)
-                .is_some_and(|(old, new)| old.ptr_eq(&Arc::downgrade(new)))
-        {
+        if self.flow.is_some() && !self.same(source) {
             *self = Self::default();
         }
     }
+
+    pub(super) fn rebind(
+        &mut self,
+        engine: &Engine,
+        source: Option<&Snapshot>,
+        upright: bool,
+    ) -> Result<()> {
+        let Some(flow) = self.flow else { return Ok(()) };
+        if self.same(source) {
+            return Ok(());
+        }
+        // Scarta anche la coda precedente. Un risultato tardivo non può
+        // entrare nella nuova revisione neppure se ha lo stesso numero di pagina.
+        let expected = self.expected;
+        *self = Self::default();
+        if let Some(bytes) = source {
+            let command = match flow {
+                Flow::Horizontal => "continuous-horizontal",
+                Flow::Vertical => "continuous-vertical",
+            };
+            *self = Self::new(engine, bytes, command, upright)?;
+            self.expected = expected.filter(|i| *i < self.pages.len());
+        }
+        Ok(())
+    }
+
+    fn collect(
+        &mut self,
+        ctx: &Context,
+        range: Range<usize>,
+        current: usize,
+        active: usize,
+    ) -> Option<View> {
+        let pending = self.pending.take()?;
+        match pending.rx.try_recv() {
+            Ok(Output::Activate(view)) => {
+                if matches!(pending.job, Job::Activate(page) if page == current && page != active) {
+                    return Some(*view);
+                }
+            }
+            Ok(Output::Raster(image)) => {
+                if let Job::Raster(page, _) = pending.job {
+                    if page != active && range.contains(&page) {
+                        let bytes = image.pixels.len() * 4;
+                        if self.room(page, bytes) {
+                            self.visible.insert(
+                                page,
+                                Some(ctx.load_texture(
+                                    "Pagina continua",
+                                    image,
+                                    TextureOptions::LINEAR,
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                self.pending = Some(pending);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => match pending.job {
+                Job::Raster(page, _) if range.contains(&page) => {
+                    self.visible.insert(page, None);
+                }
+                Job::Activate(page) if page == current => self.failed_page = Some(page),
+                _ => {}
+            },
+        }
+        None
+    }
+
+    fn bytes_used(&self) -> usize {
+        self.visible
+            .values()
+            .flatten()
+            .map(TextureHandle::byte_size)
+            .sum()
+    }
+
+    fn room(&self, page: usize, bytes: usize) -> bool {
+        let old = self
+            .visible
+            .get(&page)
+            .and_then(Option::as_ref)
+            .map_or(0, TextureHandle::byte_size);
+        self.bytes_used() - old + bytes <= MAX_BYTES
+    }
+
+    fn raster_job(
+        &self,
+        range: Range<usize>,
+        shown: Range<usize>,
+        active: usize,
+        current: usize,
+        density: f32,
+        refine: bool,
+    ) -> Option<Job> {
+        // Anche la pagina più alta è limitata a tre volte la larghezza.
+        // Se cresce il numero di fogli visibili, sostituire prima le
+        // anteprime troppo grandi, conservandole fino al risultato nuovo.
+        let per_page = MAX_BYTES / range.len().max(1);
+        let free = MAX_BYTES - self.bytes_used();
+        let limit = ((per_page / 12) as f32).sqrt().clamp(16., 1400.);
+        range
+            .filter(|&i| i != active)
+            .filter_map(|i| {
+                let p = &self.pages[i];
+                let width = p.points[usize::from(p.turn % 2)];
+                let height = p.points[1 - usize::from(p.turn % 2)];
+                let target = (width * density).max(384.).min(limit) as i32;
+                let visible = shown.contains(&i);
+                let priority = match self.visible.get(&i) {
+                    None if free >= per_page => {
+                        if visible {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+                    Some(Some(t)) if t.byte_size() > per_page && free < per_page => 1,
+                    Some(Some(t))
+                        if refine
+                            && visible
+                            && free + t.byte_size() >= per_page
+                            && t.size()[0] as f32 * 1.5
+                                < target as f32 * (3. * width / height).min(1.) =>
+                    {
+                        3
+                    }
+                    _ => return None,
+                };
+                Some(((priority, i.abs_diff(current)), Job::Raster(i, target)))
+            })
+            .min_by_key(|(priority, _)| *priority)
+            .map(|(_, job)| job)
+    }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Layout {
     axis: usize,
     scale: f32,
@@ -105,6 +352,11 @@ impl Layout {
     }
     fn end(&self, p: &PageBox) -> f32 {
         self.start(p) + p.points[self.axis] * self.scale
+    }
+    fn nearest(&self, pages: &[PageBox], at: Pos2) -> usize {
+        pages
+            .partition_point(|p| self.end(p) + GAP * 0.5 < at[self.axis])
+            .min(pages.len() - 1)
     }
     fn bounds(&self, p: &PageBox) -> Rect {
         let size = p.points * self.scale;
@@ -128,11 +380,12 @@ impl Studio {
         let reader = &mut self.ui.continuous;
         let flow = reader.flow?;
         let axis = usize::from(flow == Flow::Vertical);
-        let avail = ui.available_size();
+        let viewport = ui.available_rect_before_wrap();
+        let avail = viewport.size();
         // La rotella a un solo asse avanza nel verso della lettura.
         // Il gesto a due assi del trackpad rimane libero.
         if axis == 0
-            && ui.rect_contains_pointer(ui.available_rect_before_wrap())
+            && ui.rect_contains_pointer(viewport)
             && !self.ui.settings_open
             && self.ui.dialog.is_none()
             && !Popup::is_any_open(ui.ctx())
@@ -164,8 +417,20 @@ impl Studio {
         let last = reader.pages.last()?;
         layout.size[axis] =
             layout.end(last) + ((avail[axis] - last.points[axis] * scale) * 0.5).max(24.);
-        if reader.expected != Some(active)
-            || (reader.last_scale != scale && self.ui.zoom_anchor.is_none())
+        let limit = (layout.size - avail).max(Vec2::ZERO);
+        let anchor = self.ui.zoom_anchor.take();
+        if let (Some((_, pointer)), Some((previous, origin))) = (anchor, reader.prior) {
+            // Si calcola lo spostamento PRIMA di disegnare. Il punto sotto
+            // il cursore può trovarsi anche su una pagina diversa da quella
+            // attiva. Le distanze fra i fogli restano fisse durante il gesto.
+            let page = &reader.pages[previous.nearest(&reader.pages, pointer - origin)];
+            let old = previous.bounds(page).translate(origin);
+            let new = layout.bounds(page);
+            let relative = (pointer - old.min) / old.size().max(Vec2::splat(f32::EPSILON));
+            let offset = new.min + relative * new.size() - (pointer - viewport.min);
+            layout.jump = Some(offset.to_vec2().clamp(Vec2::ZERO, limit));
+        } else if reader.expected != Some(active)
+            || reader.prior.is_some_and(|(old, _)| old.scale != scale)
         {
             let rect = layout.bounds(reader.pages.get(active)?);
             let mut offset = rect.center().to_vec2() - avail * 0.5;
@@ -175,9 +440,8 @@ impl Studio {
             if rect.height() > avail.y {
                 offset.y = rect.min.y - 24.;
             }
-            layout.jump = Some(offset.clamp(Vec2::ZERO, (layout.size - avail).max(Vec2::ZERO)));
+            layout.jump = Some(offset.clamp(Vec2::ZERO, limit));
         }
-        reader.last_scale = scale;
         reader.expected = Some(active);
         Some(layout)
     }
@@ -189,111 +453,137 @@ impl Studio {
         viewport: Rect,
         action: &mut Option<Action>,
     ) {
-        let Some(view) = self.view.as_ref() else {
+        if self.view.is_none() {
             return;
-        };
-        let active = self.current().page as usize;
-        let bytes = self.current().history.current().clone();
-        let reader = &mut self.ui.continuous;
-        let axis = layout.axis;
+        }
+        let mut active = self.current().page as usize;
         let origin = ui
             .allocate_exact_size(layout.size, Sense::hover())
             .0
             .min
             .to_vec2();
-        self.ui.sheet_rect = Some(layout.bounds(&reader.pages[active]).translate(origin));
+        let reader = &self.ui.continuous;
+        if active >= reader.pages.len() {
+            return;
+        }
         let first = reader
             .pages
-            .partition_point(|p| layout.end(p) < viewport.min[axis]);
+            .partition_point(|p| layout.end(p) < viewport.min[layout.axis]);
         let limit = reader
             .pages
-            .partition_point(|p| layout.start(p) <= viewport.max[axis]);
-        let current = reader
-            .pages
-            .partition_point(|p| layout.end(p) + GAP * 0.5 < viewport.center()[axis])
-            .min(reader.pages.len() - 1);
-        // Keep the scroll ID unchanged when the current page follows the wheel.
-        if current != active
-            && action.is_none()
-            && self.ui.zoom_anchor.is_none()
-            && layout.jump.is_none()
-            && !self.ui.settings_open
-            && self.ui.dialog.is_none()
-        {
-            reader.expected = Some(current);
-            *action = Some(Action::Page(current as i32));
+            .partition_point(|p| layout.start(p) <= viewport.max[layout.axis]);
+        let current = layout.nearest(&reader.pages, viewport.center());
+        let shown = (first..limit)
+            .map(|i| (i, layout.bounds(&reader.pages[i]).translate(origin)))
+            .collect::<Vec<_>>();
+        let mut clicked = false;
+        if action.is_none() && !self.ui.diagnostics.previewing() {
+            for &(index, rect) in &shown {
+                if index != active && self.activate_visible_page(ui, index as i32, rect) {
+                    active = index;
+                    clicked = true;
+                    break;
+                }
+            }
         }
-        let per_page = MAX_BYTES / (limit - first).max(1);
-        reader.visible.retain(|i, t| {
-            *i != active
-                && (first..limit).contains(i)
-                && t.as_ref().is_none_or(|t| t.byte_size() <= per_page)
-        });
-        let mut loaded = false;
-        for page in &reader.pages[first..limit] {
-            let rect = layout.bounds(page).translate(origin);
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            if page.index == active {
-                sheet::paper(ui.painter(), rect, &view.texture, page.turn);
-                let canvas = Canvas {
-                    origin: view.origin,
-                    rotation: (view.rotation + page.turn) % 4,
-                    rect,
-                    scale: layout.scale * view.user_unit,
-                };
-                Canvas {
-                    scale: layout.scale,
-                    ..canvas
-                }
-                .guides(ui.painter(), self.ui.grid, self.ui.rulers);
-                if let Some(r) = self
-                    .ui
-                    .hit_index
-                    .and_then(|i| self.ui.hits.get(i))
-                    .and_then(|f| f.rect)
-                {
-                    ui.painter().rect_filled(
-                        canvas.screen(r).expand(2.),
-                        1,
-                        Color32::from_rgba_unmultiplied(255, 201, 15, 104),
-                    );
-                }
-                continue;
-            }
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                reader.visible.entry(page.index)
+        let bytes = self.current().history.current().clone();
+        let reader = &mut self.ui.continuous;
+        if !reader.same(Some(&bytes)) || active >= reader.pages.len() {
+            ui.ctx().request_repaint();
+            return;
+        }
+        reader.expected = Some(active);
+        reader.prior = Some((*layout, origin));
+        let now = ui.input(|i| i.time);
+        // Il clic sceglie un foglio anche se non si trova al centro.
+        // Solo una nuova azione di scorrimento può spostare il focus.
+        if layout.jump.is_some() || clicked {
+            reader.following = false;
+            reader.idle_after = now + QUIET;
+        } else if reader
+            .last_viewport
+            .is_some_and(|old| old.min != viewport.min)
+            || ui.input(|i| i.smooth_scroll_delta.length_sq() > 0.0001)
+        {
+            reader.following = true;
+            reader.idle_after = now + QUIET;
+        }
+        reader.last_viewport = Some(viewport);
+        let auto = reader.following
+            && current != active
+            && action.is_none()
+            && !self.ui.settings_open
+            && !self.ui.diagnostics.previewing()
+            && !self.ui.menu
+            && !self.ui.zoom_menu
+            && self.ui.dialog.is_none()
+            && self.ui.photo_editor.is_none()
+            && self.ui.signature.is_none()
+            && self.ui.signature_widget.is_none()
+            && self.ui.draw.is_empty()
+            && self.edit.is_none()
+            && self.selected.is_none()
+            && self.ui.graphic.is_none()
+            && self.ui.mix.is_empty()
+            && self.drag_start.is_none()
+            && !ui.input(|i| i.pointer.any_down())
+            && !Popup::is_any_open(ui.ctx());
+        let doc = &self.docs[self.active];
+        let range = first.saturating_sub(1)..(limit + 1).min(reader.pages.len());
+        reader
+            .visible
+            .retain(|i, _| *i != active && range.contains(i));
+        let prepared = reader.collect(ui.ctx(), range.clone(), current, active);
+        if reader.failed_page != Some(current) {
+            reader.failed_page = None;
+        }
+        let mut job = None;
+        if auto {
+            if now < reader.idle_after {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(reader.idle_after - now));
+            } else if self.ui.page_cache.ready(doc, current as i32)
+                || prepared.is_some_and(|v| self.ui.page_cache.prepare(doc, current as i32, v))
             {
-                if !loaded {
-                    // PDFium limits height to three times the requested width.
-                    let budget = ((per_page / 12) as f32).sqrt().clamp(16., 1400.);
-                    let width = (if page.turn % 2 == 1 {
-                        rect.height()
-                    } else {
-                        rect.width()
-                    } * ui.ctx().pixels_per_point())
-                    .clamp(16., budget) as i32;
-                    let image = self
-                        .engine
-                        .render_page(&bytes, page.index as i32, width)
-                        .ok();
-                    let texture = image.map(|img| {
-                        let size = [img.width() as usize, img.height() as usize];
-                        ui.ctx().load_texture(
-                            "Pagina continua",
-                            ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
-                            TextureOptions::LINEAR,
-                        )
-                    });
-                    slot.insert(texture);
-                    loaded = true;
-                } else {
-                    ui.ctx().request_repaint();
+                reader.following = false;
+                reader.expected = Some(current);
+                *action = Some(Action::Page(current as i32));
+                if range.contains(&active) {
+                    if let Some(v) = &self.view {
+                        if reader.room(active, v.texture.byte_size()) {
+                            reader.visible.insert(active, Some(v.texture.clone()));
+                        }
+                    }
                 }
+            } else if reader.failed_page.is_none() {
+                job = Some(Job::Activate(current));
             }
-            if let Some(Some(texture)) = reader.visible.get(&page.index) {
-                sheet::paper(ui.painter(), rect, texture, page.turn);
+        }
+        if reader.pending.is_none() {
+            if job.is_none() {
+                job = reader.raster_job(
+                    range,
+                    first..limit,
+                    active,
+                    current,
+                    layout.scale * ui.pixels_per_point(),
+                    now >= reader.idle_after,
+                );
+            }
+            if let Some(job) = job {
+                reader.pending = job.start(ui.ctx(), &bytes, reader.access.as_ref());
+            }
+        }
+        let page = &reader.pages[active];
+        let rect = layout.bounds(page).translate(origin);
+        let turn = page.turn;
+        self.ui.sheet_rect = Some(rect);
+        for &(i, rect) in &shown {
+            if i == active || !ui.is_rect_visible(rect) {
+                continue;
+            }
+            if let Some(Some(texture)) = reader.visible.get(&i) {
+                sheet::paper(ui.painter(), rect, texture, reader.pages[i].turn);
                 Canvas {
                     origin: Vec2::ZERO,
                     rotation: 0,
@@ -303,7 +593,7 @@ impl Studio {
                 .guides(ui.painter(), self.ui.grid, self.ui.rulers);
             } else {
                 ui.painter().rect_filled(rect, 0, WHITE);
-                if reader.visible.contains_key(&page.index) {
+                if reader.visible.contains_key(&i) {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -314,12 +604,90 @@ impl Studio {
                 }
             }
         }
+        if ui.is_rect_visible(rect.expand(6.)) || self.edit.is_some() || self.drag_start.is_some() {
+            self.active_page_ui(ui, rect, layout.scale, turn, action);
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn riduzione_delle_anteprime_senza_superare_il_budget() {
+        let ctx = Context::default();
+        let texture = ctx.load_texture(
+            "Prova",
+            ColorImage::filled([1024, 1024], WHITE),
+            TextureOptions::LINEAR,
+        );
+        let mut reader = Reader::default();
+        for index in 0..15 {
+            reader.pages.push(PageBox {
+                index,
+                turn: 0,
+                points: vec2(600., 1800.),
+                offset: index as f32 * 1800.,
+            });
+        }
+        for page in 1..=8 {
+            reader.visible.insert(page, Some(texture.clone()));
+        }
+        assert_eq!(reader.bytes_used(), MAX_BYTES);
+        // Il primo lavoro libera spazio ridimensionando un'anteprima.
+        // Le altre pagine visibili possono quindi entrare nella stessa memoria.
+        let mut n = 0;
+        while let Some(job) = reader.raster_job(0..15, 0..14, 0, 7, 3., true) {
+            n += 1;
+            assert!(n <= 24, "Ricalcolo ripetuto a vista ferma");
+            let Job::Raster(i, width) = job else {
+                unreachable!()
+            };
+            if n == 1 {
+                assert!(i <= 8 && width < 1024);
+            }
+            let image = ColorImage::filled([width as usize, 3 * width as usize], WHITE);
+            let (tx, rx) = mpsc::sync_channel(1);
+            reader.pending = Some(Pending { job, rx });
+            assert!(tx.send(Output::Raster(image)).is_ok());
+            assert!(reader.collect(&ctx, 0..15, 7, 0).is_none());
+            assert!(reader.bytes_used() <= MAX_BYTES);
+        }
+        assert_eq!(reader.visible.values().flatten().count(), 14);
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn una_risposta_tardiva_non_sostituisce_la_revisione_attiva() -> Result<()> {
+        let ctx = Context::default();
+        let engine = Engine::load(&library()?)?;
+        let source = engine.page_op(&engine.blank()?, 0, studio_pdf::PageOp::Blank)?;
+        let updated = engine.page_op(&source, 1, studio_pdf::PageOp::Rotate)?;
+        let mut app = Studio::new(engine, false, None);
+        app.open_doc(&ctx, "Versioni", source.clone())?;
+        app.action(&ctx, Action::Cmd("continuous-vertical"))?;
+        let preview = app.engine.preview(&source, 1)?;
+        let view = View::from_preview(&ctx, &app.engine, &source, 1, preview);
+        assert!(app.ui.page_cache.prepare(&app.docs[app.active], 1, view));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let reader = &mut app.ui.continuous;
+        reader.pending = Some(Pending {
+            job: Job::Raster(1, 200),
+            rx,
+        });
+        reader.rebind(&app.engine, Some(&source), false)?;
+        assert!(reader.pending.is_some());
+        app.change(&ctx, updated.clone(), "Ruotata")?;
+        assert!(tx
+            .send(Output::Raster(ColorImage::filled([1, 1], WHITE)))
+            .is_err());
+        assert_eq!(app.ui.continuous.flow, Some(Flow::Vertical));
+        assert!(app.ui.continuous.same(Some(&updated)));
+        assert!(app.ui.continuous.visible.is_empty());
+        app.action(&ctx, Action::Page(1))?;
+        assert_eq!(app.view.as_ref().unwrap().rotation, 1);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "richiede PDFIUM_LIB"]
     fn continuous_both_directions_zoom_navigation_and_return_to_editing() -> Result<()> {
@@ -351,7 +719,7 @@ mod tests {
             app.action(&ctx, Action::Cmd("fit"))?;
             frame(&mut app, vec![]);
             frame(&mut app, vec![]);
-            assert!(!app.modify && !app.ui.facing);
+            assert!(app.modify && !app.ui.facing);
             let before = app.ui.sheet_rect.unwrap();
             let position = app.ui.canvas_viewport.unwrap().center();
             frame(
@@ -365,9 +733,12 @@ mod tests {
                     },
                 ],
             );
-            for _ in 0..12 {
+            let start = std::time::Instant::now();
+            while app.current().page != 1 && start.elapsed() < Duration::from_secs(8) {
                 frame(&mut app, vec![]);
+                std::thread::sleep(Duration::from_millis(5));
             }
+            frame(&mut app, vec![]);
             assert_eq!(app.current().page, 1, "{command}: {:?}", app.ui.sheet_rect);
             assert_eq!(app.ui.goto, "2");
             assert!(app.ui.sheet_rect.unwrap().min[axis] > before.min[axis]);
@@ -397,8 +768,12 @@ mod tests {
             assert!((app.document_zoom() - 1.5).abs() < 0.01);
             assert!(app.ui.sheet_rect.unwrap().center().distance(position) < 3.);
             app.action(&ctx, Action::Zoom(0.125))?;
-            for _ in 0..8 {
+            let start = std::time::Instant::now();
+            while app.ui.continuous.visible.values().flatten().count() != 4
+                && start.elapsed() < Duration::from_secs(8)
+            {
                 frame(&mut app, vec![]);
+                std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(app.current().page, 2);
             assert_eq!(app.ui.continuous.visible.values().flatten().count(), 4);
@@ -412,9 +787,13 @@ mod tests {
                     .sum::<usize>()
                     <= MAX_BYTES
             );
+            let original = app.ui.continuous.flow;
+            app.action(&ctx, Action::Tab(0))?;
+            assert!(!app.modify);
             app.action(&ctx, Action::Tab(3))?;
-            assert!(app.modify && app.ui.continuous.flow.is_none());
-            assert!(app.ui.continuous.visible.is_empty());
+            frame(&mut app, vec![]);
+            assert!(app.modify && app.ui.continuous.flow == original);
+            assert_eq!(app.ui.continuous.visible.values().flatten().count(), 4);
             assert!(Arc::ptr_eq(app.current().history.current(), &bytes));
         }
         app.action(&ctx, Action::Page(4))?;

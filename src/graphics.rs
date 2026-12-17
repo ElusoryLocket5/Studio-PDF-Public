@@ -441,10 +441,9 @@ impl Engine {
         // alcun rettangolo dal confronto e includendo i campi compilati.
         graphic_render::hidden(&mut p, &target)?;
         if Self::display_bitmap(&p)? != Self::display_bitmap(&saved)? {
-            return Err(
-                "La modifica coinvolgerebbe altri elementi. Il documento è rimasto invariato."
-                    .into(),
-            );
+            return Err(Incident::GraphicBackdrop.classify(
+                "La modifica coinvolgerebbe altri elementi. Il documento è rimasto invariato.",
+            ));
         }
         drop(saved);
         drop(check);

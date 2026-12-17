@@ -303,7 +303,201 @@ fn drag_to(
         None
     }
 }
+#[derive(Default)]
+pub(super) struct Spread {
+    left: i32,
+    delta: f32,
+    last_wheel: f64,
+    consumed: bool,
+    pub(super) other: Option<Rect>,
+}
+
+struct PageLayout {
+    size: Vec2,
+    scale: f32,
+    turn: u8,
+    active: Rect,
+    other: Option<Rect>,
+}
+
 impl Studio {
+    // La coppia visibile e il foglio che riceve i comandi sono indipendenti.
+    pub(super) fn start_spread(&mut self) {
+        let pages = self.view.as_ref().map_or(1, |v| v.pages);
+        self.ui.spread.left = self.current().page.min((pages - 2).max(0));
+        self.ui.spread.other = None;
+    }
+
+    pub(super) fn page_step(&self, step: i32) -> Option<Action> {
+        let count = self.view.as_ref()?.pages;
+        let (page, max) = if self.ui.facing && !self.ui.compare {
+            (self.ui.spread.left, count - 2)
+        } else {
+            (self.current().page, count - 1)
+        };
+        let next = page + step;
+        (0..=max).contains(&next).then_some(Action::Page(next))
+    }
+
+    pub(super) fn spread_scroll(
+        &mut self,
+        ui: &Ui,
+        scroll: &egui::scroll_area::ScrollAreaOutput<Vec2>,
+        action: &mut Option<Action>,
+    ) {
+        if !self.ui.facing
+            || self.ui.compare
+            || self.ui.settings_open
+            || self.ui.dialog.is_some()
+            || self.ui.photo_editor.is_some()
+            || self.edit.is_some()
+            || self.drag_start.is_some()
+            || action.is_some()
+            || Popup::is_any_open(ui.ctx())
+            || !ui.rect_contains_pointer(scroll.inner_rect)
+        {
+            return;
+        }
+        let (delta, now) = ui.input(|i| {
+            let mut delta = Vec2::ZERO;
+            if !i.pointer.any_down() {
+                for e in &i.events {
+                    if let Event::MouseWheel {
+                        unit,
+                        delta: d,
+                        modifiers,
+                    } = e
+                    {
+                        if !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd {
+                            delta += *d
+                                * match unit {
+                                    MouseWheelUnit::Point => 1.,
+                                    MouseWheelUnit::Line => 40.,
+                                    MouseWheelUnit::Page => 400.,
+                                };
+                        }
+                    }
+                }
+            }
+            (delta, i.time)
+        });
+        let axis = usize::from(delta.y.abs() >= delta.x.abs());
+        let d = -delta[axis];
+        if d.abs() < 0.1 {
+            return;
+        }
+        // A pagina ingrandita la rotella scorre prima il foglio. Al margine,
+        // una sola transizione per gesto, comprese le code inerziali.
+        let max = (scroll.content_size[axis] - scroll.inner_rect.size()[axis]).max(0.);
+        let at_edge = if d > 0. {
+            scroll.inner[axis] >= max - 0.5
+        } else {
+            scroll.inner[axis] <= 0.5
+        };
+        let spread = &mut self.ui.spread;
+        if now - spread.last_wheel > 0.20 || d * spread.delta < 0. {
+            spread.delta = 0.;
+            spread.consumed = false;
+        }
+        spread.last_wheel = now;
+        if !at_edge || spread.consumed {
+            return;
+        }
+        spread.delta += d;
+        if spread.delta.abs() >= 32. {
+            spread.consumed = true;
+            *action = self.page_step(if d > 0. { 1 } else { -1 });
+        }
+    }
+
+    // Registra anche le pagine passive con l'identificatore che useranno dopo
+    // il cambio di focus. Così il primo clic o trascinamento appartiene già al
+    // foglio puntato, anche quando il rilascio avviene nel fotogramma dopo.
+    pub(super) fn activate_visible_page(&mut self, ui: &Ui, page: i32, rect: Rect) -> bool {
+        let press = ui.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.press_origin())
+                .flatten()
+        });
+        let allowed = !self.ui.settings_open
+            && self.ui.dialog.is_none()
+            && self.ui.photo_editor.is_none()
+            && !self.ui.diagnostics.previewing()
+            && !self.ui.menu
+            && !self.ui.zoom_menu
+            && !Popup::is_any_open(ui.ctx())
+            && self.ui.angle == 0
+            && !self.edit.as_ref().is_some_and(Edit::is_paragraph);
+        if !allowed
+            || !press.is_some_and(|p| {
+                rect.contains(p)
+                    && ui.clip_rect().contains(p)
+                    && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+            })
+        {
+            ui.interact(
+                rect.expand(6.),
+                ui.id().with(("foglio", page)),
+                Sense::click_and_drag(),
+            );
+            return false;
+        }
+        let left = self.ui.spread.left;
+        let old_page = self
+            .ui
+            .facing
+            .then(|| {
+                let view = self.view.as_ref()?;
+                let turn = view.turn(self.ui.upright, self.ui.angle);
+                let mut size = view.points * view.user_unit;
+                if turn % 2 == 1 {
+                    size = vec2(size.y, size.x);
+                }
+                Some((self.current().revision, (view.texture.clone(), size, turn)))
+            })
+            .flatten();
+        let tool = self.ui.draw;
+        let info = self.ui.img_info;
+        let profile = self.ui.signature.clone();
+        let preview = self.ui.signature_preview.clone();
+        if let Err(e) = self.action(ui.ctx(), Action::Page(page)) {
+            self.error = true;
+            self.status = e.to_string();
+            self.ui.tip = Some(ui.input(|i| i.time) + 5.);
+            return false;
+        }
+        self.ui.spread.left = left;
+        self.ui.pressed_viewport_width = self.ui.canvas_viewport.map(|r| r.width());
+        // L'anteprima del foglio appena lasciato può passare all'altro lato,
+        // salvo se abbiamo confermato una modifica prima di cambiare pagina.
+        if let Some((revision, partner)) = old_page {
+            if self.current().revision == revision {
+                self.ui.partner = Some(partner);
+            }
+        }
+        if !tool.is_empty()
+            && !commands::repeatable(tool)
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.read_only || tool == "ocrarea")
+        {
+            self.ui.draw = tool;
+            self.ui.img_info = info;
+            self.ui.signature = profile;
+            self.ui.signature_preview = preview;
+            #[cfg(target_os = "macos")]
+            if tool == "ocrarea" {
+                if let Some(pending) = self.ui.pending_ocr.as_mut() {
+                    pending.page = page;
+                }
+            }
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
     pub(super) fn partner(&mut self, ctx: &Context) {
         if (!self.ui.compare && !self.ui.facing) || self.ui.partner.is_some() {
             return;
@@ -331,16 +525,19 @@ impl Studio {
             let Some(page) = page else { return };
             (other, page)
         } else {
-            let current = self.current();
+            let current = &self.docs[self.active];
             if view.pages < 2 {
                 self.ui.facing = false;
                 return;
             }
-            let page = if current.page + 1 < view.pages {
-                current.page + 1
+            let left = self.ui.spread.left.min(view.pages - 2).max(0);
+            let left = if (left..=left + 1).contains(&current.page) {
+                left
             } else {
-                current.page - 1
+                current.page.min(view.pages - 2)
             };
+            self.ui.spread.left = left;
+            let page = if current.page == left { left + 1 } else { left };
             (current, page)
         };
         if let Ok(p) = self.engine.preview(doc.history.current(), page) {
@@ -360,9 +557,8 @@ impl Studio {
             ));
         }
     }
-    pub(super) fn page_ui(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
-        let Some(view) = &self.view else { return };
-        let avail = ui.available_size();
+    fn page_layout(&self, avail: Vec2) -> Option<PageLayout> {
+        let view = self.view.as_ref()?;
         let partner = self
             .ui
             .partner
@@ -386,17 +582,122 @@ impl Studio {
         };
         let size = total * scale + vec2(delta, 0.);
         let pad = ((avail - size) * 0.5).max(vec2(32., 24.));
-        let outer = ui.allocate_exact_size(size + 2. * pad, Sense::hover()).0;
-        let last = self.ui.facing && !self.ui.compare && self.current().page + 1 == view.pages;
+        let last = self.ui.facing && !self.ui.compare && self.current().page != self.ui.spread.left;
         let left = if last {
             partner.map_or(0., |(_, s, _)| s.x * scale + delta)
         } else {
             0.
         };
         let rect = Rect::from_min_size(
-            outer.min + pad + vec2(left, (size.y - base.y * scale) * 0.5 - 2.),
+            pad.to_pos2() + vec2(left, (size.y - base.y * scale) * 0.5 - 2.),
             base * scale,
         );
+        let other = partner.map(|(_, s, _)| {
+            Rect::from_min_size(
+                pos2(
+                    if last { pad.x } else { rect.right() + delta },
+                    rect.center().y - s.y * scale * 0.5,
+                ),
+                *s * scale,
+            )
+        });
+        Some(PageLayout {
+            size: size + 2. * pad,
+            scale,
+            turn,
+            active: rect,
+            other,
+        })
+    }
+
+    pub(super) fn page_scroll_area(&mut self, ui: &Ui, area: ScrollArea) -> ScrollArea {
+        let first = if self.ui.facing {
+            self.ui.spread.left
+        } else {
+            self.current().page
+        };
+        let area = area.id_salt((self.current().id, first, self.ui.facing, self.ui.compare));
+        // Calcola lo spostamento prima del disegno. La correzione a fine frame
+        // mostrava alternativamente l'offset vecchio e quello nuovo sul Mac.
+        if let Some((point, pointer)) = self.ui.zoom_anchor.take() {
+            let viewport = ui.available_rect_before_wrap();
+            if let Some(layout) = self.page_layout(viewport.size()) {
+                let mut target = layout.active.min + point * layout.active.size();
+                if self.ui.facing {
+                    if let Some((old, new)) = self
+                        .ui
+                        .spread
+                        .other
+                        .zip(layout.other)
+                        .filter(|(r, _)| r.contains(pointer))
+                    {
+                        target = new.min + (pointer - old.min) / old.size() * new.size();
+                    }
+                }
+                let offset = target.to_vec2() - (pointer - viewport.min);
+                return area.scroll_offset(
+                    offset.clamp(Vec2::ZERO, (layout.size - viewport.size()).max(Vec2::ZERO)),
+                );
+            }
+        }
+        area
+    }
+
+    pub(super) fn page_ui(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        let Some(mut layout) = self.page_layout(ui.available_size()) else {
+            return;
+        };
+        let origin = ui
+            .allocate_exact_size(layout.size, Sense::hover())
+            .0
+            .min
+            .to_vec2();
+        let mut active = layout.active.translate(origin);
+        self.ui.spread.other = None;
+        if let Some(other) = layout.other {
+            let mut rect = other.translate(origin);
+            if self.ui.facing && !self.ui.compare && action.is_none() {
+                let page = if self.current().page == self.ui.spread.left {
+                    self.ui.spread.left + 1
+                } else {
+                    self.ui.spread.left
+                };
+                if self.activate_visible_page(ui, page, rect) {
+                    std::mem::swap(&mut rect, &mut active);
+                    layout.turn = self
+                        .view
+                        .as_ref()
+                        .unwrap()
+                        .turn(self.ui.upright, self.ui.angle);
+                    self.partner(ui.ctx());
+                }
+            }
+            self.ui.spread.other = Some(rect);
+            if let Some((tex, _, turn)) = &self.ui.partner {
+                paper(ui.painter(), rect, tex, *turn);
+                Canvas {
+                    origin: Vec2::ZERO,
+                    rotation: 0,
+                    rect,
+                    scale: layout.scale,
+                }
+                .guides(ui.painter(), self.ui.grid, self.ui.rulers);
+            }
+        }
+        self.active_page_ui(ui, active, layout.scale, layout.turn, action);
+    }
+
+    pub(super) fn active_page_ui(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        scale: f32,
+        turn: u8,
+        action: &mut Option<Action>,
+    ) {
+        let Some(view) = &self.view else {
+            return;
+        };
         self.ui.sheet_rect = Some(rect);
         let p = ui.painter().clone();
         let canvas = Canvas {
@@ -436,24 +737,6 @@ impl Studio {
             .and_then(Edit::texture)
             .unwrap_or(&view.texture);
         paper(&p, rect, page, turn);
-        if let Some((tex, s, partner_turn)) = partner {
-            paper(
-                &p,
-                Rect::from_min_size(
-                    pos2(
-                        if last {
-                            outer.min.x + pad.x
-                        } else {
-                            rect.right() + delta
-                        },
-                        rect.center().y - s.y * scale * 0.5,
-                    ),
-                    *s * scale,
-                ),
-                tex,
-                *partner_turn,
-            );
-        }
         Canvas { scale, ..canvas }.guides(&p, self.ui.grid, self.ui.rulers);
         let scale = canvas.scale;
         if settings_open {
@@ -607,7 +890,7 @@ impl Studio {
         }
         let res = ui.interact(
             rect.expand(6.),
-            ui.id().with("foglio"),
+            ui.id().with(("foglio", self.current().page)),
             Sense::click_and_drag(),
         );
         let tool = self.ui.draw;

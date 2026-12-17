@@ -63,8 +63,15 @@ impl Studio {
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
                 .and_then(|payload| signature_image(&self.engine, payload))
                 .and_then(|image| crate::signature_ui::received(d, ctx, image));
+            self.ui.diagnostics.discard();
             if let Err(e) = result {
                 d.extra.signature.notice = e.to_string();
+                // Annullamento e dispositivo assente restano fuori dalle proposte.
+                if studio_pdf::Incident::from_error(e.as_ref())
+                    == Some(studio_pdf::Incident::SignatureCapture)
+                {
+                    self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
+                }
             }
             ctx.request_repaint();
         }

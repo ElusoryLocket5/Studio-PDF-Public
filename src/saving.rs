@@ -1,6 +1,7 @@
 //! Salvataggio esplicito, distinto dalle copie di recupero private.
 use super::*;
 use std::io::{Read, Write};
+use studio_pdf::Incident;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -137,11 +138,16 @@ pub(super) fn write_prepared(
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.create_new(true).write(true).open(&tmp)?;
+    let write_error = |e| Incident::SaveWrite.classify(e);
+    let mut file = opts
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(write_error)?;
     let guard = Temporary(tmp);
     prepare(&file)?;
-    file.write_all(data)?;
-    file.sync_all()?;
+    file.write_all(data).map_err(write_error)?;
+    file.sync_all().map_err(write_error)?;
     if let Some(baseline) = original {
         let metadata = unchanged(path, baseline)?;
         #[cfg(target_os = "macos")]
@@ -149,7 +155,7 @@ pub(super) fn write_prepared(
         file.set_permissions(metadata.permissions())?;
         file.sync_all()?;
         same_version(&metadata, &fs::symlink_metadata(path)?)?;
-        fs::rename(&guard.0, path)?;
+        fs::rename(&guard.0, path).map_err(|e| Incident::SaveReplace.classify(e))?;
     } else {
         // Publish the completed file without replacing a late-arriving namesake.
         #[cfg(target_os = "macos")]
@@ -170,7 +176,7 @@ pub(super) fn write_prepared(
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     return Err("Nome già in uso. Scegli un altro nome.".into());
                 }
-                return Err(error.into());
+                return Err(Incident::SaveReplace.classify(error));
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -178,7 +184,7 @@ pub(super) fn write_prepared(
     }
     #[cfg(unix)]
     fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| {
-        format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}")
+        Incident::SaveVerify.classify(format!("File scritto, ma il disco non ha confermato il salvataggio. Conserva una copia con un altro nome. {error}"))
     })?;
     Ok(())
 }

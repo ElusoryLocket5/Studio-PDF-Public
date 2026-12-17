@@ -2169,10 +2169,10 @@ impl Studio {
                         box_at(r.left() + 2., r.top() + 2., 32., 32.),
                         "prev",
                         "Pagina precedente",
-                        page > 0,
+                        self.page_step(-1).is_some(),
                         false,
                     ) {
-                        *act = Some(Action::Page(page - 1));
+                        *act = self.page_step(-1);
                     }
                     let edit = ui.put(
                         box_at(r.left() + 48., r.top() + 7., 34., 24.),
@@ -2201,10 +2201,10 @@ impl Studio {
                         box_at(r.right() - 34., r.top() + 2., 32., 32.),
                         "next",
                         "Pagina successiva",
-                        page + 1 < pages,
+                        self.page_step(1).is_some(),
                         false,
                     ) {
-                        *act = Some(Action::Page(page + 1));
+                        *act = self.page_step(1);
                     }
                 });
             let mixed = !self.ui.mix.is_empty();
@@ -2477,8 +2477,14 @@ impl Studio {
                 || self.ui.tip.is_some_and(|t| ctx.input(|i| i.time) < t)
                 || self.pending_placement())
         {
+            // Nel primo fotogramma egui riserva altrimenti un'area alta quanto
+            // una finestra. Un avviso passivo lascia passare i clic sul foglio.
+            let has_link = self.error && self.ui.diagnostics.can_preview();
+            let has_font = self.edit.as_ref().and_then(Edit::alternative).is_some();
             Area::new("messaggio".into())
-                .fixed_pos(pos2(54., h - 55.))
+                .default_height(0.)
+                .interactable(has_link || has_font)
+                .anchor(Align2::LEFT_BOTTOM, vec2(54., -16.))
                 .order(Order::Foreground)
                 .show(ctx, |ui| {
                     Frame::new()
@@ -2492,6 +2498,9 @@ impl Studio {
                         .show(ui, |ui| {
                             ui.set_max_width((w - 410.).max(250.));
                             ui.label(RichText::new(message).color(WHITE));
+                            if self.error {
+                                self.ui.diagnostics.link(ui);
+                            }
                             if let Some(face) = self.edit.as_ref().and_then(Edit::alternative) {
                                 let change =
                                     ui.button(format!("Usa {} e mostra l’anteprima", face.label()));
@@ -2663,7 +2672,12 @@ impl Studio {
                     }
                 });
                 });
-                if self.error { ui.colored_label(appearance::ui_color(ui.ctx(),RED), &self.status); }
+                if self.error {
+                    ui.colored_label(appearance::ui_color(ui.ctx(),RED), &self.status);
+                }
+                if self.error || (matches!(d.cmd, "quick-signature" | "my_signature") && !d.extra.signature.notice.is_empty()) {
+                    self.ui.diagnostics.link(ui);
+                }
                 cancel |= workflows::dialog_footer(ui, d, act);
             });
             sheet.finish(modal.response.rect);
@@ -2672,6 +2686,7 @@ impl Studio {
             {
                 self.ui.dialog = None;
                 self.ui.draw = "";
+                self.ui.diagnostics.discard();
                 self.status.clear();
             }
         }

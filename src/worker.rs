@@ -106,7 +106,35 @@ enum Reply {
     Found(Vec<crate::Found>),
     Locked,
     Failed,
+    PreviewFailed,
     NoReduction,
+}
+
+impl Reply {
+    // Solo il codice previsto per la richiesta corrente. Non serializzare mai
+    // il messaggio del motore o una categoria ricavata dal testo dell'errore.
+    fn failure(locked: bool, preview: bool, error: &(dyn std::error::Error + 'static)) -> Self {
+        if locked {
+            Self::Locked
+        } else if preview && crate::Incident::from_error(error) == Some(crate::Incident::Preview) {
+            Self::PreviewFailed
+        } else {
+            Self::Failed
+        }
+    }
+
+    fn result(self, req: &Request) -> Result<Self> {
+        match self {
+            Self::Failed => Err(INVALID.into()),
+            Self::Locked => Err(Locked.into()),
+            Self::PreviewFailed if matches!(req, Request::Preview(..)) => {
+                Err(crate::Incident::Preview.classify(INVALID))
+            }
+            Self::PreviewFailed => Err(BAD.into()),
+            Self::NoReduction => Err("Nessuna riduzione possibile. Nessuna copia creata.".into()),
+            _ => Ok(self),
+        }
+    }
 }
 
 fn valid(p: &Preview) -> bool {
@@ -311,12 +339,7 @@ impl<'a> Session<'a> {
             }
             break serde_json::from_slice::<Reply>(&frame)?;
         };
-        match answer {
-            Reply::Failed => Err(INVALID.into()),
-            Reply::Locked => Err(Locked.into()),
-            Reply::NoReduction => Err("Nessuna riduzione possibile. Nessuna copia creata.".into()),
-            _ => Ok(answer),
-        }
+        answer.result(&req)
     }
     pub(crate) fn preview(&mut self, page: i32, clamp: bool) -> Result<(Preview, i32)> {
         let Reply::Preview(mut p) = self.request(Request::Preview(page, clamp))? else {
@@ -511,19 +534,17 @@ pub fn serve() -> Result<()> {
     loop {
         let req: Request = serde_json::from_slice(&read_frame(&mut io, 65536)?)?;
         let keep = matches!(req, Request::Render(..));
-        let opening = matches!(req, Request::Count | Request::Preview(..));
+        let preview = matches!(req, Request::Preview(..));
+        let opening = preview || matches!(req, Request::Count);
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
         let (reply, payload) = match process(&e, &bytes, req) {
             Ok(ok) => ok,
-            Err(_) => {
+            Err(error) => {
                 let locked =
                     opening && crate::pdf_index::load(&bytes).is_ok_and(|d| d.is_encrypted());
-                (
-                    if locked { Reply::Locked } else { Reply::Failed },
-                    Vec::new(),
-                )
+                (Reply::failure(locked, preview, error.as_ref()), Vec::new())
             }
         };
         let json = serde_json::to_vec(&reply)?;
@@ -546,6 +567,37 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_failure_preserves_only_the_code_and_password_has_priority() -> Result<()> {
+        use crate::Incident;
+        let error = Incident::Preview.classify("File riservato /esempio/privato.pdf");
+        let preview = Request::Preview(0, false);
+        let wire = serde_json::to_vec(&Reply::failure(false, true, error.as_ref()))?;
+        assert_eq!(wire, br#""PreviewFailed""#);
+        let from_wire = || serde_json::from_slice::<Reply>(&wire).unwrap();
+        let err = from_wire().result(&preview).err().unwrap();
+        assert_eq!(Incident::from_error(err.as_ref()), Some(Incident::Preview));
+        assert_eq!(err.to_string(), INVALID);
+        let mismatch = from_wire().result(&Request::Count).err().unwrap();
+        assert_eq!(mismatch.to_string(), BAD);
+        assert!(Incident::from_error(mismatch.as_ref()).is_none());
+        let locked = Reply::failure(true, true, error.as_ref())
+            .result(&preview)
+            .err()
+            .unwrap();
+        assert!(locked.is::<Locked>());
+        assert!(Incident::from_error(locked.as_ref()).is_none());
+        let other = Incident::SaveWrite.classify("PreviewFailed");
+        let plain: Box<dyn std::error::Error> = "PreviewFailed".into();
+        for (request, e) in [(false, error), (true, other), (true, plain)] {
+            assert!(matches!(
+                Reply::failure(false, request, e.as_ref()),
+                Reply::Failed
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn protocol_rejects_oversize_and_truncated_frames() -> Result<()> {
         for len in [5, u32::MAX] {

@@ -4501,3 +4501,228 @@ fn unita_fisiche_conservano_coordinate_zoom_e_calibrazione() -> Result<()> {
     }
     Ok(())
 }
+
+fn viste_pilot(mode: &'static str, count: i32) -> Result<Pilot> {
+    let mut t = image_test_pilot()?;
+    let engine = &t.studio.engine;
+    let mut bytes = engine.blank()?;
+    for _ in 1..count {
+        bytes = engine.page_op(&bytes, 0, studio_pdf::PageOp::Blank)?;
+    }
+    t.studio.open_doc(&t.ctx, "Fogli sintetici", bytes)?;
+    t.studio.action(&t.ctx, Action::Tab(0))?;
+    t.studio.action(&t.ctx, Action::Cmd(mode))?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Zoom(0.25))?;
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    t.ok();
+    Ok(t)
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_scrittura_su_entrambi_i_fogli_primo_clic_e_annulla() -> Result<()> {
+    for mode in ["spread", "continuous-vertical", "continuous-horizontal"] {
+        let mut t = viste_pilot(mode, 3)?;
+        let first = t.studio.ui.sheet_rect.unwrap();
+        let delta = if mode == "continuous-vertical" {
+            vec2(0., first.height() + 20.)
+        } else {
+            vec2(first.width() + 20., 0.)
+        };
+        let second = first.translate(delta);
+        let point = |r: Rect| r.min + r.size() * 0.22;
+        assert!(
+            t.studio.ui.canvas_viewport.unwrap().contains(point(second)),
+            "{mode} {second:?}"
+        );
+        t.studio.action(&t.ctx, Action::Cmd("text"))?;
+        t.frame(vec![]);
+        for (page, rect, text) in [(1, second, "Destra"), (0, first, "Sinistra")] {
+            let p = point(rect);
+            t.click(p.x, p.y);
+            t.ok();
+            assert_eq!(t.studio.current().page, page, "{mode}");
+            assert!(
+                t.studio.edit.is_some(),
+                "{mode}: manca la casella a pagina {page}"
+            );
+            t.frame(vec![Event::Text(text.into())]);
+            t.shortcut(Key::Enter, Modifiers::NONE);
+            t.ok();
+            assert_eq!(t.studio.ui.draw, "text", "{mode}");
+            assert!(
+                t.studio.ui.sheet_rect.unwrap().min.distance(rect.min) < 1.1,
+                "{mode}: salto nella pagina {page}"
+            );
+        }
+        let lines = |t: &Pilot, page| -> Result<Vec<String>> {
+            let view = t
+                .studio
+                .engine
+                .preview(t.studio.current().history.current(), page)?;
+            Ok(view
+                .items
+                .into_iter()
+                .filter_map(|i| {
+                    if let Kind::Text(s) = i.kind {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                })
+                .collect())
+        };
+        assert_eq!(lines(&t, 0)?, ["Sinistra"]);
+        assert_eq!(lines(&t, 1)?, ["Destra"]);
+        assert!(lines(&t, 2)?.is_empty());
+        t.studio.action(&t.ctx, Action::Undo)?;
+        t.frame(vec![]);
+        assert!(lines(&t, 0)?.is_empty());
+        assert_eq!(lines(&t, 1)?, ["Destra"]);
+        t.studio.action(&t.ctx, Action::Redo)?;
+        t.frame(vec![]);
+        assert_eq!(lines(&t, 0)?, ["Sinistra"]);
+        assert_eq!(t.studio.ui.facing, mode == "spread");
+        assert_eq!(t.studio.ui.continuous.flow.is_some(), mode != "spread");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_coppie_scorrono_di_una_pagina_anche_dopo_clic_a_destra() -> Result<()> {
+    for count in [2, 3, 4, 5] {
+        let mut t = viste_pilot("spread", count)?;
+        let first = t.studio.ui.sheet_rect.unwrap();
+        let at = first.center() + vec2(first.width() + 20., 0.);
+        t.click(at.x, at.y);
+        assert_eq!(t.studio.current().page, 1);
+        assert!(t.studio.ui.sheet_rect.unwrap().center().distance(at) < 1.);
+        assert!(t.studio.page_step(-1).is_none());
+        for index in 1..count - 1 {
+            t.time += 0.35;
+            let wheel = || Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., -50.),
+                modifiers: Modifiers::NONE,
+            };
+            t.frame(vec![Event::PointerMoved(at), wheel()]);
+            t.frame(vec![wheel()]);
+            t.frame(vec![]);
+            t.ok();
+            assert_eq!(t.studio.current().page, index);
+            assert!(
+                t.studio.ui.sheet_rect.unwrap().min.distance(first.min) < 1.,
+                "coppia {index}"
+            );
+        }
+        assert!(t.studio.page_step(1).is_none());
+        for i in (0..count - 2).rev() {
+            t.shortcut(Key::ArrowLeft, Modifiers::NONE);
+            assert_eq!(t.studio.current().page, i);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_zoom_stabile_gia_nel_fotogramma_del_gesto() -> Result<()> {
+    for mode in [
+        "single",
+        "spread",
+        "continuous-vertical",
+        "continuous-horizontal",
+    ] {
+        let mut t = viste_pilot(mode, 3)?;
+        t.studio.action(&t.ctx, Action::Zoom(1.9))?;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        for (index, ratio) in [1.05, 1.04, 1.08, 0.96, 1.02, 0.91].into_iter().enumerate() {
+            let pointer = t.studio.ui.canvas_viewport.unwrap().center()
+                + vec2(if index % 2 == 0 { 197. } else { -196. }, -33.);
+            // Lo spazio di 20 punti fra i fogli non viene ingrandito. Misuriamo
+            // il punto rispetto al foglio effettivamente sotto il puntatore.
+            let on_right = mode == "spread" && t.studio.ui.spread.other.unwrap().contains(pointer);
+            let page = |t: &Pilot| {
+                if on_right {
+                    t.studio.ui.spread.other.unwrap()
+                } else {
+                    t.studio.ui.sheet_rect.unwrap()
+                }
+            };
+            let old = page(&t);
+            assert!(old.contains(pointer), "{mode} {index} {old:?}");
+            let v = (pointer - old.min) / old.size();
+            t.frame(vec![Event::PointerMoved(pointer), Event::Zoom(ratio)]);
+            let after = page(&t);
+            let drift = (after.min + after.size() * v).distance(pointer);
+            assert!(drift < 0.75, "{mode} {index} scarto {drift}");
+            let before = t.studio.ui.sheet_rect.unwrap();
+            t.frame(vec![]);
+            assert!(
+                before.min.distance(t.studio.ui.sheet_rect.unwrap().min) < 0.75,
+                "{mode}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_trascina_sul_foglio_vicino_senza_toccare_il_primo() -> Result<()> {
+    for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
+        let mut t = viste_pilot(mode, 3)?;
+        let mut data = t.studio.current().history.current().clone();
+        let bounds = [100., 550., 300., 650.];
+        for page in [0, 1] {
+            data = t
+                .studio
+                .engine
+                .add_image(&data, page, bounds, &image_test_picture())?;
+        }
+        t.studio.change(&t.ctx, data.clone(), "Foto")?;
+        for _ in 0..3 {
+            t.frame(vec![]);
+        }
+        let before = t.studio.engine.preview(&data, 0)?;
+        let start = |t: &Pilot| {
+            let r = t.studio.ui.sheet_rect.unwrap();
+            let scale = r.width() / t.studio.view.as_ref().unwrap().points.x;
+            r.left_bottom() + vec2(200., -600.) * scale
+        };
+        let p = start(&t);
+        t.click(p.x, p.y);
+        t.ok();
+        t.frame(vec![]);
+        assert!(t.studio.ui.image_edit.is_some());
+        let r = t.studio.ui.sheet_rect.unwrap();
+        let next = start(&t)
+            + if mode == "continuous-vertical" {
+                vec2(0., r.height() + 20.)
+            } else {
+                vec2(r.width() + 20., 0.)
+            };
+        assert!(t.studio.ui.canvas_viewport.unwrap().contains(next));
+        t.drag_with_modifiers(next, next + vec2(14., 10.), Modifiers::ALT);
+        t.ok();
+        assert_eq!(t.studio.current().page, 1, "{mode}");
+        let after = t.studio.current().history.current();
+        assert!(
+            before.rgba == t.studio.engine.preview(after, 0)?.rgba,
+            "{mode}"
+        );
+        let moved = t.studio.engine.preview(after, 1)?.items[0].bounds;
+        assert!(
+            (moved[0] - 142.).abs() < 0.1 && (moved[1] - 520.).abs() < 0.1,
+            "{mode}: {moved:?}"
+        );
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(&data, t.studio.current().history.current()));
+    }
+    Ok(())
+}

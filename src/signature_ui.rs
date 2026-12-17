@@ -203,10 +203,12 @@ pub(super) fn received(d: &mut Dialog, ctx: &Context, image: DynamicImage) -> Re
         trim: true,
         ..Default::default()
     };
-    let (bytes, texture) = prepare_image(&source, options, color, ctx).or_else(|_| {
-        options = Options::default();
-        prepare_image(&source, options, color, ctx)
-    })?;
+    let (bytes, texture) = prepare_image(&source, options, color, ctx)
+        .or_else(|_| {
+            options = Options::default();
+            prepare_image(&source, options, color, ctx)
+        })
+        .map_err(|e| studio_pdf::Incident::SignatureCapture.classify(e))?;
     let state = &mut d.extra.signature;
     state.invalidate();
     state.source = Some(source);
@@ -244,7 +246,8 @@ pub(super) fn command(d: &mut Dialog, ctx: &Context, cmd: &str, directory: &Path
             state.invalidate();
             let p = &mut d.extra.store.profile;
             if let Some(strokes) = sign_trackpad::capture(p.color, pen(p))? {
-                set_ink(p, state, strokes)?;
+                set_ink(p, state, strokes)
+                    .map_err(|e| studio_pdf::Incident::SignatureCapture.classify(e))?;
             }
         }
         _ => return Err("Comando di firma non disponibile.".into()),

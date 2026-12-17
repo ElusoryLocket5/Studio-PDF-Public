@@ -14,6 +14,7 @@ pub(super) struct Extra {
     #[cfg(target_os = "macos")]
     pub recognition: vision::Options,
     pub secret: String,
+    pub opening: Option<Snapshot>,
     owner_request: Option<OwnerRequest>,
     pub archive: Option<archive::Job>,
     pub opening_confirm: String,
@@ -413,6 +414,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 "digital" => "Firma",
                 "permissions" => "Salva…",
                 "owner-copy" => "Apri copia",
+                "openpassword" | "sessionpassword" => "Apri",
                 _ => "OK",
             };
             let accepted = show_ok
@@ -477,7 +479,21 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
         }
         "openpassword" | "sessionpassword" => {
             section_title(ui, "Sicurezza");
-            field(ui, "Password del documento", &mut d.extra.secret, true);
+            ui.horizontal(|ui| {
+                ui.label("Password del documento");
+                let mut editor = TextEdit::singleline(&mut d.extra.secret)
+                    .id_salt(d.cmd)
+                    .password(true)
+                    .desired_width(300.)
+                    .margin(vec2(7., 5.))
+                    .show(ui);
+                editor.state.clear_undoer();
+                editor.state.store(ui.ctx(), editor.response.id);
+                if d.focus {
+                    editor.response.request_focus();
+                    d.focus = false;
+                }
+            });
             ui.label("Il documento protetto viene aperto in sola lettura.");
         }
         "verification" => digital::verification(ui, d),
@@ -940,7 +956,80 @@ impl Studio {
         }
         Ok(true)
     }
+    fn unlock_pdf(&mut self, ctx: &Context) -> Result<()> {
+        let d = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+        let source = if d.cmd == "openpassword" {
+            let path = d.extra.file.clone().ok_or("File assente.")?;
+            let data = d.extra.opening.clone().ok_or("Riapri il documento.")?;
+            (Some(path), data)
+        } else {
+            // Le sessioni vengono ripristinate dallo snapshot cifrato, anche
+            // quando il file di partenza non esiste più o è cambiato.
+            (None, self.docs[self.active].history.current().clone())
+        };
+        let (path, data) = source;
+        d.focus = true;
+        if d.extra.secret.is_empty() {
+            return Err("Inserisci la password del documento.".into());
+        }
+        let authenticated = self.engine.authenticate(&data, &d.extra.secret);
+        clear_secret(&mut d.extra.secret);
+        if authenticated.is_err() {
+            return Err("Password non valida o protezione non supportata. Riprova.".into());
+        }
+        let result = if let Some(path) = path {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            self.open_doc(ctx, &name, data.clone()).map(|()| {
+                self.docs[self.active].path = Some(path.clone());
+                self.remember(path);
+            })
+        } else {
+            self.restore_unlocked(ctx)
+        };
+        if let Err(error) = result {
+            self.engine.forget_password(&data);
+            return Err(error);
+        }
+        self.ui.dialog = None;
+        self.error = false;
+        Ok(())
+    }
+
+    fn restore_unlocked(&mut self, ctx: &Context) -> Result<()> {
+        let view = View::load(ctx, &self.engine, self.current())?;
+        let edit = self
+            .current()
+            .pending_edit
+            .as_ref()
+            .map(|saved| Edit::resume(saved, &self.engine, self.current()))
+            .transpose()?;
+        let style = self
+            .current()
+            .pending_edit
+            .as_ref()
+            .map(|saved| saved.style.restore())
+            .transpose()?;
+        self.docs[self.active].locked = false;
+        self.docs[self.active].pending_edit = None;
+        self.edit = edit;
+        if let Some(style) = style {
+            self.ui.style = style;
+        }
+        self.view = Some(view);
+        self.status = "Documento della sessione sbloccato.".into();
+        Ok(())
+    }
+
     pub(super) fn special_submit(&mut self, ctx: &Context) -> Result<bool> {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.cmd, "openpassword" | "sessionpassword"))
+        {
+            self.unlock_pdf(ctx)?;
+            return Ok(true);
+        }
         if self
             .ui
             .dialog
@@ -974,46 +1063,6 @@ impl Studio {
                     .cloned()
                     .ok_or("Scegli una versione.")?;
                 self.open_previous(ctx, &entry)?;
-            }
-            "openpassword" => {
-                let path = d.extra.file.clone().ok_or("File assente.")?;
-                let data: Snapshot = fs::read(&path)?.into();
-                self.engine.authenticate(&data, &d.extra.secret)?;
-                let name = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                self.open_doc(ctx, &name, data)?;
-                self.docs[self.active].path = Some(path.clone());
-                self.remember(path);
-            }
-            "sessionpassword" => {
-                // Authenticate the preserved encrypted snapshot, never reload a
-                // possibly changed or missing original PDF from its path.
-                self.engine.authenticate(&bytes, &d.extra.secret)?;
-                let view = View::load(ctx, &self.engine, self.current())?;
-                let edit = self
-                    .current()
-                    .pending_edit
-                    .as_ref()
-                    .map(|saved| Edit::resume(saved, &self.engine, self.current()))
-                    .transpose()?;
-                let style = self
-                    .current()
-                    .pending_edit
-                    .as_ref()
-                    .map(|saved| saved.style.restore())
-                    .transpose()?;
-                self.docs[self.active].locked = false;
-                self.docs[self.active].pending_edit = None;
-                self.edit = edit;
-                if let Some(style) = style {
-                    self.ui.style = style;
-                }
-                self.view = Some(view);
-                self.error = false;
-                self.status = "Documento della sessione sbloccato.".into();
             }
             "permissions" => {
                 if d.extra.secret != d.extra.opening_confirm {
@@ -1379,11 +1428,15 @@ struct OwnerRequest {
     secret: String,
 }
 
+fn clear_secret(secret: &mut String) {
+    let mut bytes = std::mem::take(secret).into_bytes();
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
 impl OwnerRequest {
     fn clear(&mut self) {
-        let mut bytes = std::mem::take(&mut self.secret).into_bytes();
-        bytes.fill(0);
-        std::hint::black_box(&bytes);
+        clear_secret(&mut self.secret);
     }
 }
 impl Drop for OwnerRequest {

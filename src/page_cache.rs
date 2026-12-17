@@ -11,6 +11,9 @@ const MAX_TEXTURES: usize = 32 * 1024 * 1024;
 pub(super) struct Cache {
     source: Option<(u64, Weak<[u8]>)>,
     pages: VecDeque<(i32, View)>,
+    // Passaggio, nello stesso fotogramma, di una pagina già preparata
+    // dal lettore continuo. Non entra nella cronologia delle anteprime.
+    prepared: Option<(i32, View)>,
     #[cfg(test)]
     hits: usize,
 }
@@ -22,7 +25,20 @@ impl Cache {
         })
     }
 
+    pub(super) fn ready(&self, doc: &Document, page: i32) -> bool {
+        self.same(doc) && self.pages.iter().any(|(i, _)| *i == page)
+    }
+
+    pub(super) fn prepare(&mut self, doc: &Document, page: i32, view: View) -> bool {
+        if !self.same(doc) || !(0..view.pages).contains(&page) {
+            return false;
+        }
+        self.prepared = Some((page, view));
+        true
+    }
+
     pub(super) fn bind(&mut self, doc: Option<&Document>) {
+        self.prepared = None;
         if doc.is_some_and(|d| self.same(d)) {
             return;
         }
@@ -77,10 +93,15 @@ impl Cache {
             requested
         };
         let cached = self
-            .pages
-            .iter()
-            .position(|(i, _)| same && *i == page)
-            .and_then(|i| self.pages.remove(i));
+            .prepared
+            .take()
+            .filter(|(i, _)| same && *i == page)
+            .or_else(|| {
+                self.pages
+                    .iter()
+                    .position(|(i, _)| same && *i == page)
+                    .and_then(|i| self.pages.remove(i))
+            });
         // Il cambio di vista avviene solo dopo una lettura riuscita. In caso
         // di errore rimangono validi sia il documento sia la selezione.
         let (page, view) = if let Some(saved) = cached {

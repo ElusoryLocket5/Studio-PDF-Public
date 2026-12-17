@@ -16,6 +16,7 @@ struct Draft {
     marks: [bool; 3],
     highlight_rgb: [u8; 3],
     rendered: std::result::Result<Rendered, String>,
+    failure: Option<studio_pdf::Incident>,
     paragraph: Option<Paragraph>,
     alternative: Option<Typeface>,
 }
@@ -434,7 +435,10 @@ impl Edit {
         if let Some(draft) = self.draft.as_ref().filter(|d| self.matches(d, style)) {
             return match &draft.rendered {
                 Ok(r) => Ok(Some(r.bytes.clone())),
-                Err(message) => Err(message.clone().into()),
+                Err(message) => Err(match draft.failure {
+                    Some(code) => code.classify(message.clone()),
+                    None => message.clone().into(),
+                }),
             };
         }
         Ok(Some(self.revision_with_font(engine, doc, style)?.0))
@@ -486,6 +490,11 @@ impl Edit {
             style,
             marks: self.marks,
             highlight_rgb: self.highlight_rgb,
+            // L'anteprima non propone rapporti. Solo una conferma fallita può farlo.
+            failure: result
+                .as_ref()
+                .err()
+                .and_then(|e| studio_pdf::Incident::from_error(e.as_ref())),
             rendered: result.map_err(|e| e.to_string()),
         });
     }

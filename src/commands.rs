@@ -213,7 +213,23 @@ impl Studio {
             .as_ref()
             .map(|_| self.current().history.current().clone());
         self.ui.thumbs.reset(source.as_ref());
-        self.ui.continuous.reset(source.as_ref());
+        // Una nuova revisione conserva la disposizione ma invalida le anteprime.
+        if self.ui.layout_document == Some(self.current().id) {
+            if let Err(e) =
+                self.ui
+                    .continuous
+                    .rebind(&self.engine, source.as_ref(), self.ui.upright)
+            {
+                self.ui.continuous = Default::default();
+                self.status = e.to_string();
+                self.error = true;
+            }
+        } else {
+            self.ui.continuous.reset(source.as_ref());
+            self.ui.spread = Default::default();
+            self.ui.layout_document = Some(self.current().id);
+            self.start_spread();
+        }
         self.ui
             .page_cache
             .bind(self.docs.get(self.active).filter(|_| source.is_some()));
@@ -255,6 +271,9 @@ impl Studio {
                     && studio_pdf::crypto::encrypted(&bytes).unwrap_or(false))
             {
                 let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
+                // La credenziale deve riferirsi proprio ai byte già letti e
+                // limitati, anche se il file viene sostituito durante il dialogo.
+                dialog.extra.opening = Some(bytes);
                 dialog.extra.file = Some(path);
                 self.ui.dialog = Some(dialog);
                 return Ok(());
@@ -699,7 +718,10 @@ impl Studio {
             }
             "continuous-vertical" | "continuous-horizontal" => {
                 let reader = continuous::Reader::new(&self.engine, &bytes, c, self.ui.upright)?;
-                self.action(ctx, Action::Tab(0))?;
+                self.ui.home = false;
+                self.ui.angle = 0;
+                self.ui.facing = false;
+                self.ui.compare = false;
                 self.ui.partner = None;
                 self.ui.compare_with = None;
                 self.ui.continuous = reader;
@@ -708,11 +730,11 @@ impl Studio {
                 if c == "spread" && n < 2 {
                     return Err("Serve un documento di almeno due pagine.".into());
                 }
-                if c == "spread" {
-                    self.action(ctx, Action::Tab(0))?;
-                }
+                self.ui.home = false;
+                self.ui.angle = 0;
                 self.ui.continuous = Default::default();
                 self.ui.facing = c == "spread";
+                self.start_spread();
                 self.ui.compare = false;
                 self.ui.compare_with = None;
                 self.ui.partner = None;

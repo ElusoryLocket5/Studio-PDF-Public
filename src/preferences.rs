@@ -389,7 +389,7 @@ impl Studio {
         let id = Id::new("settings-tab");
         let mut tab = ctx.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
         let mut sheet = lens::Sheet::new(ctx, frame(ctx, Frame::window(&ctx.style())));
-        let width = 554.;
+        let width = 602.;
         let response = Window::new("Impostazioni")
             .frame(sheet.frame)
             .id(Id::new("impostazioni-studio-pdf"))
@@ -410,6 +410,8 @@ impl Studio {
                     "Versioni precedenti",
                     #[cfg(target_os = "macos")]
                     "Aggiornamenti",
+                    #[cfg(target_os = "macos")]
+                    "Privacy",
                 ];
                 let bg = ui.painter().add(Shape::Noop);
                 let top = ui.cursor().top() + 13.;
@@ -430,6 +432,8 @@ impl Studio {
                                     2 => self.versions.settings(ui),
                                     #[cfg(target_os = "macos")]
                                     3 => self.updates_tab(ui, _action),
+                                    #[cfg(target_os = "macos")]
+                                    4 => self.ui.diagnostics.settings(ui),
                                     _ => appearance_tab(ui, &mut chosen, &mut dark),
                                 }
                                 if let Some(error) = &self.ui.update_error {

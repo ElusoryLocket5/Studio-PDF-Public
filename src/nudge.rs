@@ -38,8 +38,8 @@ impl Studio {
                 }
                 let command = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
                 let target = match (key, command) {
-                    (Key::ArrowRight, false) => page + 1,
-                    (Key::ArrowLeft, false) => page - 1,
+                    (Key::ArrowRight, false) => return self.page_step(1),
+                    (Key::ArrowLeft, false) => return self.page_step(-1),
                     (Key::Home, _) | (Key::ArrowUp, true) if self.ui.draw.is_empty() => 0,
                     (Key::End, _) | (Key::ArrowDown, true) if self.ui.draw.is_empty() => last,
                     _ => return None,

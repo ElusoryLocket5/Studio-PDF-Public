@@ -16,6 +16,8 @@ mod graphic_stream;
 mod graphics;
 pub mod image_layout;
 mod image_move;
+mod incident;
+pub use incident::Incident;
 mod office;
 mod photo_object;
 pub mod text_fragments;
@@ -55,6 +57,18 @@ pub struct Engine(
     Pdfium,
     std::cell::RefCell<std::collections::HashMap<[u8; 32], String>>,
 );
+
+/// Credenziale opaca, esclusivamente in memoria e legata a un solo snapshot.
+/// Non implementa né Debug né Serialize. Non trasferire l'intera cache a un
+/// processo o a un thread che deve leggere un'unica pagina.
+#[derive(Clone)]
+pub struct ReadAccess([u8; 32], String);
+
+impl ReadAccess {
+    pub fn attach(self, engine: &Engine) {
+        engine.1.borrow_mut().insert(self.0, self.1);
+    }
+}
 
 /// Selezione di oggetti interi, in punti PDF con origine in basso a sinistra.
 /// Gli indici appartengono solo alla versione immutabile che li ha prodotti.
@@ -374,26 +388,27 @@ impl Engine {
 
     fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         use sha2::{Digest, Sha256};
-        pdf_depth::before_pdfium(bytes)?;
         let passwords = self.1.borrow();
         let password = if passwords.is_empty() {
             None
         } else {
             let key: [u8; 32] = Sha256::digest(bytes).into();
-            passwords.get(&key).cloned()
+            passwords.get(&key).map(String::as_str)
         };
-        Ok(self
-            .0
-            .load_pdf_from_byte_slice(bytes, password.as_deref())?)
+        pdf_depth::before_open(bytes, password)?;
+        Ok(self.0.load_pdf_from_byte_slice(bytes, password)?)
     }
 
     pub fn authenticate(&self, bytes: &[u8], password: &str) -> Result<()> {
         use sha2::{Digest, Sha256};
+        if password.contains('\0') || password.len() > 4096 {
+            return Err("Password non valida.".into());
+        }
         if let Some(mut worker) = worker::Session::with_password(self, bytes, None, Some(password))?
         {
             worker.count()?;
         } else {
-            pdf_depth::before_pdfium(bytes)?;
+            pdf_depth::before_open(bytes, Some(password))?;
             self.0.load_pdf_from_byte_slice(bytes, Some(password))?;
         }
         self.1
@@ -402,8 +417,21 @@ impl Engine {
         Ok(())
     }
 
+    pub fn read_access(&self, bytes: &[u8]) -> Option<ReadAccess> {
+        use sha2::{Digest, Sha256};
+        let cache = self.1.borrow();
+        if cache.is_empty() {
+            return None;
+        }
+        let key = Sha256::digest(bytes).into();
+        cache.get(&key).map(|p| ReadAccess(key, p.clone()))
+    }
+
     pub fn forget_password(&self, bytes: &[u8]) {
         use sha2::{Digest, Sha256};
+        if self.1.borrow().is_empty() {
+            return;
+        }
         let key: [u8; 32] = Sha256::digest(bytes).into();
         self.1.borrow_mut().remove(&key);
     }
@@ -592,7 +620,7 @@ impl Engine {
                         )
                     })
                 }));
-        let (size, rgba) = Self::display_bitmap(&p)?;
+        let (size, rgba) = Self::display_bitmap(&p).map_err(|e| Incident::Preview.classify(e))?;
         let graphics = if read_only {
             Vec::new()
         } else {
@@ -1022,10 +1050,9 @@ impl Engine {
         photo.set_inactive()?;
         saved.set_inactive()?;
         if render(&source)? != render(&result)? {
-            return Err(
-                "La modifica altererebbe la pagina o i campi del modulo. Operazione annullata."
-                    .into(),
-            );
+            return Err(Incident::GraphicBackdrop.classify(
+                "La modifica altererebbe la pagina o i campi del modulo. Operazione annullata.",
+            ));
         }
 
         // Trasforma solo la foto in memoria nella pagina originale. Verifica
@@ -1075,10 +1102,9 @@ impl Engine {
             .zip(values)
             .all(|(a, b)| (a - b).abs() <= 0.01)
         {
-            return Err(
-                "La posizione o le dimensioni della foto non corrispondono. Modifica annullata."
-                    .into(),
-            );
+            return Err(Incident::GraphicGeometry.classify(
+                "La posizione o le dimensioni della foto non corrispondono. Modifica annullata.",
+            ));
         }
         if expected != values {
             photo.reset_matrix(actual)?;

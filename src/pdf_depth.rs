@@ -48,17 +48,27 @@ pub(crate) fn load(
     syntax(bytes, true, &mut budget)?;
     let doc = parse(bytes)?;
     inspect(&doc, &mut budget)?;
-    remember(id);
+    if !budget.locked {
+        remember(id);
+    }
     Ok(doc)
 }
 
 pub(crate) fn before_pdfium(bytes: &[u8]) -> Result<()> {
+    before_open(bytes, None)
+}
+
+pub(crate) fn before_open(bytes: &[u8], password: Option<&str>) -> Result<()> {
     let (id, known) = key(bytes)?;
     if known {
         return Ok(());
     }
     let mut budget = Budget::new();
+    budget.password = password;
     syntax(bytes, true, &mut budget)?;
+    if budget.locked {
+        return Err(crate::worker::Locked.into());
+    }
     let doc = crate::pdf_index::parse(bytes)?;
     inspect(&doc, &mut budget)?;
     remember(id);
@@ -69,14 +79,18 @@ pub(crate) fn decrypted(doc: &Document) -> Result<()> {
     inspect(doc, &mut Budget::new())
 }
 
-struct Budget {
+struct Budget<'a> {
+    password: Option<&'a str>,
+    locked: bool,
     remaining: usize,
     tokens: usize,
     objects: usize,
 }
-impl Budget {
+impl Budget<'_> {
     fn new() -> Self {
         Self {
+            password: None,
+            locked: false,
             remaining: 256 * 1024 * 1024,
             tokens: 16_000_000,
             objects: MAX_OBJECTS,
@@ -130,6 +144,95 @@ fn name(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+// Gli ObjStm sono compressi PRIMA della cifratura. Non tentare di
+// interpretare il cifrato come zlib o come sintassi PDF. Prima di lasciare
+// che il parser espanda gli oggetti, controllare i byte in chiaro con gli
+// stessi limiti dei file normali. Gli indici XRef restano sempre in chiaro.
+struct ObjectStream {
+    id: Option<ObjectId>,
+    marker: usize,
+    payload: std::ops::Range<usize>,
+    flate: bool,
+}
+
+fn object_streams(
+    bytes: &[u8],
+    streams: &[ObjectStream],
+    encryption_hint: bool,
+    budget: &mut Budget,
+) -> Result<()> {
+    if streams.is_empty() {
+        return Ok(());
+    }
+    if encryption_hint {
+        // Leggere solo le intestazioni di questi flussi nella copia di
+        // controllo. Anche con una password di apertura vuota lopdf non
+        // deve espandere un ObjStm prima del controllo della dimensione.
+        let mut headers = bytes.to_vec();
+        for stream in streams {
+            headers[stream.marker..stream.marker + 6].copy_from_slice(b"endobj");
+        }
+        let mut doc = Document::load_mem(&headers)?;
+        drop(headers);
+        if doc.is_encrypted() {
+            crate::crypto::normalize_legacy_length(&mut doc)?;
+            let state = match doc.encryption_state.take() {
+                Some(state) => state,
+                None => {
+                    let algorithm = lopdf::encryption::PasswordAlgorithm::try_from(&doc)?;
+                    let pass = algorithm.sanitize_password(budget.password.unwrap_or_default())?;
+                    if doc.authenticate_raw_password(&pass).is_err() {
+                        // La lettura del dizionario Encrypt è consentita. Il
+                        // rendering resta bloccato e il controllo non va in cache.
+                        budget.locked = true;
+                        return Ok(());
+                    }
+                    lopdf::EncryptionState::decode(&doc, pass)?
+                }
+            };
+            let header = bytes.windows(5).position(|w| w == b"%PDF-").ok_or(UNSAFE)?;
+            let reader = lopdf::Reader {
+                buffer: &bytes[header..],
+                document: doc,
+                encryption_state: None,
+                raw_objects: Default::default(),
+            };
+            let mut seen = BTreeSet::new();
+            for stream in streams {
+                let id = stream.id.ok_or(UNSAFE)?;
+                // In aggiornamenti incrementali vale l'ultima versione attiva.
+                if !seen.insert(id) {
+                    continue;
+                }
+                let mut object = reader.get_object(id, &mut Default::default())?;
+                if !object.as_stream()?.dict.has_type(b"ObjStm") {
+                    return Err(UNSAFE.into());
+                }
+                lopdf::encryption::decrypt_object(&state, id, &mut object)?;
+                let clear = object.as_stream()?;
+                let filters = if clear.dict.has(b"Filter") {
+                    clear.filters()?
+                } else {
+                    Vec::new()
+                };
+                let flate = match filters.as_slice() {
+                    [] => false,
+                    [b"FlateDecode" | b"Fl"] => true,
+                    _ => return Err(UNSAFE.into()),
+                };
+                let payload = budget.decoded(&clear.content, flate)?;
+                syntax(&payload, false, budget)?;
+            }
+            return Ok(());
+        }
+    }
+    for stream in streams {
+        let payload = budget.decoded(&bytes[stream.payload.clone()], stream.flate)?;
+        syntax(&payload, false, budget)?;
+    }
+    Ok(())
+}
+
 // Ignora delimitatori fra parentesi, stringhe esadecimali, commenti e
 // dati binari. I flussi /ObjStm sono essi stessi oggetti per il parser.
 fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>> {
@@ -137,6 +240,10 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
     let mut depth = 0usize;
     let mut state = 0usize;
     let mut prev = &[][..];
+    let mut prior = prev;
+    let mut id = None;
+    let mut streams = vec![];
+    let mut encryption_hint = false;
     let mut length = None;
     let (mut object_stream, mut index, mut flate) = (false, false, false);
     let mut calls = Vec::new();
@@ -210,7 +317,12 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
                     .and_then(|s| s.parse::<usize>().ok());
             }
             match token {
+                b"/Encrypt" => encryption_hint = true,
                 b"obj" => {
+                    id = std::str::from_utf8(prior)
+                        .ok()
+                        .and_then(|n| n.parse().ok())
+                        .zip(std::str::from_utf8(prev).ok().and_then(|n| n.parse().ok()));
                     budget.objects = budget.objects.checked_sub(1).ok_or(LIMIT)?;
                     length = None;
                     object_stream = false;
@@ -241,11 +353,16 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
                             .position(|w| w == b"endstream")
                             .map_or(bytes.len(), |n| i + n)
                     });
-                    if object_stream || index {
-                        let payload = budget.decoded(&bytes[i..end], flate)?;
-                        if object_stream {
-                            syntax(&payload, false, budget)?;
-                        }
+                    if index {
+                        budget.decoded(&bytes[i..end], flate)?;
+                    }
+                    if object_stream {
+                        streams.push(ObjectStream {
+                            id,
+                            marker: start,
+                            payload: i..end,
+                            flate,
+                        });
                     }
                     i = end;
                 }
@@ -275,8 +392,10 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
                 _ => (),
             }
         }
+        prior = prev;
         prev = token;
     }
+    object_streams(bytes, &streams, encryption_hint, budget)?;
     Ok(calls)
 }
 
@@ -579,6 +698,60 @@ mod tests {
         let bad = Stream::new(dictionary! {"Filter"=>"FlateDecode"}, vec![9; 256]);
         assert!(commands(&bad, &mut Budget::new()).is_err());
     }
+    #[test]
+    fn encrypted_compressed_stream_requires_password_then_checks_depth() -> Result<()> {
+        use crate::crypto::{protect, Protection};
+        let make = |n: usize| -> Result<Vec<u8>> {
+            let mut plain = Document::load_mem(include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+            // lopdf omette gli ObjStm ridondanti al salvataggio. Si assegna
+            // il tipo definitivo dopo la serializzazione, a lunghezza invariata.
+            let body = format!(
+                "700 0 {}<</Note({})>>{}",
+                "[".repeat(n),
+                "testo".repeat(90),
+                "]".repeat(n)
+            );
+            let mut stream = Stream::new(
+                dictionary! {"Type"=>"TmpStm","First"=>6,"N"=>1},
+                body.into_bytes(),
+            );
+            stream.compress()?;
+            assert!(stream.dict.has(b"Filter"));
+            plain.add_object(stream);
+            let mut source = vec![];
+            plain.save_to(&mut source)?;
+            let mut out = protect(
+                &source,
+                &Protection {
+                    opening_password: "esempio".into(),
+                    owner_password: "autorizzazione".into(),
+                    ..Default::default()
+                },
+            )?
+            .to_vec();
+            let index = out.windows(7).position(|s| s == b"/TmpStm").ok_or(UNSAFE)?;
+            out[index..index + 7].copy_from_slice(b"/ObjStm");
+            Ok(out)
+        };
+        for n in [1, DEPTH + 1] {
+            let encrypted = make(n)?;
+            assert!(crate::crypto::encrypted(&encrypted)?);
+            assert!(before_open(&encrypted, None)
+                .unwrap_err()
+                .is::<crate::worker::Locked>());
+            assert!(before_open(&encrypted, Some("errata"))
+                .unwrap_err()
+                .is::<crate::worker::Locked>());
+            let result = before_open(&encrypted, Some("esempio"));
+            if n == 1 {
+                result?;
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), LIMIT);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn decoded_object_streams_obey_byte_and_depth_limits() {
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());

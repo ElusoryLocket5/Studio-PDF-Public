@@ -172,8 +172,8 @@ impl Studio {
             "cancel" => Clear,
             "first-page" => Page(0),
             "last-page" => Page(self.view.as_ref()?.pages - 1),
-            "next-page" => Page(self.current().page + 1),
-            "previous-page" => Page(self.current().page - 1),
+            "next-page" => self.page_step(1)?,
+            "previous-page" => self.page_step(-1)?,
             "thumbnail-go" => Page(self.ui.native_thumbnail.take()?),
             "about" => {
                 native_menu::about();

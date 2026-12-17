@@ -125,6 +125,7 @@ impl Studio {
         }
         let request = QUEUE.with(|queue| queue.borrow_mut().pending.pop_front());
         let Some(request) = request else { return };
+        self.ui.diagnostics.discard();
         let result = match request {
             Request::File(path) => self.action(ctx, Action::Load(path)),
             #[cfg(target_os = "macos")]
@@ -141,6 +142,9 @@ impl Studio {
             Request::Error(message) => Err(message.into()),
         };
         if let Err(error) = result {
+            self.ui
+                .diagnostics
+                .offer(error.as_ref(), ctx.input(|i| i.time));
             self.status = format!("Impossibile aprire il documento: {error}");
             self.error = true;
         } else {
@@ -729,6 +733,97 @@ mod tests {
             assert!(Arc::ptr_eq(&before, studio.current().history.current()));
             assert!(QUEUE.with(|q| q.borrow().pending.is_empty()));
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn apertura_password_da_home_con_invio_riprova_e_altri_file_in_coda() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let options = studio_pdf::crypto::Protection {
+            owner_password: "solo-prova-permessi".into(),
+            opening_password: "Prova è  2026".into(),
+            ..Default::default()
+        };
+        let plain = studio.engine.blank()?;
+        let encrypted = studio_pdf::crypto::protect(&plain, &options)?;
+        let dir = env::temp_dir().join(format!(
+            "studio-pdf-password-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&dir)?;
+        let first = dir.join("Protetto.pdf");
+        let next = dir.join("Normale.pdf");
+        fs::write(&first, &encrypted)?;
+        fs::write(&next, &plain)?;
+        enqueue_paths([first.clone(), next.clone()]);
+        let mut time = 0.;
+        let mut frame = |studio: &mut Studio, events| {
+            time += 0.04;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| studio.draw(ctx),
+            );
+        };
+        let enter = |pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        assert!(studio.ui.empty);
+        assert!(ctx.wants_keyboard_input());
+        assert_eq!(studio.ui.dialog.as_ref().unwrap().cmd, "openpassword");
+        frame(&mut studio, vec![Event::Text("errata".into()), enter(true)]);
+        assert!(studio.ui.empty && studio.error);
+        assert!(studio.ui.dialog.as_ref().unwrap().extra.secret.is_empty());
+        assert!(studio.engine.read_access(&encrypted).is_none());
+        assert_eq!(QUEUE.with(|q| q.borrow().pending.len()), 1);
+        frame(&mut studio, vec![enter(false)]);
+        // Una sostituzione del file non deve dirottare la password su altri byte.
+        fs::write(&first, &plain)?;
+        frame(
+            &mut studio,
+            vec![Event::Text(options.opening_password), enter(true)],
+        );
+        assert!(!studio.ui.empty && !studio.error, "{}", studio.status);
+        assert!(studio.ui.dialog.is_none());
+        assert_eq!(studio.current().history.current(), &encrypted);
+        assert!(studio
+            .view
+            .as_ref()
+            .is_some_and(|v| v.encrypted && v.read_only));
+        assert!(studio.engine.read_access(&plain).is_none());
+        let background = Engine::load(&library()?)?;
+        studio
+            .engine
+            .read_access(&encrypted)
+            .unwrap()
+            .attach(&background);
+        assert!(background.preview(&encrypted, 0)?.read_only);
+        frame(&mut studio, vec![enter(false)]);
+        assert_eq!(studio.docs.len(), 2);
+        assert_eq!(studio.current().path.as_ref(), Some(&next));
+        studio.action(&ctx, Action::Close)?;
+        studio.action(&ctx, Action::Close)?;
+        assert!(studio.ui.empty);
+        assert!(studio.engine.read_access(&encrypted).is_none());
+        assert_eq!(fs::read(&first)?, &*plain);
+        fs::remove_file(first)?;
+        fs::remove_file(next)?;
+        fs::remove_dir(dir)?;
         Ok(())
     }
 

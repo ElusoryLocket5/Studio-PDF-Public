@@ -40,6 +40,21 @@ pub struct Restrictions {
     pub revision: i64,
 }
 
+// Alcuni produttori specificano esplicitamente la lunghezza fissa di
+// 40 bit per V1. lopdf accetta solo il valore implicito equivalente.
+// Normalizzare nella copia di lavoro senza alterare credenziali o permessi.
+pub(crate) fn normalize_legacy_length(doc: &mut Document) -> Result<()> {
+    let id = doc.trailer.get(b"Encrypt")?.as_reference()?;
+    let d = doc.get_dictionary_mut(id)?;
+    if d.get(b"V").and_then(Object::as_i64).ok() == Some(1)
+        && d.get(b"R").and_then(Object::as_i64).ok() == Some(2)
+        && d.get(b"Length").and_then(Object::as_i64).ok() == Some(40)
+    {
+        d.remove(b"Length");
+    }
+    Ok(())
+}
+
 pub fn encrypted(bytes: &[u8]) -> Result<bool> {
     Ok(crate::pdf_index::exact(bytes)?.is_encrypted())
 }
@@ -959,6 +974,7 @@ impl crate::Engine {
         if !document.is_encrypted() {
             return Err("Il PDF non è cifrato.".into());
         }
+        normalize_legacy_length(&mut document)?;
         document
             .authenticate_owner_password(password)
             .map_err(|_| "Password del proprietario non valida o protezione non supportata.")?;
@@ -998,14 +1014,16 @@ impl crate::Engine {
                 use sha2::{Digest, Sha256};
                 let key: [u8; 32] = Sha256::digest(bytes).into();
                 let cache = self.1.borrow();
-                let reader = cache
-                    .get(&key)
-                    .ok_or("Riapri il PDF con la password di lettura.")?;
+                // Con sole restrizioni la password di lettura è vuota.
+                // Verificarla comunque, dopo il controllo del proprietario.
+                let reader = cache.get(&key).map(String::as_str).unwrap_or_default();
                 document
                     .authenticate_user_password(reader)
                     .map_err(|_| "Riapri il PDF con la password di lettura.")?;
+                crate::pdf_depth::before_open(bytes, Some(reader))?;
                 document.decrypt(reader)
             } else {
+                crate::pdf_depth::before_open(bytes, Some(password))?;
                 document.decrypt(password)
             };
             result.map_err(|_| "Impossibile decifrare il PDF. L’originale è invariato.")?;

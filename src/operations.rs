@@ -732,6 +732,15 @@ impl Engine {
         let saved = self.open(after)?;
         let a = original.pages().get(sel.page)?;
         let b = saved.pages().get(sel.page)?;
+        let geometry = || {
+            let code = if matches!(sel.indices.as_slice(), [index] if a.objects().get(*index).is_ok_and(|o| o.as_text_object().is_some()))
+            {
+                Incident::TextGeometry
+            } else {
+                Incident::GraphicGeometry
+            };
+            code.classify(ERROR)
+        };
         let count = a.objects().len();
         if original.pages().len() != saved.pages().len()
             || a.width() != b.width()
@@ -741,7 +750,7 @@ impl Engine {
             || sel.indices.is_empty()
             || sel.indices.iter().any(|&i| i >= count)
         {
-            return Err(ERROR.into());
+            return Err(geometry());
         }
         let corners = |q: PdfQuadPoints| {
             [
@@ -759,7 +768,7 @@ impl Engine {
             let old = a.objects().get(i)?;
             let new = b.objects().get(i)?;
             if old.object_type() != new.object_type() {
-                return Err(ERROR.into());
+                return Err(geometry());
             }
             let mut expected = old.bounds()?;
             if sel.indices.binary_search(&i).is_ok() {
@@ -775,7 +784,7 @@ impl Engine {
                 .zip(corners(new.bounds()?))
                 .all(|(x, y)| (x.value - y.value).abs() <= 0.05)
             {
-                return Err(ERROR.into());
+                return Err(geometry());
             }
         }
         if sel.count() > 1 {
@@ -816,7 +825,7 @@ impl Engine {
             }
         }
         if before != after {
-            return Err(ERROR.into());
+            return Err(Incident::GraphicBackdrop.classify(ERROR));
         }
         Ok(())
     }
@@ -1459,6 +1468,10 @@ mod transform_tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("gruppo"));
+        assert_eq!(
+            Incident::from_error(err.as_ref()),
+            Some(Incident::GraphicBackdrop)
+        );
         Ok(())
     }
 
