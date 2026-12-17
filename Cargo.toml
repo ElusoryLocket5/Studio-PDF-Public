@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 default-run = "studio-pdf"
 
+[[bin]]
+name = "studio-pdf-worker"
+path = "src/worker_main.rs"
+
 [features]
 desktop = ["dep:eframe", "dep:rfd"]
 
@@ -12,11 +16,14 @@ desktop = ["dep:eframe", "dep:rfd"]
 # The workstation has PDFium 7999. Select the corresponding supported API floor.
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_7881", "thread_safe", "image_025"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+flate2 = "1"
 lopdf = { version = "0.38", default-features = false }
 zip = { version = "4.6", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+url = "2.5"
+libc = "0.2"
 ttf-parser = "=0.25.1"
 xml-rs = "=0.8.29"
 eframe = { version = "=0.33.3", optional = true, default-features = false, features = ["default_fonts", "glow", "x11"] }

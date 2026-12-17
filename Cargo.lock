@@ -2817,7 +2817,9 @@ version = "2.4.0"
 dependencies = [
  "block2 0.6.2",
  "eframe",
+ "flate2",
  "image",
+ "libc",
  "lopdf",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2831,6 +2833,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ttf-parser",
+ "url",
  "xml-rs",
  "zip",
 ]

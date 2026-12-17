@@ -43,3 +43,54 @@ prima di firmare il feed; non pubblicano automaticamente la release.
 
 Il sorgente prepara-identita.swift è conservato come dipendenza dei test del
 firmatario. Non fa parte dell’app e la compilazione ordinaria non lo esegue.
+
+## Isolamento e limiti del lettore
+
+Il pacchetto contiene `Contents/Helpers/StudioPDFWorker.app`, con un identificatore
+proprio e il solo entitlement App Sandbox. Il processo non riceve percorsi, URL,
+variabili di ambiente o accesso di rete. Una coppia di socket Unix anonimi
+collega l’app e il lettore tramite il descrittore 0. La finestra legge solo il
+documento scelto e inoltra una copia dei byte e, se presente, la password della
+sessione. Le risposte contengono metadati JSON limitati e dati binari a lunghezza
+dichiarata. Il chiamante verifica dimensioni, indici, coordinate e lunghezza dei
+pixel prima di creare la texture. Solo l’app scrive nella destinazione scelta.
+
+Il lettore gestisce conteggio e geometria delle pagine, anteprime con oggetti,
+campi e gruppi, miniature, ricerca e le sei conversioni in lotto. Usa una
+sessione per documento e operazione. Riutilizza la sessione per una serie di
+miniature. La scadenza per pagina è 12 s. Nelle elaborazioni con avanzamento
+per pagina la scadenza dell’intero lavoro è 90 s. L’app campiona la memoria
+residente del processo e lo interrompe oltre 768 MiB. Il campionamento può
+lasciar passare picchi transitori. Il limite di 16 milioni di pixel e 4.096 per
+lato riguarda le bitmap richieste esplicitamente, non ogni allocazione interna
+del decoder. Documenti oltre 256 MiB e input o output del lotto oltre 128 MiB
+sono fuori limite. Il ritaglio visibile e la rotazione determinano la forma
+dell’anteprima. UserUnit si applica alle misure fisiche e ai DPI.
+
+L’app confezionata interrompe la richiesta in caso di errore del lettore.
+I test Cargo e gli eseguibili fuori dal pacchetto macOS usano il motore
+diretto. La modifica degli oggetti, il salvataggio, le verifiche di firma e
+alcune esportazioni singole usano ancora librerie nel processo principale.
+Questa versione non offre isolamento completo per ogni operazione. Per
+estenderlo, aggiungere una richiesta tipizzata per ogni modifica, riferita
+alla copia corrente e ai suoi indici. Ricontrollare il risultato in un nuovo
+lettore prima di adottarlo nella cronologia. Conservare autorizzazione dei
+percorsi, conferme e chiavi di firma nel processo principale.
+
+## Controlli riproducibili
+
+Le prove in `tests/verifica_motore.rs` e `tests/protezione.rs` usano documenti
+sintetici. Il comando Cargo sopra include i test dei protocolli del lettore,
+delle geometrie, dei limiti di profondità e della quarantena allegati.
+Per provare anche il confine di processo, eseguire il pacchetto macOS
+compilato, avviare In lotto, annullare una conversione e verificare che
+il documento di origine non sia cambiato. Controllare le autorizzazioni con
+`codesign --display --entitlements - "Studio PDF.app/Contents/Helpers/StudioPDFWorker.app"`.
+Una firma locale non equivale alla notarizzazione Apple.
+
+L’aggiornamento richiede il feed firmato e la chiave Ed25519 incorporata
+nel bridge. Solo dopo il controllo della firma sui byte in memoria un
+endpoint di loopback, vincolato a 127.0.0.1 e con un solo GET e scadenza
+di 30 s, consegna lo stesso ZIP a Sparkle. Il passaggio locale si ferma
+se richiede un proxy. Sparkle verifica nuovamente la firma prima di estrarre.
+Il primo aggiornamento da una versione precedente usa il suo vecchio updater.
