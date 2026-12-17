@@ -135,7 +135,9 @@ impl Job {
             }
         } else {
             ui.label(&self.status);
-            ui.add(ProgressBar::new(self.fraction).animate(true));
+            ui.add(
+                ProgressBar::new(self.fraction).animate(crate::appearance::can_animate(ui.ctx())),
+            );
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
