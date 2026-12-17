@@ -61,10 +61,10 @@ fn display(path: &Path) -> String {
 fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> {
     let stem = input
         .file_stem()
-        .ok_or("Nome del documento non valido.")?
+        .ok_or(crate::language::tr("Nome del documento non valido."))?
         .to_string_lossy();
     if !OPERATIONS.iter().any(|op| op.1 == extension) || !fs::symlink_metadata(folder)?.is_dir() {
-        return Err("Destinazione del lotto non valida.".into());
+        return Err(crate::language::tr("Destinazione del lotto non valida.").into());
     }
     let stem = clean_stem(&stem);
     let suffix = if extension == "pdf" {
@@ -80,7 +80,7 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
         };
         let candidate = folder.join(format!("{stem}{suffix}{copy}.{extension}"));
         if candidate.parent() != Some(folder) {
-            return Err("Nome di destinazione non valido.".into());
+            return Err(crate::language::tr("Nome di destinazione non valido.").into());
         }
         // Un collegamento interrotto occupa comunque il nome.
         match fs::symlink_metadata(&candidate) {
@@ -89,7 +89,7 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
             Ok(_) => continue,
         }
     }
-    Err("Troppi file con lo stesso nome.".into())
+    Err(crate::language::tr("Troppi file con lo stesso nome.").into())
 }
 
 pub(crate) fn convert(
@@ -99,17 +99,19 @@ pub(crate) fn convert(
     choice: usize,
     stop: &AtomicBool,
 ) -> Result<String> {
-    let (_, ext, format) = *OPERATIONS.get(choice).ok_or("Operazione non valida.")?;
+    let (_, ext, format) = *OPERATIONS
+        .get(choice)
+        .ok_or(crate::language::tr("Operazione non valida."))?;
     let metadata = fs::symlink_metadata(input)?;
     if !metadata.is_file()
         || !input
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
     {
-        return Err("Scegli un file PDF locale.".into());
+        return Err(crate::language::tr("Scegli un file PDF locale.").into());
     }
     if metadata.len() > MAX_BYTES {
-        return Err("File oltre 128 MB. Aprilo singolarmente.".into());
+        return Err(crate::language::tr("File oltre 128 MB. Aprilo singolarmente.").into());
     }
     let mut bytes = Vec::new();
     let mut file = fs::File::open(input)?;
@@ -118,33 +120,36 @@ pub(crate) fn convert(
     {
         use std::os::unix::fs::MetadataExt;
         if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
-            return Err("File sostituito prima della lettura.".into());
+            return Err(crate::language::tr("File sostituito prima della lettura.").into());
         }
     }
     (&mut file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != metadata.len() || file.metadata()?.modified()? != opened.modified()? {
-        return Err("File modificato durante la lettura.".into());
+        return Err(crate::language::tr("File modificato durante la lettura.").into());
     }
     if stop.load(Ordering::Acquire) {
-        return Err("Interrotto.".into());
+        return Err(crate::language::tr("Interrotto.").into());
     }
     let out = destination(input, folder, ext)?;
-    let data: Snapshot =
-        if let Some(result) = studio_pdf::worker::batch(engine, &bytes, choice, stop)? {
-            result
-        } else if let Some(mode) = format {
-            engine.office(&bytes, mode)?.into()
-        } else if ext == "txt" {
-            engine.export_text(&bytes, stop)?.into_bytes().into()
-        } else {
-            let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
-            if smaller.len() >= bytes.len() {
-                return Err("Nessuna riduzione possibile. Nessuna copia creata.".into());
-            }
-            smaller
-        };
+    let data: Snapshot = if let Some(result) =
+        studio_pdf::worker::batch(engine, &bytes, choice, stop)?
+    {
+        result
+    } else if let Some(mode) = format {
+        engine.office(&bytes, mode)?.into()
+    } else if ext == "txt" {
+        engine.export_text(&bytes, stop)?.into_bytes().into()
+    } else {
+        let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
+        if smaller.len() >= bytes.len() {
+            return Err(
+                crate::language::tr("Nessuna riduzione possibile. Nessuna copia creata.").into(),
+            );
+        }
+        smaller
+    };
     if stop.load(Ordering::Acquire) {
-        return Err("Interrotto.".into());
+        return Err(crate::language::tr("Interrotto.").into());
     }
     saving::write_copy(&out, &data)?;
     Ok(display(&out))
@@ -153,14 +158,14 @@ pub(crate) fn convert(
 impl Job {
     fn start(files: Vec<PathBuf>, folder: PathBuf, choice: usize) -> Result<Self> {
         if files.is_empty() || files.len() > MAX_FILES {
-            return Err("Scegli da 1 a 500 PDF.".into());
+            return Err(crate::language::tr("Scegli da 1 a 500 PDF.").into());
         }
         if choice >= OPERATIONS.len() {
-            return Err("Scegli il tipo di esportazione.".into());
+            return Err(crate::language::tr("Scegli il tipo di esportazione.").into());
         }
         let folder = folder.canonicalize()?;
         if !folder.is_dir() {
-            return Err("Scegli una cartella di destinazione.".into());
+            return Err(crate::language::tr("Scegli una cartella di destinazione.").into());
         }
         let total = files.len();
         let library = library()?;
@@ -219,7 +224,10 @@ impl Job {
                 Err(TryRecvError::Disconnected) => {
                     self.report.push((
                         false,
-                        "Operazione interrotta. Le copie già create sono disponibili.".into(),
+                        crate::language::tr(
+                            "Operazione interrotta. Le copie già create sono disponibili.",
+                        )
+                        .into(),
                     ));
                     self.done = true;
                 }
@@ -231,22 +239,33 @@ impl Job {
     fn draw(&mut self, ui: &mut Ui) {
         self.poll();
         if self.done {
-            ui.strong(format!(
-                "Copie create per {} file su {}.",
-                self.saved, self.total
-            ));
+            ui.strong(if crate::language::english() {
+                format!("Created copies for {} of {} files.", self.saved, self.total)
+            } else {
+                format!("Copie create per {} file su {}.", self.saved, self.total)
+            });
         } else {
-            ui.strong(format!(
-                "File {} di {}",
-                (self.report.len() + 1).min(self.total),
-                self.total
-            ));
+            ui.strong(if crate::language::english() {
+                format!(
+                    "File {} of {}",
+                    (self.report.len() + 1).min(self.total),
+                    self.total
+                )
+            } else {
+                format!(
+                    "File {} di {}",
+                    (self.report.len() + 1).min(self.total),
+                    self.total
+                )
+            });
             ui.label(&self.current);
             ui.add(
                 ProgressBar::new(self.report.len() as f32 / self.total as f32)
                     .animate(crate::appearance::can_animate(ui.ctx())),
             );
-            ui.small("Se interrompi, le copie già create restano nella cartella.");
+            ui.small(crate::language::tr(
+                "Se interrompi, le copie già create restano nella cartella.",
+            ));
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         ScrollArea::vertical()
@@ -269,9 +288,9 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
         job.draw(ui);
         return;
     }
-    workflows::section_title(ui, "Documenti di origine");
+    workflows::section_title(ui, crate::language::tr("Documenti di origine"));
     ui.horizontal(|ui| {
-        if ui.button("Scegli PDF…").clicked() {
+        if ui.button(crate::language::tr("Scegli PDF…")).clicked() {
             if let Some(paths) = rfd::FileDialog::new()
                 .add_filter("PDF", &["pdf"])
                 .pick_files()
@@ -279,7 +298,11 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
                 d.extra.batch_files = paths;
             }
         }
-        ui.label(format!("{} file selezionati", d.extra.batch_files.len()));
+        ui.label(if crate::language::english() {
+            format!("{} files selected", d.extra.batch_files.len())
+        } else {
+            format!("{} file selezionati", d.extra.batch_files.len())
+        });
     });
     if !d.extra.batch_files.is_empty() {
         ScrollArea::vertical()
@@ -292,23 +315,25 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
                 }
             });
     }
-    ui.small("Usa le versioni salvate su disco. Fino a 500 PDF di 128 MB ciascuno.");
+    ui.small(crate::language::tr(
+        "Usa le versioni salvate su disco. Fino a 500 PDF di 128 MB ciascuno.",
+    ));
     ui.separator();
-    workflows::section_title(ui, "Operazione");
+    workflows::section_title(ui, crate::language::tr("Operazione"));
     for (i, (label, _, _)) in OPERATIONS.iter().enumerate() {
-        crate::preferences::radio(ui, &mut d.extra.choice, i, *label);
+        crate::preferences::radio(ui, &mut d.extra.choice, i, crate::language::tr(label));
     }
     ui.small(match d.extra.choice {
-        0=>"Crea una copia solo se il PDF diventa più piccolo. Le immagini mantengono la risoluzione.",
-        1=>"Le tabelle riconosciute sono modificabili in Word.",
-        2=>"Il foglio Dati contiene le tabelle riconosciute con numeri, importi e percentuali.",
-        3=>"Le scritte compatibili diventano caselle di testo. La disposizione può variare.",
-        4=>"Ogni pagina diventa una diapositiva con le proporzioni originali.",
-        _=>"Crea un TXT UTF-8 per ogni documento con testo selezionabile. Per le scansioni esegui prima l’OCR.",
+        0=>crate::language::tr("Crea una copia solo se il PDF diventa più piccolo. Le immagini mantengono la risoluzione."),
+        1=>crate::language::tr("Le tabelle riconosciute sono modificabili in Word."),
+        2=>crate::language::tr("Il foglio Dati contiene le tabelle riconosciute con numeri, importi e percentuali."),
+        3=>crate::language::tr("Le scritte compatibili diventano caselle di testo. La disposizione può variare."),
+        4=>crate::language::tr("Ogni pagina diventa una diapositiva con le proporzioni originali."),
+        _=>crate::language::tr("Crea un TXT UTF-8 per ogni documento con testo selezionabile. Per le scansioni esegui prima l’OCR."),
     });
     ui.separator();
-    workflows::section_title(ui, "Destinazione");
-    if ui.button("Scegli cartella…").clicked() {
+    workflows::section_title(ui, crate::language::tr("Destinazione"));
+    if ui.button(crate::language::tr("Scegli cartella…")).clicked() {
         if let Some(path) = rfd::FileDialog::new().pick_folder() {
             d.extra.file = Some(path);
         }
@@ -316,7 +341,9 @@ pub(crate) fn draw(ui: &mut Ui, d: &mut Dialog) {
     if let Some(path) = &d.extra.file {
         ui.label(path.display().to_string());
     }
-    ui.small("Gli originali restano intatti. Le copie con lo stesso nome vengono numerate.");
+    ui.small(crate::language::tr(
+        "Gli originali restano intatti. Le copie con lo stesso nome vengono numerate.",
+    ));
     #[cfg(target_os = "macos")]
     crate::automation::shortcuts(ui, d.extra.choice);
 }
@@ -327,7 +354,7 @@ pub(crate) fn submit(d: &mut Dialog) -> Result<()> {
             .extra
             .file
             .clone()
-            .ok_or("Scegli la cartella di destinazione.")?;
+            .ok_or(crate::language::tr("Scegli la cartella di destinazione."))?;
         d.extra.batch = Some(Job::start(
             d.extra.batch_files.clone(),
             folder,
