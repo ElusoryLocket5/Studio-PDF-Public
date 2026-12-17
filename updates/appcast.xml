@@ -1,18 +1,20 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.4</title><pubDate>Thu, 17 Dec 2026 20:01:29 GMT</pubDate><description>Studio PDF 2.8.4 · Build 76
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.5</title><pubDate>Thu, 17 Dec 2026 20:58:07 GMT</pubDate><description>Studio PDF 2.8.5 · Build 77
 
 English
 
-- Large PDFs scroll more smoothly in both directions. Studio PDF loads visible pages first and reuses the open document as you scroll.
-- When you go back, recent previews and editable pages can appear from memory. The cache has separate size limits for each and clears when the document changes.
-- Pages with thousands of vector paths use less memory during analysis. You can see the page while Studio PDF prepares its editing tools.
+- Studio PDF prepares up to two nearby pages for editing while you read. Visible pages take priority, and switching documents or editing clears the old previews.
+- Selecting text, photos and graphics in large PDFs reuses information from the page reader. Text changes are previewed after a short pause while you type.
+- Dragging the rotation handle snaps near quarter turns. You can still enter an exact angle.
+- A light trackpad tap selects an object on another visible page in a spread or in either scrolling direction.
 
 Italiano
 
-- Lo scorrimento verticale e orizzontale è più fluido nei PDF pesanti. Studio PDF carica prima le pagine visibili e riutilizza il documento già aperto.
-- Quando torni indietro, puoi rivedere le anteprime e le pagine modificabili conservate in memoria. L’app limita lo spazio dedicato a ciascuna e scarta le copie quando il documento cambia.
-- Le pagine con migliaia di tracciati vettoriali richiedono meno memoria durante l’analisi. Puoi leggerle mentre Studio PDF prepara gli strumenti di modifica.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.4/Studio-PDF-2.8.4-aggiornamento.zip" length="34960670" type="application/octet-stream" sparkle:version="76" sparkle:shortVersionString="2.8.4" sparkle:edSignature="xazNqmmtYcP9IRNAX0supzI8LHrAHTt3YxtnPPZ68JllJlNLW2MFfZIej/aB2VjYSYE0Z2NW87wdEs0UyifnDA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 2TWrB2t8dWLJVJbK3hIp80gxjw8DfMD5mRSPJt4AfPZbHdi8aW6AHh8XHjJjvB2mm/iJATlurWpKxd093pUCBQ==
-length: 2177
+- Mentre leggi, Studio PDF prepara fino a due pagine vicine per la modifica. Le pagine visibili hanno la precedenza. Se modifichi il PDF o cambi documento, le vecchie anteprime vengono scartate.
+- Nei PDF pesanti, la selezione di testi, foto e grafiche riutilizza le informazioni già lette. L’anteprima del testo si aggiorna dopo una breve pausa nella digitazione.
+- Trascinando la maniglia, la rotazione si aggancia vicino ai multipli di 90°. Puoi sempre inserire un angolo preciso.
+- Un tocco leggero sul trackpad seleziona un oggetto su un’altra pagina visibile nelle viste affiancata, verticale e orizzontale.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.5/Studio-PDF-2.8.5-aggiornamento.zip" length="35150858" type="application/octet-stream" sparkle:version="77" sparkle:shortVersionString="2.8.5" sparkle:edSignature="1VLQENDK3cQsZG7vdxzmLMkzgnMQEBT3DBSRO7u7DrgW35iPHF1wIHrYSlzAQA17EdciAMM6LF7EYsog4oBTAw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: vEEewZEO6+CTBbDo++5UzGs04c5zmGGD2aOGneNgjvBY3Sfqc2dTFvzxl8jsNXY9L1H2f8uDmhpNzfaaPxN2Bw==
+length: 2378
 -->
