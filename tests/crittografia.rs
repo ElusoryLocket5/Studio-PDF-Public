@@ -116,6 +116,9 @@ fn run(cmd: &mut Command) -> Result<()> {
     }
 }
 fn identity() -> Result<(Fixture, SigningIdentity)> {
+    identity_for(CertificatePeriod::Current)
+}
+fn identity_for(period: CertificatePeriod) -> Result<(Fixture, SigningIdentity)> {
     let mut random = [0; 12];
     use std::io::Read;
     fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -145,6 +148,44 @@ fn identity() -> Result<(Fixture, SigningIdentity)> {
         .arg(fixture.0.join("chiave.pem"))
         .arg("-out")
         .arg(fixture.0.join("cert.pem")))?;
+    if period != CertificatePeriod::Current {
+        let (from, until) = match period {
+            CertificatePeriod::Expired => ("200101000000Z", "210101000000Z"),
+            CertificatePeriod::Future => ("20900101000000Z", "20910101000000Z"),
+            _ => unreachable!(),
+        };
+        fs::write(fixture.0.join("ca.conf"), "[ca]\ndefault_ca = example\n[example]\ndatabase = index.txt\nserial = serial.txt\nnew_certs_dir = .\ndefault_md = sha256\npolicy = minimal\n[minimal]\ncommonName = supplied\n")?;
+        fs::write(fixture.0.join("serial.txt"), "01\n")?;
+        fs::write(fixture.0.join("index.txt"), "")?;
+        run(Command::new(openssl).current_dir(&fixture.0).args([
+            "req",
+            "-new",
+            "-key",
+            "chiave.pem",
+            "-out",
+            "req.pem",
+            "-subj",
+            "/CN=Studio PDF prova",
+        ]))?;
+        run(Command::new(openssl).current_dir(&fixture.0).args([
+            "ca",
+            "-batch",
+            "-selfsign",
+            "-keyfile",
+            "chiave.pem",
+            "-config",
+            "ca.conf",
+            "-in",
+            "req.pem",
+            "-out",
+            "cert.pem",
+            "-notext",
+            "-startdate",
+            from,
+            "-enddate",
+            until,
+        ]))?;
+    }
     let pkcs12 = fixture.0.join("identita.p12");
     let mut child = Command::new(openssl)
         .args(["pkcs12", "-export", "-inkey"])
@@ -186,7 +227,8 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
         page: 0,
         rect: Some([50., 60., 270., 110.]),
     };
-    let cert = identity_info(&identity)?;
+    let checked = identity_report(&identity)?;
+    let cert = &checked.description;
     assert!(cert.contains("Studio PDF prova"));
     assert!(cert.contains("Impronta SHA-256"));
     assert!(cert.contains("Valido fino al"));
@@ -202,9 +244,24 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
     assert_eq!(reports.len(), 1);
     assert!(reports[0].integrity_valid);
     assert!(reports[0].covers_entire_document);
-    assert_eq!(reports[0].certificate_trusted, None);
+    assert_ne!(reports[0].certificate_trusted, Some(true));
+    assert_eq!(
+        reports[0].certificate_period,
+        Some(CertificatePeriod::Current)
+    );
+    assert_eq!(reports[0].certificate_sha256.as_deref().unwrap().len(), 95);
+    let summary = reports[0].summary();
+    assert!(summary.contains("Catena X.509 locale"));
+    assert!(summary.contains("Revoca, marca temporale e qualifica"));
+    assert!(!summary.contains(&identity.password));
+    assert!(!summary.contains(&options.location));
+    assert!(!summary.contains(&options.name));
+    assert!(!summary.contains(&options.reason));
     assert_eq!(reports[0].name, options.name);
-    assert_eq!(reports[0].signer, cert);
+    assert_eq!(
+        reports[0].certificate_sha256.as_deref(),
+        Some(checked.fingerprint())
+    );
     assert_eq!(reports[0].reason, options.reason);
     assert_eq!(reports[0].location, options.location);
     assert_eq!(reports[0].signed_bytes, signed.len());
@@ -226,13 +283,17 @@ fn firma_cms_valida_tamper_e_revisioni() -> Result<()> {
         .position(|v| v == b"Firmato digitalmente")
         .unwrap();
     tampered[location] = b'G';
-    assert!(!verify_signatures(&tampered)?[0].integrity_valid);
+    let rejected = verify_signatures(&tampered)?;
+    assert!(!rejected[0].integrity_valid);
+    assert_eq!(rejected[0].certificate_trusted, None);
+    assert!(rejected[0].certificate_sha256.is_none());
     let mut appended = signed.to_vec();
     appended.extend_from_slice(b"\n% Revisione aggiunta dopo la firma\n");
     let report = verify_signatures(&appended)?;
     assert!(report[0].integrity_valid);
     assert!(!report[0].covers_entire_document);
     assert_eq!(report[0].signed_bytes, signed.len());
+    assert!(report[0].summary().contains("revisione precedente"));
     let bad = SigningIdentity {
         pkcs12: identity.pkcs12.clone(),
         password: "non corretta".into(),
@@ -349,5 +410,97 @@ fn campo_firma_vuoto_salva_riapre_e_protegge_le_firme_verificate() -> Result<()>
         assert!(!engine.allows_replacement(&data)?, "chiave {key}");
         assert!(engine.edit_signature_field(&data, 0, id, Remove).is_err());
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede OpenSSL"]
+fn firma_respinge_certificati_fuori_periodo_e_verifica_archivio() -> Result<()> {
+    let (_valid, current) = identity()?;
+    let signed = sign_pdf(SAMPLE, &current, &SignatureOptions::default())?;
+    for (period, expected) in [
+        (CertificatePeriod::Expired, "scaduto"),
+        (CertificatePeriod::Future, "non ancora valido"),
+    ] {
+        let (fixture, id) = identity_for(period)?;
+        let info = identity_info(&id)?;
+        assert!(info.contains(expected));
+        let err = sign_pdf(SAMPLE, &id, &SignatureOptions::default()).unwrap_err();
+        assert!(err.to_string().contains(expected));
+        // Simula un documento esistente, firmato al di fuori dell'app. Il tempo del
+        // certificato non determina l'integrità dei byte della revisione.
+        let doc = lopdf::Document::load_mem(&signed)?;
+        let range = doc
+            .objects
+            .values()
+            .filter_map(|obj| obj.as_dict().ok())
+            .find_map(|dict| dict.get(b"ByteRange").ok())
+            .unwrap()
+            .as_array()?;
+        let left = usize::try_from(range[1].as_i64()?)?;
+        let right = usize::try_from(range[2].as_i64()?)?;
+        fs::write(
+            fixture.0.join("payload"),
+            [&signed[..left], &signed[right..]].concat(),
+        )?;
+        let openssl = if cfg!(target_os = "macos") {
+            "/usr/bin/openssl"
+        } else {
+            "openssl"
+        };
+        run(Command::new(openssl).current_dir(&fixture.0).args([
+            "cms",
+            "-sign",
+            "-binary",
+            "-md",
+            "sha256",
+            "-in",
+            "payload",
+            "-signer",
+            "cert.pem",
+            "-inkey",
+            "chiave.pem",
+            "-outform",
+            "DER",
+            "-out",
+            "archive.der",
+        ]))?;
+        let cms: String = fs::read(fixture.0.join("archive.der"))?
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        let mut archive = signed.to_vec();
+        archive[left + 1..right - 1].fill(b'0');
+        archive[left + 1..left + 1 + cms.len()].copy_from_slice(cms.as_bytes());
+        let report = verify_signatures(&archive)?;
+        assert!(report[0].integrity_valid && report[0].covers_entire_document);
+        assert_eq!(report[0].certificate_period, Some(period));
+        assert_ne!(report[0].certificate_trusted, Some(true));
+        assert!(report[0].summary().contains(expected));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede OpenSSL"]
+fn firma_identita_stabile_anche_se_cambia_il_giudizio_locale() -> Result<()> {
+    let (_a, first) = identity()?;
+    let (_b, second) = identity()?;
+    let mut checked = identity_report(&first)?;
+    // Entrambi hanno gli stessi dati anagrafici e la stessa password.
+    // Una variazione di presentazione non deve né impedire la firma né
+    // consentire una sostituzione del certificato già controllato.
+    checked.description = "Catena X.509 locale macOS · verifica non disponibile".into();
+    let options = SignatureOptions::default();
+    let signed = sign_pdf_checked(SAMPLE, &first, &options, Some(&checked))?;
+    let reports = verify_signatures(&signed)?;
+    assert_eq!(
+        reports[0].certificate_sha256.as_deref(),
+        Some(checked.fingerprint())
+    );
+    assert!(reports[0].integrity_valid && reports[0].covers_entire_document);
+    fs::copy(&second.pkcs12, &first.pkcs12)?;
+    let err = sign_pdf_checked(SAMPLE, &first, &options, Some(&checked)).unwrap_err();
+    assert!(err.to_string().contains("certificato è cambiato"));
     Ok(())
 }
