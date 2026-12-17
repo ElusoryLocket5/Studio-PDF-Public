@@ -1092,12 +1092,61 @@ impl Engine {
 }
 
 /// Coordinate in punti PDF. Una posizione per carattere, più il punto d'inserimento finale.
+#[derive(Clone)]
 pub struct LineGeometry {
     pub marks: [bool; 3],
     pub highlight_rgb: [u8; 3],
     pub bounds: [f32; 4],
     pub anchor: [f32; 2],
     pub stops: Vec<f32>,
+}
+
+/// Reuse the exact same glyph advances for eagerly prepared and on-demand selections.
+pub(crate) fn cursor_stops(
+    value: &str,
+    bounds: [f32; 4],
+    chars: Option<&PdfPageTextChars<'_>>,
+) -> Vec<f32> {
+    let length = value.chars().count();
+    let mut stops = Vec::with_capacity(length + 1);
+    let mut end = bounds[2];
+    if let Some(chars) = chars {
+        let mut letters = value.chars().peekable();
+        for ch in chars.iter() {
+            if let Ok(origin) = ch.origin_x() {
+                stops.push(origin.value);
+                // La pagina di testo di PDFium espone un solo glifo
+                // per una serie di spazi. Usa il suo avanzamento
+                // reale anche per il cursore negli spazi finali.
+                if letters.next() == Some(' ') && letters.peek() == Some(&' ') {
+                    if let Ok(rect) = ch.loose_bounds() {
+                        let step = rect.width().value;
+                        let mut x = origin.value;
+                        while letters.next_if_eq(&' ').is_some() {
+                            x += step;
+                            stops.push(x);
+                        }
+                        if stops.len() == length {
+                            end = end.max(x + step);
+                        }
+                    }
+                }
+            }
+            if stops.len() == length {
+                if let Ok(rect) = ch.loose_bounds() {
+                    end = end.max(rect.right().value);
+                }
+            }
+        }
+    }
+    stops.push(end);
+    // Alcuni font con legature o spazi sintetici non hanno una mappa uno a uno.
+    if stops.len() != length + 1 || !stops.windows(2).all(|s| s[0].is_finite() && s[1] >= s[0]) {
+        stops = (0..=length)
+            .map(|k| bounds[0] + (bounds[2] - bounds[0]) * k as f32 / length.max(1) as f32)
+            .collect();
+    }
+    stops
 }
 
 impl LineGeometry {
@@ -1196,54 +1245,15 @@ impl Engine {
         ];
         let anchor = [matrix.e(), matrix.f()];
         let mut value = row.text();
-        let mut length = value.chars().count();
-        let mut stops = Vec::with_capacity(length + 1);
-        let mut end = bounds[2];
-        if let Ok(text) = p.text() {
-            if let Ok(chars) = row.chars(&text) {
-                if value.ends_with(' ')
-                    || value.contains(' ') && text_stream::Spacing::possible(&chars)
-                {
-                    value = text_stream::Spacing::default().restore(bytes, page, &p, index, value);
-                    length = value.chars().count();
-                }
-                let mut letters = value.chars().peekable();
-                for ch in chars.iter() {
-                    if let Ok(origin) = ch.origin_x() {
-                        stops.push(origin.value);
-                        // La pagina di testo di PDFium espone un solo glifo
-                        // per una serie di spazi. Usa il suo avanzamento
-                        // reale anche per il cursore negli spazi finali.
-                        if letters.next() == Some(' ') && letters.peek() == Some(&' ') {
-                            if let Ok(rect) = ch.loose_bounds() {
-                                let step = rect.width().value;
-                                let mut x = origin.value;
-                                while letters.next_if_eq(&' ').is_some() {
-                                    x += step;
-                                    stops.push(x);
-                                }
-                                if stops.len() == length {
-                                    end = end.max(x + step);
-                                }
-                            }
-                        }
-                    }
-                    if stops.len() == length {
-                        if let Ok(rect) = ch.loose_bounds() {
-                            end = end.max(rect.right().value);
-                        }
-                    }
-                }
+        let text = p.text().ok();
+        let chars = text.as_ref().and_then(|text| row.chars(text).ok());
+        if let Some(chars) = &chars {
+            if value.ends_with(' ') || value.contains(' ') && text_stream::Spacing::possible(chars)
+            {
+                value = text_stream::Spacing::default().restore(bytes, page, &p, index, value);
             }
         }
-        stops.push(end);
-        // Alcuni font con legature o spazi sintetici non hanno una mappa uno a uno.
-        if stops.len() != length + 1 || !stops.windows(2).all(|s| s[0].is_finite() && s[1] >= s[0])
-        {
-            stops = (0..=length)
-                .map(|k| bounds[0] + (bounds[2] - bounds[0]) * k as f32 / length.max(1) as f32)
-                .collect();
-        }
+        let stops = cursor_stops(&value, bounds, chars.as_ref());
         let (marks, highlight_rgb) = self.line_marks(bytes, page, &p, index)?;
         Ok(LineGeometry {
             marks,

@@ -42,11 +42,15 @@ impl Studio {
     }
 
     pub(super) fn pick_graphic(&mut self, ctx: &Context, index: usize, open: bool) -> Result<()> {
-        let colors = self.engine.graphic_colors(
-            self.current().history.current(),
-            self.current().page,
-            self.graphic(index)?,
-        )?;
+        let graphic = self.graphic(index)?;
+        let colors = match self.view.as_ref().and_then(|v| v.prepared.palette(index)) {
+            Some(colors) => colors,
+            None => self.engine.graphic_colors(
+                self.current().history.current(),
+                self.current().page,
+                graphic,
+            )?,
+        };
         let original = colors.first().copied().unwrap_or_default();
         self.selected = None;
         self.ui.mix.clear();

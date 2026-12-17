@@ -4,6 +4,22 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.5
+
+**English**
+
+- Studio PDF prepares up to two nearby pages for editing while you read. Visible pages take priority, and switching documents or editing clears the old previews.
+- Selecting text, photos and graphics in large PDFs reuses information from the page reader. Text changes are previewed after a short pause while you type.
+- Dragging the rotation handle snaps near quarter turns. You can still enter an exact angle.
+- A light trackpad tap selects an object on another visible page in a spread or in either scrolling direction.
+
+**Italiano**
+
+- Mentre leggi, Studio PDF prepara fino a due pagine vicine per la modifica. Le pagine visibili hanno la precedenza. Se modifichi il PDF o cambi documento, le vecchie anteprime vengono scartate.
+- Nei PDF pesanti, la selezione di testi, foto e grafiche riutilizza le informazioni già lette. L’anteprima del testo si aggiorna dopo una breve pausa nella digitazione.
+- Trascinando la maniglia, la rotazione si aggancia vicino ai multipli di 90°. Puoi sempre inserire un angolo preciso.
+- Un tocco leggero sul trackpad seleziona un oggetto su un’altra pagina visibile nelle viste affiancata, verticale e orizzontale.
+
 ## 2.8.4
 
 **English**

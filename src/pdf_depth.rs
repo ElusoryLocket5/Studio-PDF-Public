@@ -22,11 +22,60 @@ thread_local! {
     static CHECKED:RefCell<VecDeque<[u8;32]>>=const{RefCell::new(VecDeque::new())};
 }
 
+// Repeated reads within one command can hash the same 200 MB snapshot
+// many times. Keep the immutable allocation alive only for this command.
+// Copies, subslices and newly edited bytes must always get their own digest.
+struct Input {
+    data: crate::Snapshot,
+    digest: std::cell::OnceCell<[u8; 32]>,
+    groups: std::cell::OnceCell<bool>,
+}
+thread_local! {
+    static INPUT: RefCell<Option<Input>> = const { RefCell::new(None) };
+}
+fn identical(input: &Input, bytes: &[u8]) -> bool {
+    std::ptr::eq(input.data.as_ref(), bytes)
+}
+pub fn with_snapshot<T>(snapshot: &crate::Snapshot, run: impl FnOnce() -> T) -> T {
+    if snapshot.len() < 4 << 20
+        || INPUT.with_borrow(|i| i.as_ref().is_some_and(|s| identical(s, snapshot)))
+    {
+        return run();
+    }
+    struct Restore(Option<Input>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INPUT.set(self.0.take());
+        }
+    }
+    let previous = INPUT.replace(Some(Input {
+        data: snapshot.clone(),
+        digest: Default::default(),
+        groups: Default::default(),
+    }));
+    let _reset = Restore(previous);
+    run()
+}
+pub(super) fn group_hint(bytes: &[u8], scan: impl Fn() -> bool) -> bool {
+    INPUT.with_borrow(
+        |state| match state.as_ref().filter(|s| identical(s, bytes)) {
+            Some(s) => *s.groups.get_or_init(scan),
+            None => scan(),
+        },
+    )
+}
+
 fn key(bytes: &[u8]) -> Result<([u8; 32], bool)> {
     if bytes.len() > 256 * 1024 * 1024 {
         return Err(LIMIT.into());
     }
-    let id = Sha256::digest(bytes).into();
+    let digest = || Sha256::digest(bytes).into();
+    let id = INPUT.with_borrow(
+        |state| match state.as_ref().filter(|s| identical(s, bytes)) {
+            Some(s) => *s.digest.get_or_init(digest),
+            None => digest(),
+        },
+    );
     Ok((id, CHECKED.with(|cache| cache.borrow().contains(&id))))
 }
 fn remember(id: [u8; 32]) {
@@ -859,4 +908,21 @@ mod tests {
         data.extend_from_slice(b"\nendstream\nendobj");
         assert!(syntax(&data, true, &mut Budget::new()).is_err());
     }
+}
+
+#[test]
+fn command_digest_only_matches_the_full_immutable_input() {
+    let a: crate::Snapshot = vec![0; 4 << 20].into();
+    let b: crate::Snapshot = vec![1; 4 << 20].into();
+    with_snapshot(&a, || {
+        let first = key(&a).unwrap().0;
+        assert_ne!(first, key(&a[1..]).unwrap().0);
+        assert_ne!(first, key(&b).unwrap().0);
+        assert!(group_hint(&a, || true));
+        assert!(group_hint(&a, || panic!("duplicate scan")));
+        assert!(!group_hint(&b, || false));
+        with_snapshot(&b, || assert!(!group_hint(&b, || false)));
+        assert_eq!(key(&a).unwrap().0, first);
+    });
+    INPUT.with_borrow(|i| assert!(i.is_none()));
 }

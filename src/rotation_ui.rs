@@ -241,14 +241,21 @@ impl Grips {
     }
 }
 
-pub(super) fn turn_delta(pivot: Pos2, start: Pos2, end: Pos2, snap: bool) -> f32 {
+pub(super) fn turn_delta(pivot: Pos2, start: Pos2, end: Pos2, initial: f32, snap: bool) -> f32 {
     let (a, b) = (start - pivot, end - pivot);
     if b.length_sq() < 4. || start.distance_sq(end) < 4. {
         return 0.;
     }
     let degrees = (a.x * b.y - a.y * b.x).atan2(a.dot(b)).to_degrees();
     if snap {
-        (degrees / 15.).round() * 15.
+        return (degrees / 15.).round() * 15.;
+    }
+    // Snap the resulting orientation, even on a second drag of a tilted photo.
+    // The returned transform is still relative to the original object.
+    let target = initial + degrees;
+    let axis = (target / 90.).round() * 90.;
+    if (target - axis).abs() <= 4. {
+        axis - initial
     } else {
         degrees
     }
@@ -631,4 +638,32 @@ mod tests {
         assert_eq!(*app.current().history.current(), grouped);
         Ok(())
     }
+}
+
+#[test]
+fn quarter_turn_detents_are_absolute_and_release_outside_the_band() {
+    let drag = |initial, d: f32, shift| {
+        turn_delta(
+            Pos2::ZERO,
+            pos2(100., 0.),
+            Pos2::ZERO + Vec2::angled(d.to_radians()) * 100.,
+            initial,
+            shift,
+        )
+    };
+    for (initial, motion, delta) in [
+        (0., 87., 90.),
+        (0., -92., -90.),
+        (0., 179., 180.),
+        (0., 3., 0.),
+        (33., 59., 57.),
+        (-32., -61., -58.),
+        (173., 95., 97.),
+        (88., 0., 0.),
+        (0., 22., 15.),
+    ] {
+        assert!((drag(initial, motion, motion == 22.) - delta).abs() < 0.001);
+    }
+    assert!((drag(0., 84., false) - 84.).abs() < 0.001);
+    assert!((drag(0., 96., false) - 96.).abs() < 0.001);
 }

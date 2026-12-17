@@ -70,7 +70,7 @@ pub(super) fn format_mark(
     TYPES[i]
 }
 
-fn has_marks(page: &PdfPage<'_>) -> bool {
+pub(crate) fn has_marks(page: &PdfPage<'_>) -> bool {
     page.annotations().iter().any(|a| {
         matches!(
             a.annotation_type(),

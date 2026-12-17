@@ -5,12 +5,70 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
 const MAX_PAGES: usize = 8;
+const MAX_METADATA: usize = 64 * 1024 * 1024;
+
+impl View {
+    // Measured once, never on a scroll frame. A dense page can stay while
+    // many small ones still fit. Include nested clip paths and glyph stops.
+    pub(super) fn page_storage(&self) -> usize {
+        fn bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        use studio_pdf::{Element, Kind};
+        bytes(&self.items)
+            + bytes(&self.fragments)
+            + bytes(&self.graphics)
+            + bytes(&self.group_targets)
+            + bytes(&self.groups)
+            + self.prepared.storage()
+            + (self.photo_frames.len() + self.rotated_text.len()) * 128
+            + self
+                .items
+                .iter()
+                .map(|i| {
+                    i.font.as_ref().map_or(0, |(s, _)| s.capacity())
+                        + if let Kind::Text(s) = &i.kind {
+                            s.capacity()
+                        } else {
+                            0
+                        }
+                })
+                .sum::<usize>()
+            + self
+                .fragments
+                .iter()
+                .map(|f| f.text.capacity() + bytes(&f.indices))
+                .sum::<usize>()
+            + self
+                .graphics
+                .iter()
+                .chain(&self.group_targets)
+                .map(|g| g.path_storage())
+                .sum::<usize>()
+            + self
+                .groups
+                .iter()
+                .map(|g| {
+                    bytes(g)
+                        + g.iter()
+                            .map(|e| match e {
+                                Element::Item(_) => 0,
+                                Element::Graphic { indices, children } => {
+                                    bytes(indices) + bytes(children)
+                                }
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
 const MAX_TEXTURES: usize = 96 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Cache {
     source: Option<(u64, Weak<[u8]>)>,
     pages: VecDeque<(i32, View)>,
+    pub(super) ahead: super::continuous::Ahead,
     pub(super) reader: studio_pdf::worker::PageReader,
     // Passaggio, nello stesso fotogramma, di una pagina già preparata
     // dal lettore continuo. Non entra nella cronologia delle anteprime.
@@ -24,6 +82,11 @@ impl Cache {
         self.source.as_ref().is_some_and(|(id, bytes)| {
             *id == doc.id && bytes.ptr_eq(&Arc::downgrade(doc.history.current()))
         })
+    }
+
+    pub(super) fn recent(&self, doc: &Document) -> Option<[i32; MAX_PAGES]> {
+        self.same(doc)
+            .then(|| std::array::from_fn(|i| self.pages.get(i).map_or(-1, |p| p.0)))
     }
 
     pub(super) fn ready(&self, doc: &Document, page: i32) -> bool {
@@ -51,37 +114,26 @@ impl Cache {
             return;
         }
         self.pages.clear();
+        self.ahead = Default::default();
         self.reader = Default::default();
         self.source = doc.map(|d| (d.id, Arc::downgrade(d.history.current())));
     }
 
     pub(super) fn remember(&mut self, page: i32, view: View) {
         let bytes = view.texture.byte_size();
-        // Non conservare una seconda anteprima di documenti protetti o di
-        // pagine con moduli o strutture troppo onerose.
         if view.read_only
             || view.encrypted
             || bytes == 0
             || bytes > MAX_TEXTURES
             || !view.fields.is_empty()
-            || view.items.len() > 8192
-            || view.graphics.len() > 1024
-            || view.groups.len() > 1024
-            || view.group_targets.len() > 1024
-            || view
-                .items
-                .iter()
-                .map(|item| match &item.kind {
-                    crate::Kind::Text(s) => s.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-                > 1024 * 1024
+            || view.meta_bytes > MAX_METADATA
         {
             return;
         }
         self.pages.retain(|(index, _)| *index != page);
         while self.pages.len() >= MAX_PAGES
+            || view.meta_bytes + self.pages.iter().map(|(_, v)| v.meta_bytes).sum::<usize>()
+                > MAX_METADATA
             || bytes
                 + self
                     .pages
@@ -104,6 +156,9 @@ impl Cache {
         current: &mut Option<View>,
     ) -> Result<i32> {
         let same = self.same(doc) && current.is_some();
+        if same {
+            self.collect_ahead(doc.page);
+        }
         let page = if let Some(view) = current.as_ref().filter(|_| same) {
             let target = requested.min(view.pages - 1).max(0);
             if doc.page == target {
@@ -136,7 +191,7 @@ impl Cache {
             let (preview, page) = if same {
                 (self.reader.preview(engine, bytes, page)?, page)
             } else {
-                engine.navigation_preview(bytes, page)?
+                self.reader.navigation(engine, bytes, page)?
             };
             (page, View::from_preview(ctx, engine, bytes, page, preview))
         };

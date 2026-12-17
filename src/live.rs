@@ -10,14 +10,19 @@ pub(super) fn editor_id() -> Id {
     Id::new("riga-in-modifica")
 }
 
-struct Draft {
+// A queued draft only belongs to this editor and this immutable revision.
+#[derive(Clone, PartialEq)]
+struct DraftKey {
     text: String,
     style: TextStylePdf,
     marks: [bool; 3],
     highlight_rgb: [u8; 3],
+    paragraph: Option<Paragraph>,
+}
+struct Draft {
+    key: DraftKey,
     rendered: std::result::Result<Rendered, String>,
     failure: Option<studio_pdf::Incident>,
-    paragraph: Option<Paragraph>,
     alternative: Option<Typeface>,
 }
 
@@ -25,7 +30,39 @@ struct Rendered {
     substitute: Option<Typeface>,
     bytes: Snapshot,
     layout: LineGeometry,
-    texture: TextureHandle,
+    texture: Option<TextureHandle>,
+}
+
+struct Checking {
+    key: DraftKey,
+    page: i32,
+    data: std::sync::Weak<[u8]>,
+    rx: std::sync::mpsc::Receiver<(Draft, Option<ColorImage>)>,
+}
+
+impl Checking {
+    fn same(&self, doc: &Document) -> bool {
+        self.page == doc.page && self.data.ptr_eq(&Arc::downgrade(doc.history.current()))
+    }
+}
+
+struct CheckingGuard(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release)
+    }
+}
+
+impl Draft {
+    fn verified(&self) -> Result<Option<Snapshot>> {
+        match &self.rendered {
+            Ok(r) => Ok(Some(r.bytes.clone())),
+            Err(message) => Err(match self.failure {
+                Some(code) => code.classify(message.clone()),
+                None => message.clone().into(),
+            }),
+        }
+    }
 }
 
 pub(super) struct Edit {
@@ -40,6 +77,8 @@ pub(super) struct Edit {
     focus: bool,
     selection: Option<std::ops::Range<usize>>,
     draft: Option<Draft>,
+    quiet: Option<(DraftKey, f64)>,
+    checking: Option<Checking>,
     paragraph: Option<Paragraph>,
 }
 
@@ -155,6 +194,8 @@ impl Edit {
             focus: true,
             selection: None,
             draft: None,
+            quiet: None,
+            checking: None,
             paragraph: None,
         }
     }
@@ -222,7 +263,17 @@ impl Edit {
                 }))
     }
 
-    fn matches(&self, d: &Draft, style: TextStylePdf) -> bool {
+    fn key(&self, style: TextStylePdf) -> DraftKey {
+        DraftKey {
+            text: self.new.clone(),
+            style,
+            marks: self.marks,
+            highlight_rgb: self.highlight_rgb,
+            paragraph: self.paragraph.clone(),
+        }
+    }
+
+    fn matches(&self, d: &DraftKey, style: TextStylePdf) -> bool {
         d.text == self.new
             && d.style == style
             && d.marks == self.marks
@@ -243,7 +294,7 @@ impl Edit {
             .rendered
             .as_ref()
             .ok()
-            .map(|r| &r.texture)
+            .and_then(|r| r.texture.as_ref())
     }
 
     pub(super) fn problem(&self) -> Option<&str> {
@@ -438,14 +489,19 @@ impl Edit {
         if self.unchanged(style) {
             return Ok(None);
         }
-        if let Some(draft) = self.draft.as_ref().filter(|d| self.matches(d, style)) {
-            return match &draft.rendered {
-                Ok(r) => Ok(Some(r.bytes.clone())),
-                Err(message) => Err(match draft.failure {
-                    Some(code) => code.classify(message.clone()),
-                    None => message.clone().into(),
-                }),
-            };
+        if let Some(draft) = self.draft.as_ref().filter(|d| self.matches(&d.key, style)) {
+            return draft.verified();
+        }
+        // Return during verification must not race a second rewrite. The
+        // background thread sends the bytes before touching the GUI.
+        if let Some(job) = self
+            .checking
+            .as_ref()
+            .filter(|job| job.same(doc) && self.matches(&job.key, style))
+        {
+            if let Ok((draft, _)) = job.rx.recv() {
+                return draft.verified();
+            }
         }
         Ok(Some(self.revision_with_font(engine, doc, style)?.0))
     }
@@ -457,30 +513,137 @@ impl Edit {
         doc: &Document,
         style: TextStylePdf,
     ) {
+        let large = doc.history.current().len() >= 8 << 20 && self.paragraph.is_none();
+        if let Some(job) = self.checking.take() {
+            match job.rx.try_recv() {
+                Ok((draft, bitmap)) if job.same(doc) && self.matches(&draft.key, style) => {
+                    self.install(ctx, draft, bitmap);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.checking = Some(job),
+                _ => {}
+            }
+        }
         if self.unchanged(style) {
+            self.quiet = None;
             self.draft = None;
             return;
         }
-        if self.draft.as_ref().is_some_and(|d| self.matches(d, style)) {
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|d| self.matches(&d.key, style))
+        {
             return;
         }
+        self.draft = None;
+        if large {
+            let now = ctx.input(|i| i.time);
+            if self
+                .quiet
+                .as_ref()
+                .is_none_or(|(key, _)| !self.matches(key, style))
+            {
+                self.quiet = Some((self.key(style), now + 0.28));
+            }
+            if self.checking.is_some() {
+                return;
+            }
+            let until = self.quiet.as_ref().unwrap().1;
+            if now < until {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+                return;
+            }
+            let busy = ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<Arc<std::sync::atomic::AtomicBool>>(Id::new(
+                    "verifica-bozza-testo",
+                ))
+                .clone()
+            });
+            if busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                return;
+            }
+            let guard = CheckingGuard(busy);
+            let mut work = Self::start(
+                self.at,
+                &self.old,
+                self.original_style,
+                self.original_layout.clone(),
+            );
+            work.fragments = self.fragments.clone();
+            work.new = self.new.clone();
+            work.marks = self.marks;
+            work.highlight_rgb = self.highlight_rgb;
+            let data = doc.history.current().clone();
+            let page = doc.page;
+            let access = engine.read_access(&data);
+            let context = ctx.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let job = Checking {
+                key: self.key(style),
+                page,
+                data: Arc::downgrade(&data),
+                rx,
+            };
+            if std::thread::Builder::new()
+                .name("Verifica testo".into())
+                .spawn(move || {
+                    if let Ok(engine) = library().and_then(|path| Engine::load(&path)) {
+                        if let Some(access) = access {
+                            access.attach(&engine)
+                        }
+                        let mut source = Document::new("", data);
+                        source.page = page;
+                        let result = studio_pdf::with_snapshot(source.history.current(), || {
+                            work.render(&engine, &source, style)
+                        });
+                        let _ = tx.send(result);
+                    }
+                    drop(tx);
+                    drop(guard);
+                    context.request_repaint();
+                })
+                .is_ok()
+            {
+                self.checking = Some(job);
+                return;
+            }
+        }
+        let (draft, bitmap) = self.render(engine, doc, style);
+        self.install(ctx, draft, bitmap);
+    }
+
+    fn install(&mut self, ctx: &Context, mut draft: Draft, bitmap: Option<ColorImage>) {
+        if let (Ok(r), Some(bitmap)) = (&mut draft.rendered, bitmap) {
+            r.texture =
+                Some(ctx.load_texture("Pagina in modifica", bitmap, TextureOptions::LINEAR));
+        }
+        self.quiet = None;
+        self.draft = Some(draft);
+        if self.paragraph.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn render(
+        &self,
+        engine: &Engine,
+        doc: &Document,
+        style: TextStylePdf,
+    ) -> (Draft, Option<ColorImage>) {
+        let mut bitmap = None;
         let result =
             self.revision_with_font(engine, doc, style)
                 .and_then(|(bytes, layout, substitute)| {
                     let (size, rgba) = engine.draft_bitmap(&bytes, doc.page)?;
-                    let bitmap = ColorImage::from_rgba_unmultiplied(size, &rgba);
-                    let texture =
-                        ctx.load_texture("Pagina in modifica", bitmap, TextureOptions::LINEAR);
+                    bitmap = Some(ColorImage::from_rgba_unmultiplied(size, &rgba));
                     Ok(Rendered {
                         substitute,
                         bytes,
                         layout,
-                        texture,
+                        texture: None,
                     })
                 });
-        if self.paragraph.is_some() {
-            ctx.request_repaint();
-        }
         let alternative = result.as_ref().err().and_then(|error| {
             let message = error.to_string().to_lowercase();
             [
@@ -497,20 +660,19 @@ impl Edit {
             .then(|| self.compatible_face(engine, doc, style))
             .flatten()
         });
-        self.draft = Some(Draft {
-            paragraph: self.paragraph.clone(),
-            alternative,
-            text: self.new.clone(),
-            style,
-            marks: self.marks,
-            highlight_rgb: self.highlight_rgb,
-            // L'anteprima non propone rapporti. Solo una conferma fallita può farlo.
-            failure: result
-                .as_ref()
-                .err()
-                .and_then(|e| studio_pdf::Incident::from_error(e.as_ref())),
-            rendered: result.map_err(|e| e.to_string()),
-        });
+        (
+            Draft {
+                key: self.key(style),
+                alternative,
+                // L'anteprima non propone rapporti. Solo una conferma fallita può farlo.
+                failure: result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| studio_pdf::Incident::from_error(e.as_ref())),
+                rendered: result.map_err(|e| e.to_string()),
+            },
+            bitmap,
+        )
     }
 
     fn line_rect(&self, canvas: &Canvas, style: TextStylePdf) -> Rect {
@@ -572,6 +734,7 @@ impl Edit {
             .iter()
             .map(|x| canvas.rect.left() + (x - canvas.origin.x) * canvas.scale - rect.left())
             .collect();
+        let precise = self.quiet.is_none();
         let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, _: f32| {
             let mut galley =
                 ui.painter()
@@ -579,7 +742,7 @@ impl Edit {
             let g = Arc::make_mut(&mut galley);
             if let Some(placed) = g.rows.first_mut() {
                 let row = Arc::make_mut(&mut placed.row);
-                if !sideways && row.glyphs.len() + 1 == positions.len() {
+                if !sideways && precise && row.glyphs.len() + 1 == positions.len() {
                     for (glyph, x) in row.glyphs.iter_mut().zip(positions.windows(2)) {
                         glyph.pos.x = x[0];
                         glyph.advance_width = x[1] - x[0];
@@ -675,7 +838,8 @@ impl Edit {
             }
             return;
         }
-        if invalid {
+        let provisional = self.quiet.is_some();
+        if invalid || provisional {
             // Una stringa non rappresentabile rimane correggibile, senza entrare nel PDF.
             rect = rect.union(out.galley.rect.translate(out.galley_pos.to_vec2()));
             p.rect_filled(rect.expand(2.), 1, WHITE);
@@ -689,7 +853,7 @@ impl Edit {
         );
         if let Some(range) = out.cursor_range {
             let x = |i: usize| {
-                if !invalid {
+                if !invalid && !provisional {
                     if let Some(x) = self.layout().stops.get(i) {
                         return canvas.rect.left() + (x - canvas.origin.x) * canvas.scale;
                     }
@@ -1280,4 +1444,49 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
             "Invio separa i paragrafi. Le righe a capo automatico conservano l’interlinea.",
         ));
     });
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn large_text_coalesces_input_and_discards_late_preview() -> Result<()> {
+    let engine = Engine::load(&library()?)?;
+    let doc = Document::new("Prova", engine.blank()?);
+    let style = TextStylePdf::default();
+    let xy = [30., 200.];
+    let mut edit = Edit::start(
+        EditAt::New(xy),
+        "",
+        style,
+        LineGeometry::blank(xy, style.size),
+    );
+    let ctx = Context::default();
+    let large = Document::new("Grande", vec![0; 8 << 20].into());
+    for (n, word) in ["a", "ab", "abc"].iter().enumerate() {
+        edit.new = word.to_string();
+        let _ = ctx.run(
+            RawInput {
+                time: Some(n as f64 / 10.),
+                ..Default::default()
+            },
+            |ctx| edit.update(ctx, &engine, &large, style),
+        );
+        assert!(edit.quiet.is_some() && edit.checking.is_none() && edit.draft.is_none());
+    }
+    let old = edit.render(&engine, &doc, style);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    edit.checking = Some(Checking {
+        key: edit.key(style),
+        page: 0,
+        data: Arc::downgrade(large.history.current()),
+        rx,
+    });
+    assert!(tx.send(old).is_ok());
+    edit.new = "def".into();
+    edit.update(&ctx, &engine, &large, style);
+    assert!(edit.checking.is_none() && edit.draft.is_none());
+    edit.update(&ctx, &engine, &doc, style);
+    let confirmed = edit.finish(&engine, &doc, style)?.unwrap();
+    assert!(matches!(&engine.preview(&confirmed,0)?.items[0].kind,Kind::Text(s) if s=="def"));
+    assert!(!doc.dirty());
+    Ok(())
 }

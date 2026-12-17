@@ -430,9 +430,23 @@ impl Studio {
     // foglio puntato, anche quando il rilascio avviene nel fotogramma dopo.
     pub(super) fn activate_visible_page(&mut self, ui: &Ui, page: i32, rect: Rect) -> bool {
         let press = ui.input(|i| {
+            // With tap-to-click, press and release may arrive together. egui
+            // has already cleared press_origin by the time we draw that frame.
             i.pointer
                 .any_pressed()
-                .then(|| i.pointer.press_origin())
+                .then(|| {
+                    i.pointer.press_origin().or_else(|| {
+                        i.raw.events.iter().rev().find_map(|e| match e {
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed: true,
+                                ..
+                            } => Some(*pos),
+                            _ => None,
+                        })
+                    })
+                })
                 .flatten()
         });
         let allowed = !self.ui.settings_open
@@ -668,6 +682,7 @@ impl Studio {
     }
 
     pub(super) fn page_ui(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
+        self.ui.page_cache.collect_ahead(self.current().page);
         let Some(mut layout) = self.page_layout(ui.available_size()) else {
             return;
         };
@@ -726,6 +741,7 @@ impl Studio {
             neighbour.as_slice(),
             action,
         );
+        self.read_ahead(ui, self.current().page, action.is_none());
     }
 
     pub(super) fn active_page_ui(
@@ -993,8 +1009,13 @@ impl Studio {
                 }
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 if let Some(cursor) = end.or(pointer) {
-                    let degrees =
-                        rotation_ui::turn_delta(f.rect.center(), press.point, cursor, snap);
+                    let degrees = rotation_ui::turn_delta(
+                        f.rect.center(),
+                        press.point,
+                        cursor,
+                        f.angle.to_degrees(),
+                        snap,
+                    );
                     if degrees.is_finite() && degrees.abs() > 0.01 {
                         layers.paint(&painter, &canvas, turn, degrees);
                         f.angle += degrees.to_radians();
@@ -1594,11 +1615,7 @@ impl Studio {
                     // Risolvi i gruppi una sola volta e solo dopo la soglia del clic.
                     if let DragTarget::Photo(i) = press.target {
                         let doc = &self.docs[self.active];
-                        match self
-                            .engine
-                            .select_item(doc.history.current(), doc.page, i)
-                            .and_then(|s| self.engine.expand_groups(s))
-                        {
+                        match view.pick_item(&self.engine, doc.history.current(), doc.page, i) {
                             Ok(s) => {
                                 let bounds = object_bounds(&s, view, &canvas);
                                 press.target = DragTarget::Moving(s, bounds);
@@ -1980,14 +1997,13 @@ impl Studio {
                         .as_ref()
                         .is_none_or(|s| !s.indices().contains(&index))
                     {
-                        self.selected = self
-                            .engine
-                            .select_item(
+                        self.selected = view
+                            .pick_item(
+                                &self.engine,
                                 self.current().history.current(),
                                 self.current().page,
                                 index,
                             )
-                            .and_then(|sel| self.engine.expand_groups(sel))
                             .ok();
                     }
                 }

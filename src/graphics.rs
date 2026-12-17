@@ -348,8 +348,12 @@ impl Engine {
     pub fn graphic_colors(&self, bytes: &[u8], page: i32, g: &Graphic) -> Result<Vec<[u8; 3]>> {
         let doc = self.open(bytes)?;
         let p = doc.pages().get(page)?;
+        Self::page_colors(&p, g)
+    }
+
+    pub(crate) fn page_colors(p: &PdfPage<'_>, g: &Graphic) -> Result<Vec<[u8; 3]>> {
         let mut colors = vec![];
-        for ink in inks(&p, g)? {
+        for ink in inks(p, g)? {
             if !colors.contains(&ink.rgb) {
                 colors.push(ink.rgb);
             }

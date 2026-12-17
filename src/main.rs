@@ -411,6 +411,8 @@ impl Document {
 }
 
 struct View {
+    prepared: studio_pdf::Prepared,
+    meta_bytes: usize,
     photo_frames: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
     rotated_text: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
     origin: Vec2,
@@ -462,7 +464,7 @@ impl View {
         }
     }
     fn load(ctx: &Context, engine: &Engine, doc: &Document) -> Result<Self> {
-        let p = engine.preview(doc.history.current(), doc.page)?;
+        let p = engine.preview_snapshot(doc.history.current(), doc.page)?;
         Ok(Self::from_preview(
             ctx,
             engine,
@@ -488,6 +490,8 @@ impl View {
         let texture = ctx.load_texture("Pagina", image, TextureOptions::LINEAR);
         let groups = info.groups;
         let mut view = Self {
+            prepared: p.prepared,
+            meta_bytes: 0,
             group_targets: info.targets,
             photo_frames: p.photo_frames,
             rotated_text: p.rotated_text,
@@ -506,6 +510,15 @@ impl View {
             pages_editable: p.pages_editable,
             encrypted: p.encrypted,
         };
+        let mut drawn = Vec::new();
+        if !info.lines.is_empty() {
+            drawn.resize(view.items.len(), false);
+            for &i in view.graphics.iter().flat_map(|g| &g.indices) {
+                if let Some(flag) = drawn.get_mut(i) {
+                    *flag = true;
+                }
+            }
+        }
         view.fragments = info
             .lines
             .into_iter()
@@ -515,12 +528,45 @@ impl View {
                     let [x, y, u, v] = field.rect;
                     l < u && r > x && b < v && t > y
                 }) && line.indices.iter().all(|i| {
-                    view.group_of(&Element::Item(*i)).is_none()
-                        && !view.graphics.iter().any(|g| g.indices.contains(i))
+                    view.group_of(&Element::Item(*i)).is_none() && drawn.get(*i) == Some(&false)
                 })
             })
             .collect();
+        view.meta_bytes = view.page_storage();
         view
+    }
+
+    fn pick_item(
+        &self,
+        engine: &Engine,
+        data: &Snapshot,
+        page: i32,
+        index: usize,
+    ) -> Result<Selection> {
+        if let Some(sel) = self.prepared.selection(data, page, &[index]) {
+            return Ok(sel);
+        }
+        engine.expand_groups(engine.select_item(data, page, index)?)
+    }
+
+    fn line_details(
+        &self,
+        engine: &Engine,
+        data: &Snapshot,
+        page: i32,
+        index: usize,
+    ) -> Result<(TextStylePdf, studio_pdf::LineGeometry)> {
+        if let Some(pair) = self
+            .items
+            .get(index)
+            .and_then(|item| self.prepared.line(index, item))
+        {
+            return Ok(pair);
+        }
+        Ok((
+            engine.style_at(data, page, index)?,
+            engine.line_geometry(data, page, index)?,
+        ))
     }
 
     fn fragment(&self, index: usize) -> Option<&studio_pdf::text_fragments::FragmentLine> {
@@ -968,7 +1014,10 @@ impl Studio {
             let mut editor = if let Some(editor) = cached {
                 editor
             } else {
-                let pixels = self.engine.selected_image_pixels(sel)?;
+                let pixels = match self.view.as_ref().and_then(|v| v.prepared.pixels(index)) {
+                    Some(pixels) => pixels,
+                    None => self.engine.selected_image_pixels(sel)?,
+                };
                 let dpi = pixels[0] as f32 * 72. / (item.bounds[2] - item.bounds[0]);
                 image_edit::ImageEdit::new(index, item.bounds, pixels, dpi)
             };
@@ -1063,7 +1112,8 @@ impl Studio {
         self.pause_update_installation();
         let doc = &mut self.docs[self.active];
         // Non aggiornare la cronologia finché la nuova pagina non si può visualizzare.
-        let (preview, page) = self.engine.navigation_preview(&data, requested)?;
+        let reader = studio_pdf::worker::PageReader::default();
+        let (preview, page) = reader.navigation(&self.engine, &data, requested)?;
         let view = View::from_preview(ctx, &self.engine, &data, page, preview);
         doc.history.apply(data);
         // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
@@ -1071,6 +1121,8 @@ impl Studio {
         self.ui.image_editors.retain(|(id, _, _), _| *id != doc.id);
         doc.revision = doc.revision.wrapping_add(1);
         doc.page = page;
+        self.ui.page_cache.bind(Some(doc));
+        self.ui.page_cache.reader = reader;
         self.reset_page();
         self.view = Some(view);
         self.selected = None;
@@ -1080,6 +1132,18 @@ impl Studio {
     }
 
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        if let Some(data) = self
+            .docs
+            .get(self.active)
+            .map(|d| d.history.current().clone())
+        {
+            studio_pdf::with_snapshot(&data, || self.apply_action(ctx, action))
+        } else {
+            self.apply_action(ctx, action)
+        }
+    }
+
+    fn apply_action(&mut self, ctx: &Context, action: Action) -> Result<()> {
         // Verifica l'indice prima di confermare una bozza per cambiare scheda.
         if matches!(&action, Action::Switch(index) if *index >= self.docs.len()) {
             return Err("La scheda richiesta è già stata chiusa.".into());
@@ -1430,8 +1494,8 @@ impl Studio {
                 }
             }
             Pick(index, double) if writable => {
-                let sel = self.engine.select_item(&data, page, index)?;
-                let sel = self.engine.expand_groups(sel)?;
+                let view = self.view.as_ref().unwrap();
+                let sel = view.pick_item(&self.engine, &data, page, index)?;
                 if sel.is_group() {
                     self.status = studio_pdf::localized!("Gruppo di {} oggetti. Usa il menu contestuale per separarli." => "Group of {} objects. Use the context menu to ungroup them.",
                         sel.count()
@@ -1440,14 +1504,16 @@ impl Studio {
                     self.selected = Some(sel);
                     return Ok(());
                 }
-                let view = self.view.as_ref().unwrap();
                 if let Some(line) = view.fragment(index) {
                     let mut indices = line.indices.clone();
                     indices.sort_unstable();
-                    let selection = self.engine.select_items(&data, page, &indices)?;
+                    let selection = match view.prepared.selection(&data, page, &indices) {
+                        Some(s) => s,
+                        None => self.engine.select_items(&data, page, &indices)?,
+                    };
                     let first = line.indices[0];
-                    let style = self.engine.style_at(&data, page, first)?;
-                    let mut layout = self.engine.line_geometry(&data, page, first)?;
+                    let (style, mut layout) =
+                        view.line_details(&self.engine, &data, page, first)?;
                     self.ui.style = style;
                     self.ui.next_marks = layout.marks;
                     if layout.marks[0] {
@@ -1479,13 +1545,10 @@ impl Studio {
                 self.selected = Some(sel);
                 match &self.view.as_ref().unwrap().items[index].kind {
                     Kind::Text(t) if double => {
-                        self.ui.style = self.engine.style_at(&data, page, index)?;
-                        self.edit = Some(Edit::start(
-                            EditAt::Existing(index),
-                            t,
-                            self.ui.style,
-                            self.engine.line_geometry(&data, page, index)?,
-                        ));
+                        let (style, layout) =
+                            view.line_details(&self.engine, &data, page, index)?;
+                        self.ui.style = style;
+                        self.edit = Some(Edit::start(EditAt::Existing(index), t, style, layout));
                         if let Some(editor) = &mut self.edit {
                             if !editor.marks[0] {
                                 editor.highlight_rgb = self.ui.highlight_rgb;
@@ -1496,8 +1559,9 @@ impl Studio {
                                 .into();
                     }
                     Kind::Text(_) => {
-                        self.ui.style = self.engine.style_at(&data, page, index)?;
-                        let layout = self.engine.line_geometry(&data, page, index)?;
+                        let (style, layout) =
+                            view.line_details(&self.engine, &data, page, index)?;
+                        self.ui.style = style;
                         self.ui.next_marks = layout.marks;
                         if layout.marks[0] {
                             self.ui.highlight_rgb = layout.highlight_rgb;

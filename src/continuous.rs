@@ -87,6 +87,7 @@ impl Job {
         bytes: &Snapshot,
         access: Option<&studio_pdf::ReadAccess>,
         reader: &PageReader,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Option<Pending> {
         let busy = ctx.data_mut(|d| {
             d.get_temp_mut_or_default::<Arc<AtomicBool>>(Id::new("lettore-continuo-occupato"))
@@ -129,7 +130,18 @@ impl Job {
                             })?;
                         }
                         Job::Activate(page) => {
-                            let preview = reader.preview(&engine, &data, page as i32)?;
+                            let preview = reader.preview_until(
+                                &engine,
+                                &data,
+                                page as i32,
+                                cancel.as_deref(),
+                            )?;
+                            if cancel
+                                .as_ref()
+                                .is_some_and(|stop| stop.load(Ordering::Acquire))
+                            {
+                                return Ok(());
+                            }
                             let view =
                                 View::from_preview(&context, &engine, &data, page as i32, preview);
                             let _ = tx.send(Output::Activate(Box::new(view)));
@@ -554,6 +566,7 @@ impl Studio {
             return;
         }
         let mut active = self.current().page as usize;
+        self.ui.page_cache.collect_ahead(active as i32);
         let origin = ui
             .allocate_exact_size(layout.size, Sense::hover())
             .0
@@ -686,14 +699,23 @@ impl Studio {
                 following.extend(batch);
             }
             if let Some(job) = job {
+                // Yield to a newly visible sheet after a jump. If we are
+                // already preparing that sheet, collect its complete view.
+                self.ui.page_cache.ahead.prioritize(first..limit);
                 reader.pending = job.start(
                     following,
                     ui.ctx(),
                     &bytes,
                     reader.access.as_ref(),
                     &self.ui.page_cache.reader,
+                    None,
                 );
             }
+        }
+        let idle = job.is_none() && reader.pending.is_none() && now >= reader.idle_after;
+        if now < reader.idle_after {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(reader.idle_after - now));
         }
         let page = &reader.pages[active];
         let rect = layout.bounds(page).translate(origin);
@@ -739,10 +761,158 @@ impl Studio {
                 .collect::<Vec<_>>();
             self.active_page_ui(ui, rect, layout.scale, turn, &neighbours, action);
         }
+        self.read_ahead(
+            ui,
+            if clicked || !self.ui.continuous.following {
+                active as i32
+            } else {
+                current as i32
+            },
+            idle && action.is_none(),
+        );
     }
 }
+// Only one speculative read per window. It shares the foreground reader
+// and is dropped on a revision/tab change, along with its result channel.
+#[derive(Default)]
+pub(super) struct Ahead {
+    anchor: Option<i32>,
+    reverse: bool,
+    after: f64,
+    attempts: Vec<i32>,
+    pending: Option<(Pending, Arc<AtomicBool>)>,
+}
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some((_, stop)) = &self.pending {
+            stop.store(true, Ordering::Release)
+        }
+    }
+}
+impl Ahead {
+    fn prioritize(&self, visible: Range<usize>) {
+        if let Some((
+            Pending {
+                job: Job::Activate(page),
+                ..
+            },
+            stop,
+        )) = &self.pending
+        {
+            if !visible.contains(page) {
+                stop.store(true, Ordering::Release)
+            }
+        }
+    }
+    fn target(
+        &mut self,
+        now: f64,
+        anchor: i32,
+        count: i32,
+        paused: bool,
+        ready: impl Fn(i32) -> bool,
+    ) -> Option<i32> {
+        if self.anchor != Some(anchor) {
+            self.reverse = self.anchor.is_some_and(|old| anchor < old);
+            self.anchor = Some(anchor);
+            self.attempts.clear();
+            self.after = now + 0.32;
+        }
+        if paused {
+            self.after = now + 0.32;
+            return None;
+        }
+        if self.pending.is_some() || self.attempts.len() >= 2 {
+            return None;
+        }
+        let dir = if self.reverse { -1 } else { 1 };
+        [dir, dir * 2, dir * 3, -dir]
+            .into_iter()
+            .map(|step| anchor + step)
+            .find(|i| (0..count).contains(i) && !self.attempts.contains(i) && !ready(*i))
+    }
+}
+impl page_cache::Cache {
+    pub(super) fn collect_ahead(&mut self, active: i32) {
+        let Some((pending, stop)) = self.ahead.pending.take() else {
+            return;
+        };
+        match pending.rx.try_recv() {
+            Ok(Output::Activate(view)) => {
+                if let Job::Activate(page) = pending.job {
+                    if page as i32 != active && !stop.load(Ordering::Acquire) {
+                        self.remember(page as i32, *view);
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => self.ahead.pending = Some((pending, stop)),
+            _ => {}
+        }
+    }
+}
+impl Studio {
+    pub(super) fn read_ahead(&mut self, ui: &Ui, anchor: i32, idle: bool) {
+        let Some(view) = self.view.as_ref() else {
+            return;
+        };
+        if view.pages < 2 || view.read_only || view.encrypted || self.ui.compare {
+            return;
+        }
+        let paused = !idle
+            || self.drag_start.is_some()
+            || self.edit.is_some()
+            || self.ui.dialog.is_some()
+            || self.ui.photo_editor.is_some()
+            || self.ui.settings_open
+            || self.opening.is_some()
+            || ui.input(|i| i.pointer.any_down() || i.smooth_scroll_delta.length_sq() > 0.0001);
+        let now = ui.input(|i| i.time);
+        let doc = &self.docs[self.active];
+        let cache = &mut self.ui.page_cache;
+        let Some(recent) = cache.recent(doc) else {
+            return;
+        };
+        let Some(page) = cache.ahead.target(now, anchor, view.pages, paused, |p| {
+            p == doc.page || recent.contains(&p)
+        }) else {
+            return;
+        };
+        if cache.ahead.after > now {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(cache.ahead.after - now));
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(task) = Job::Activate(page as usize).start(
+            vec![],
+            ui.ctx(),
+            doc.history.current(),
+            None,
+            &cache.reader,
+            Some(stop.clone()),
+        ) {
+            cache.ahead.attempts.push(page);
+            cache.ahead.pending = Some((task, stop));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefetch_changes_direction_and_skips_visible_or_prepared_pages() {
+        let mut a = super::Ahead::default();
+        assert_eq!(a.target(0., 2, 8, true, |_| false), None);
+        assert_eq!(a.target(1., 2, 8, false, |i| i == 3), Some(4));
+        a.attempts.push(4);
+        assert_eq!(a.target(2., 2, 8, false, |i| i == 3), Some(5));
+        a.attempts.push(5);
+        assert_eq!(a.target(3., 2, 8, false, |_| false), None);
+        assert_eq!(a.target(4., 1, 8, false, |_| false), Some(0));
+        assert_eq!(a.target(5., 0, 8, false, |_| false), Some(1));
+        assert_eq!(a.target(6., 7, 8, false, |_| false), Some(6));
+    }
+
     use super::*;
     #[test]
     fn recent_previews_survive_a_round_trip_and_leave_room_for_the_viewport() {

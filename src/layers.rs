@@ -143,7 +143,9 @@ fn fingerprint(doc: &Document, page: ObjectId, mixed: &[Vec<Element>]) -> Result
 }
 
 pub(super) fn may_have_groups(bytes: &[u8]) -> bool {
-    bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY))
+    crate::pdf_depth::group_hint(bytes, || {
+        bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY))
+    })
 }
 
 fn groups(bytes: &[u8], page: i32) -> Result<Sets> {

@@ -1,9 +1,12 @@
 //! Nucleo del prototipo. Tutte le modifiche sono eseguite su copie in memoria.
 use pdfium_render::prelude::*;
 mod arrange;
+mod prepared;
+pub use prepared::Prepared;
 mod layers;
 pub mod localization;
 mod pdf_depth;
+pub use pdf_depth::with_snapshot;
 mod pdf_index;
 mod pdf_pixels;
 pub mod worker;
@@ -319,6 +322,8 @@ impl TextQuad {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Preview {
     #[serde(default)]
+    pub prepared: Prepared,
+    #[serde(default)]
     pub photo_frames: std::collections::BTreeMap<usize, TextQuad>,
     pub rotated_text: std::collections::BTreeMap<usize, TextQuad>,
     /// Angolo inferiore sinistro dell'area visibile, in coordinate PDF assolute.
@@ -554,6 +559,9 @@ impl Engine {
         if p.inspection.is_none() {
             p.inspection = Some(self.inspect_page(bytes, 0, &p));
         }
+        if let Some((snapshot, _)) = reuse {
+            p.prepared.bind(snapshot, 0);
+        }
         check()?;
         let access = supplied.map(|pass| ReadAccess(Sha256::digest(bytes).into(), pass.to_owned()));
         Ok((p, access))
@@ -565,6 +573,14 @@ impl Engine {
         }
         let doc = self.open(bytes)?;
         Self::preview_page(&doc, bytes, page)
+    }
+
+    /// A restored or newly created tab can be read outside the navigation
+    /// pool. Bind its optional selection index to the same immutable bytes.
+    pub fn preview_snapshot(&self, bytes: &Snapshot, page: i32) -> Result<Preview> {
+        let mut p = self.preview(bytes, page)?;
+        p.prepared.bind(bytes, page);
+        Ok(p)
     }
 
     /// Navigation can cross the end after a page deletion or Undo. Resolve
@@ -731,6 +747,7 @@ impl Engine {
             graphic_detect::detect(&p, &items).unwrap_or_default()
         };
         Ok(Preview {
+            prepared: Prepared::default(),
             inspection: None,
             photo_frames,
             rotated_text,

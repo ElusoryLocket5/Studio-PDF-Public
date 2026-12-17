@@ -39,6 +39,16 @@ impl Hit {
 pub(crate) const MAX_VERTICES: usize = 2_097_152;
 
 impl Graphic {
+    pub fn path_storage(&self) -> usize {
+        fn extra(h: &Hit) -> usize {
+            h.points.capacity() * size_of::<[f32; 2]>()
+                + h.masks.capacity() * size_of::<Hit>()
+                + h.masks.iter().map(extra).sum::<usize>()
+        }
+        (self.children.capacity() + self.indices.capacity()) * size_of::<usize>()
+            + self.hit.as_ref().map_or(0, extra)
+    }
+
     pub(crate) fn contour_mut(&mut self) -> Option<&mut Vec<[f32; 2]>> {
         self.hit.as_mut().map(|hit| &mut hit.points)
     }

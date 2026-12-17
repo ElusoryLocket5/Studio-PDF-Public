@@ -4807,7 +4807,9 @@ fn photo_knob_rotates_once_undo_escape_and_resize() -> Result<()> {
     t.shortcut(Key::Escape, Modifiers::NONE);
     t.button(end, false);
     assert_eq!(t.studio.current().history.current(), &before);
-    t.drag(at, end);
+    // Release just short of vertical. The actual PDF must land on the axis.
+    let near = c + Vec2::angled(-3_f32.to_radians()) * (c.y - at.y);
+    t.drag(at, near);
     t.ok();
     let turned = selected_image_screen(&t);
     assert!((turned.width() - rect.height()).abs() < 0.1 && turned.center().distance(c) < 0.1);
@@ -5160,6 +5162,102 @@ fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> 
         assert!(Arc::ptr_eq(t.studio.current().history.current(), &data));
         t.studio.action(&t.ctx, Action::Redo)?;
         assert!(Arc::ptr_eq(t.studio.current().history.current(), &first));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_tocco_leggero_cambia_selezione_al_primo_tocco() -> Result<()> {
+    for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
+        let mut t = viste_pilot(mode, 3)?;
+        let e = &t.studio.engine;
+        let old = t.studio.current().history.current();
+        let data = e.add_image(old, 0, [100., 550., 300., 650.], &image_test_picture())?;
+        let data = e.add_image(
+            &data,
+            1,
+            [100., 550., 300., 650.],
+            &image_test_picture().grayscale(),
+        )?;
+        t.studio.change(&t.ctx, data.clone(), "Foto")?;
+        for _ in 0..4 {
+            t.frame(vec![]);
+        }
+        for page in [0, 1, 0, 1] {
+            let r = t.studio.ui.sheet_rect.unwrap();
+            let delta = if mode == "continuous-vertical" {
+                vec2(0., r.height() + 20.)
+            } else {
+                vec2(r.width() + 20., 0.)
+            };
+            let pos = r.left_bottom()
+                + vec2(200., -600.) / 3.
+                + delta * (page - t.studio.current().page) as f32;
+            assert!(t.studio.ui.canvas_viewport.unwrap().contains(pos));
+            let tap = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            t.frame(vec![Event::PointerMoved(pos), tap(true), tap(false)]);
+            t.frame(vec![]);
+            t.ok();
+            assert_eq!(t.studio.current().page, page, "{mode}");
+            assert!(t.studio.selected.is_some(), "{mode} {page}");
+            assert!(t.studio.ui.photo_editor.is_none());
+            assert!(Arc::ptr_eq(t.studio.current().history.current(), &data));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn viste_precaricano_pagine_modificabili_senza_cambiare_selezione() -> Result<()> {
+    for mode in ["spread", "continuous-vertical", "continuous-horizontal"] {
+        let mut t = viste_pilot(mode, 4)?;
+        let mut source = t.studio.current().history.current().clone();
+        for page in 0..4 {
+            source = t.studio.engine.insert_text(
+                &source,
+                page,
+                [50., 550.],
+                "Indice",
+                TextStylePdf::default(),
+            )?;
+        }
+        t.studio.change(&t.ctx, source.clone(), "Pagine")?;
+        t.studio.action(&t.ctx, Action::Pick(0, false))?;
+        let start = std::time::Instant::now();
+        loop {
+            t.frame(vec![]);
+            t.ok();
+            assert_eq!(t.studio.current().page, 0);
+            assert!(t.studio.selected.is_some());
+            if [1, 2]
+                .iter()
+                .all(|i| t.studio.ui.page_cache.ready(t.studio.current(), *i))
+            {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 10, "{mode}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let cached = t
+            .studio
+            .ui
+            .page_cache
+            .view(t.studio.current(), 2)
+            .unwrap()
+            .texture
+            .id();
+        t.studio.action(&t.ctx, Action::Page(2))?;
+        assert_eq!(t.studio.view.as_ref().unwrap().texture.id(), cached);
+        t.studio.action(&t.ctx, Action::Pick(0, true))?;
+        assert_eq!(t.studio.edit.as_ref().unwrap().new, "Indice");
+        assert!(Arc::ptr_eq(t.studio.current().history.current(), &source));
     }
     Ok(())
 }

@@ -195,10 +195,7 @@ enum Request {
 
 impl Request {
     fn reusable(&self) -> bool {
-        matches!(
-            self,
-            Self::Render(..) | Self::Preview(_, false) | Self::Sizes
-        )
+        matches!(self, Self::Render(..) | Self::Preview(..) | Self::Sizes)
     }
 }
 
@@ -539,6 +536,9 @@ impl<'a> Session<'a> {
         if !valid(&p) || !clamp && !(0..p.pages).contains(&page) {
             return Err(BAD.into());
         }
+        if !p.prepared.valid(&p) {
+            p.prepared = Default::default();
+        }
         restore_contours(&mut p.graphics, &self.receive(CONTOUR_BYTES, false)?)?;
         let n = pdf_pixels::input(p.size[0].try_into()?, p.size[1].try_into()?)?;
         p.rgba = self.receive(n, true)?;
@@ -687,15 +687,27 @@ impl PageReader {
         &self,
         engine: &Engine,
         bytes: &Snapshot,
-        mut work: impl FnMut(Option<&mut Session<'static>>) -> Result<T>,
+        work: impl FnMut(Option<&mut Session<'static>>) -> Result<T>,
+    ) -> Result<T> {
+        self.run_until(engine, bytes, None, work)
+    }
+
+    fn run_until<'a, T>(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        cancel: Option<&'a AtomicBool>,
+        mut work: impl FnMut(Option<&mut Session<'a>>) -> Result<T>,
     ) -> Result<T> {
         // Never keep a session that received a password. For development
         // builds without a helper use the existing direct engine as before.
         let reuse = engine.1.borrow().is_empty();
-        let mut session = reuse.then(|| self.take(bytes)).flatten();
+        let mut session: Option<Session<'a>> = reuse.then(|| self.take(bytes)).flatten();
         let reused = session.is_some();
-        if !reused {
-            session = Session::start(engine, bytes, None)?;
+        if let Some(worker) = &mut session {
+            worker.cancel = cancel;
+        } else {
+            session = Session::start(engine, bytes, cancel)?;
         }
         let result = match work(session.as_mut()) {
             Err(e) if reused && e.is::<MemoryLimit>() => {
@@ -708,7 +720,8 @@ impl PageReader {
                 if Instant::now() >= end {
                     return Err(e);
                 }
-                session = Some(Session::connect(engine, bytes, None, None, Some(end))?.ok_or(BAD)?);
+                session =
+                    Some(Session::connect(engine, bytes, cancel, None, Some(end))?.ok_or(BAD)?);
                 work(session.as_mut())?
             }
             result => result?,
@@ -720,10 +733,36 @@ impl PageReader {
     }
 
     pub fn preview(&self, engine: &Engine, bytes: &Snapshot, page: i32) -> Result<Preview> {
-        self.run(engine, bytes, |worker| match worker {
+        self.preview_until(engine, bytes, page, None)
+    }
+
+    pub fn preview_until(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        page: i32,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Preview> {
+        let mut p = self.run_until(engine, bytes, cancel, |worker| match worker {
             Some(w) => Ok(w.preview(page, false)?.0),
             None => engine.preview(bytes, page),
-        })
+        })?;
+        p.prepared.bind(bytes, page);
+        Ok(p)
+    }
+
+    pub fn navigation(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        requested: i32,
+    ) -> Result<(Preview, i32)> {
+        let (mut view, page) = self.run(engine, bytes, |worker| match worker {
+            Some(w) => w.preview(requested, true),
+            None => engine.navigation_preview(bytes, requested),
+        })?;
+        view.prepared.bind(bytes, page);
+        Ok((view, page))
     }
 
     pub fn sizes(&self, engine: &Engine, bytes: &Snapshot) -> Result<Vec<[f32; 2]>> {
@@ -820,15 +859,17 @@ fn process<'a>(
     match job {
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp) => {
-            let (mut preview, page) = if clamp {
-                e.navigation_preview(bytes, requested)?
+            let doc = strip.as_ref().ok_or(BAD)?;
+            let page = if clamp {
+                requested.min(doc.pages().len() - 1).max(0)
             } else {
-                (
-                    Engine::preview_indexed(strip.as_ref().ok_or(BAD)?, &info.source, requested)?,
-                    requested,
-                )
+                requested
             };
-            preview.inspection = Some(e.inspect_with(strip.as_ref(), page, &preview, info));
+            let mut preview = Engine::preview_indexed(doc, &info.source, page)?;
+            preview.inspection = Some(e.inspect_with(Some(doc), page, &preview, info));
+            if bytes.len() >= 4 << 20 && info.groups.get() == Some(&false) {
+                preview.prepared = crate::Prepared::read(doc, page, &preview);
+            }
             let rgba = std::mem::take(&mut preview.rgba);
             Ok((Reply::Preview(Box::new(preview)), rgba))
         }
@@ -939,7 +980,14 @@ pub fn serve() -> Result<()> {
             Reply::Preview(p) => Some(take_contours(&mut p.graphics)?),
             _ => None,
         };
-        let json = serde_json::to_vec(&reply)?;
+        let mut json = serde_json::to_vec(&reply)?;
+        if json.len() > META {
+            // Optional editing hints must never displace essential page data.
+            if let Reply::Preview(p) = &mut reply {
+                p.prepared = Default::default();
+                json = serde_json::to_vec(&reply)?;
+            }
+        }
         if json.len() > META {
             return Err(BAD.into());
         }
