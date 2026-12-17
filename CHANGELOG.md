@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.7.2
+
+**English**
+
+- New visual regression tests cover paragraph wrapping and repeated edits in table cells before distribution.
+- Tests compare pixels at two resolutions outside the edited area and on a second page sharing the same resources, including masks and transparency. Editor and controls remain as in 2.7.1.
+
+**Italiano**
+
+- Nuovi test visivi prima della distribuzione controllano come cambia un paragrafo quando va a capo e come vengono modificate più celle di una tabella.
+- A due risoluzioni vengono confrontati i pixel fuori dalla zona modificata e sulla pagina che condivide gli stessi contenuti, inclusi sfondi, maschere e trasparenze. Restano invariati i comandi e l’editor della 2.7.1.
+
 ## 2.7.1
 
 **English**

@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.7.1 per Mac · DMG universale"></a>
-  <a href="#novità-della-271"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.7.1"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.7.2 per Mac · DMG universale"></a>
+  <a href="#novità-della-272"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.7.2"></a>
 </p>
 
 ## Perché Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Primi passi
 
-Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
+Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
 
 > [!NOTE]
-> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1.sha256).
+> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.2/Studio-PDF-2.7.2.sha256).
 > Se al primo avvio macOS non può verificare lo sviluppatore e ti fidi della copia, scegli **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**. [Guida alla sicurezza di Apple](https://support.apple.com/it-it/102445).
 
 **Prova una modifica.** Scegli **☰ → Apri i due esempi**. Passa alla scheda **A-origine** e seleziona **Modifica**. Fai doppio clic su una riga, correggi il testo e premi <kbd>Invio</kbd>. Con **File → Salva una copia…** ottieni un PDF separato.
@@ -45,10 +45,10 @@ Scegli lo stile in **Studio PDF → Impostazioni… → Aspetto**. Gli strumenti
 | :---: | :---: |
 | [![Studio PDF con la barra in stile Classico](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF con la barra in stile Liquid Glass](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## Novità della 2.7.1
+## Novità della 2.7.2
 
-- Il recupero della sessione conserva lo scorrimento verticale o orizzontale, l’orientamento della vista e la pagina attiva nella coppia affiancata.
-- La richiesta di password appare quando il lettore segnala che il PDF la richiede. Errori di lettura, protezioni non supportate e tempi di attesa scaduti hanno messaggi distinti.
+- Nuovi test visivi prima della distribuzione controllano come cambia un paragrafo quando va a capo e come vengono modificate più celle di una tabella.
+- A due risoluzioni vengono confrontati i pixel fuori dalla zona modificata e sulla pagina che condivide gli stessi contenuti, inclusi sfondi, maschere e trasparenze. Restano invariati i comandi e l’editor della 2.7.1.
 
 [Cronologia completa](CHANGELOG.md) · [Tutte le versioni e le impronte di verifica](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 
