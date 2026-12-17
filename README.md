@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.5.0/Studio-PDF-2.5.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.5.0 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.6.0/Studio-PDF-2.6.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.6.0 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.6.0
+
+Studio PDF segue Aumenta contrasto e Riduci movimento di macOS. Usa Home e Fine oppure ⌘↑ e ⌘↓ per passare alla prima o all’ultima pagina quando non stai scrivendo. Le miniature hanno un indicatore di selezione da tastiera.
+
+Per rendere più rapido il ritorno alle pagine già viste, Studio PDF conserva fino a due anteprime aggiuntive della stessa revisione, entro 32 MiB di texture. Il cambio di documento o una modifica rende inutilizzabili le anteprime precedenti.
 
 ### 2.5.0
 
