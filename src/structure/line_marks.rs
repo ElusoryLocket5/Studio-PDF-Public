@@ -233,6 +233,16 @@ impl Lines {
         Ok(Self { rows, selected })
     }
 
+    pub(crate) fn same_decoration(&self, bytes: &[u8], page: i32) -> Result<bool> {
+        if self.selected == 0 {
+            return Ok(true);
+        }
+        let marks = read_marks(&crate::pdf_index::load(bytes)?, page, &self.rows)?;
+        Ok(marks[..self.selected].windows(2).all(|pair| {
+            pair[0].flags == pair[1].flags && pair[0].highlight_rgb == pair[1].highlight_rgb
+        }))
+    }
+
     /// Rilegge le posizioni effettivamente salvate: anche i cambi di font possono
     /// far cambiare sia la larghezza della riga sia il suo indice fra gli oggetti.
     pub(crate) fn follow(&self, engine: &Engine, data: Snapshot, page: i32) -> Result<Snapshot> {
@@ -344,7 +354,7 @@ impl Engine {
         if lines.selected == 0 {
             return Ok(([false; 3], HIGHLIGHT_RGB));
         }
-        let d = Document::load_mem(bytes)?;
+        let d = crate::pdf_index::load(bytes)?;
         let marks = read_marks(&d, page, &lines.rows)?[0];
         Ok((marks.flags, marks.highlight_rgb.unwrap_or(HIGHLIGHT_RGB)))
     }
@@ -447,7 +457,11 @@ impl Engine {
         if lines.rows.is_empty() {
             return Ok(data);
         }
-        let marks = read_marks(&Document::load_mem(&sel.snapshot)?, sel.page, &lines.rows)?;
+        let marks = read_marks(
+            &crate::pdf_index::load(&sel.snapshot)?,
+            sel.page,
+            &lines.rows,
+        )?;
         if !marks[..lines.selected]
             .iter()
             .any(|m| m.flags.contains(&true))

@@ -48,12 +48,20 @@ fn touches(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 fn fits(v: &Preview, r: [f32; 4]) -> bool {
-    inside(r) && r[0] >= 0. && r[1] >= 0. && r[2] <= v.points[0] && r[3] <= v.points[1]
+    let [x, y, right, top] = v.visible_bounds();
+    inside(r) && r[0] >= x && r[1] >= y && r[2] <= right && r[3] <= top
 }
 
 // Coordinate dei pixel con origine nell'angolo superiore sinistro.
 fn pixels(v: &Preview, [l, b, r, t]: [f32; 4]) -> [usize; 4] {
     let [w, h] = v.size;
+    let [x0, y0, x1, y1] = v.visible_bounds();
+    let [l, b, r, t] = match v.rotation {
+        1 => [b - y0, x1 - r, t - y0, x1 - l],
+        2 => [x1 - r, y1 - t, x1 - l, y1 - b],
+        3 => [y1 - t, l - x0, y1 - b, r - x0],
+        _ => [l - x0, b - y0, r - x0, t - y0],
+    };
     let x = w as f32 / v.points[0];
     let y = h as f32 / v.points[1];
     [
@@ -165,7 +173,7 @@ fn discover_static(v: &Preview, occupied: &mut Vec<[f32; 4]>, rows: &mut Vec<Sma
                         .iter()
                         .filter(|o| o.bounds[0] > x && o.bounds[1] < top && o.bounds[3] > y)
                         .map(|o| o.bounds[0] - 3.)
-                        .fold((x + 180.).min(v.points[0] - 8.), f32::min);
+                        .fold((x + 180.).min(v.visible_bounds()[2] - 8.), f32::min);
                     ([x, y, end, top], false, Some(label.to_owned()))
                 } else {
                     continue;
@@ -432,7 +440,7 @@ fn verify(v: &Preview, size: [usize; 2], rgba: &[u8], rows: &[SmartField]) -> Re
 impl Engine {
     pub fn recognize_fields(&self, bytes: &[u8], page: i32) -> Result<Vec<SmartField>> {
         let v = self.preview(bytes, page)?;
-        detect(&Document::load_mem(bytes)?, page, &v)
+        detect(&crate::pdf_index::load(bytes)?, page, &v)
     }
 
     pub fn fill_recognized(
@@ -442,7 +450,7 @@ impl Engine {
         rows: &[SmartField],
     ) -> Result<Snapshot> {
         let v = self.preview(bytes, page)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let expected = detect(&d, page, &v)?;
         if rows.len() != expected.len()
             || rows.iter().zip(&expected).any(|(a, b)| {
