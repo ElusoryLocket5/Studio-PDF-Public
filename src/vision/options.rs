@@ -210,7 +210,7 @@ impl Options {
 pub(crate) struct PendingArea {
     doc: u64,
     revision: u64,
-    page: i32,
+    pub(crate) page: i32,
     options: Options,
 }
 impl Studio {
@@ -235,7 +235,6 @@ impl Studio {
             });
             self.ui.draw = "ocrarea";
             self.ui.angle = 0;
-            self.ui.facing = false;
             self.ui.compare = false;
             self.selected = None;
             self.ui.dialog = None;
