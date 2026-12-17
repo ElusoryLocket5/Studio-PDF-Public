@@ -19,7 +19,7 @@ pub(super) struct Extra {
     pub opening_confirm: String,
     pub placement: Option<digital::Placement>,
     pub unavailable: String,
-    pub certificate: String,
+    pub certificate: Option<crypto::IdentityReport>,
     pub reports: Vec<crypto::SignatureVerification>,
     pub restrictions: Option<crypto::Restrictions>,
     pub owner: String,
@@ -765,15 +765,15 @@ impl Studio {
                     .as_mut()
                     .filter(|d| d.cmd == "digital")
                     .ok_or("Apri Firma digitale.")?;
-                d.extra.certificate.clear();
-                d.extra.certificate = crypto::identity_info(&crypto::SigningIdentity {
+                d.extra.certificate = None;
+                d.extra.certificate = Some(crypto::identity_report(&crypto::SigningIdentity {
                     pkcs12: d
                         .extra
                         .file
                         .clone()
                         .ok_or("Seleziona un’identità PKCS#12.")?,
                     password: d.extra.secret.clone(),
-                })?;
+                })?);
             }
             "identity" => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -781,7 +781,7 @@ impl Studio {
                     .pick_file()
                 {
                     if let Some(d) = &mut self.ui.dialog {
-                        d.extra.certificate.clear();
+                        d.extra.certificate = None;
                         d.extra.secret.clear();
                         d.extra.file = Some(path);
                     }
@@ -1080,11 +1080,14 @@ impl Studio {
                     page: self.current().page as usize,
                     rect: d.extra.flags[0].then_some(d.rect),
                 };
-                let out = crypto::sign_pdf(&bytes, &identity, &options)?;
+                let expected = d.extra.certificate.as_ref();
+                let out = crypto::sign_pdf_checked(&bytes, &identity, &options, expected)?;
                 let results = crypto::verify_signatures(&out)?;
-                if !d.extra.certificate.is_empty()
-                    && results.iter().any(|r| r.signer != d.extra.certificate)
-                {
+                if expected.is_some_and(|cert| {
+                    results
+                        .iter()
+                        .any(|r| r.certificate_sha256.as_deref() != Some(cert.fingerprint()))
+                }) {
                     return Err(
                         "Il certificato è cambiato. Controlla nuovamente l’identità.".into(),
                     );

@@ -1,5 +1,9 @@
 //! Protezioni PDF AES-256 e firma CMS detached con identità PKCS#12 locale.
 //! La verifica dell'integrità non implica fiducia nel certificato o qualificazione della firma.
+#[path = "crypto_certificates.rs"]
+mod certificates;
+pub use certificates::CertificatePeriod;
+
 use crate::{Result, Snapshot};
 use lopdf::{
     content::{Content, Operation},
@@ -187,8 +191,10 @@ pub struct SignatureVerification {
     pub name: String,
     pub integrity_valid: bool,
     pub covers_entire_document: bool,
-    /// None: la catena, la revoca e l'attendibilità del certificato non sono verificate.
+    /// Catena X.509 locale alla verifica. None indica che non è stato possibile valutarla.
     pub certificate_trusted: Option<bool>,
+    pub certificate_period: Option<CertificatePeriod>,
+    pub certificate_sha256: Option<String>,
     pub signer: String,
     pub reason: String,
     pub location: String,
@@ -278,6 +284,17 @@ pub fn sign_pdf(
     identity: &SigningIdentity,
     options: &SignatureOptions,
 ) -> Result<Snapshot> {
+    sign_pdf_checked(bytes, identity, options, None)
+}
+
+/// Se l’utente ha già esaminato il certificato, controlla l’impronta sulla
+/// stessa istantanea PKCS#12 usata per la firma prima di estrarre la chiave.
+pub fn sign_pdf_checked(
+    bytes: &[u8],
+    identity: &SigningIdentity,
+    options: &SignatureOptions,
+    expected: Option<&IdentityReport>,
+) -> Result<Snapshot> {
     identity_check(identity)?;
     if [&options.name, &options.reason, &options.location]
         .iter()
@@ -305,56 +322,35 @@ pub fn sign_pdf(
         }
     }
     let work = PrivateDirectory::new()?;
-    let certificate = work.file("certificato.pem", &[])?;
+    let (bundle, certificate, chain) = public_parts(&work, identity)?;
+    // Controlla l'identità selezionata prima di estrarre la chiave e toccare il PDF.
+    // Una catena locale non confermata non vieta l'uso di un certificato autofirmato.
+    let preflight = certificates::inspect(&certificate, &chain)?;
+    if expected.is_some_and(|cert| cert.fingerprint != preflight.fingerprint) {
+        return Err("Il certificato è cambiato. Controlla nuovamente l’identità.".into());
+    }
+    preflight.period.check_before_signing()?;
     let key = work.file("chiave-cifrata.pem", &[])?;
-    let chain = work.file("catena.pem", &[])?;
     let mut random = [0; 32];
     random_bytes(&mut random)?;
     let mut temporary_password = Passphrase(hex(&random).into_bytes());
     temporary_password.0.push(b'\n');
     random.fill(0);
-    let mut input_password = identity.password.as_bytes().to_vec();
-    input_password.push(b'\n');
-    let extract = |private: bool| -> Result<()> {
-        let mut cmd = openssl();
-        cmd.arg("pkcs12")
-            .arg("-in")
-            .arg(&identity.pkcs12)
-            .arg("-passin")
-            .arg("stdin");
-        let mut input = Passphrase(input_password.clone());
-        if private {
-            input.0.extend_from_slice(&temporary_password.0);
-            cmd.arg("-nocerts")
-                .arg("-out")
-                .arg(&key)
-                .args(["-passout", "stdin"]);
-        } else {
-            cmd.arg("-clcerts")
-                .arg("-nokeys")
-                .arg("-out")
-                .arg(&certificate);
-        }
-        successful(
-            run_with_input(cmd, &input.0)?,
-            "Impossibile leggere l'identità PKCS#12: password errata o formato non supportato",
-        )?;
-        Ok(())
-    };
-    let extraction = extract(false).and_then(|_| extract(true)).and_then(|_| {
+    {
+        let mut input = Passphrase(identity.password.as_bytes().to_vec());
+        input.0.push(b'\n');
+        input.0.extend_from_slice(&temporary_password.0);
         let mut cmd = openssl();
         cmd.args(["pkcs12", "-in"])
-            .arg(&identity.pkcs12)
-            .args(["-cacerts", "-nokeys", "-passin", "stdin", "-out"])
-            .arg(&chain);
+            .arg(&bundle)
+            .args(["-passin", "stdin", "-nocerts", "-out"])
+            .arg(&key)
+            .args(["-passout", "stdin"]);
         successful(
-            run_with_input(cmd, &input_password)?,
-            "Catena dei certificati PKCS#12 non leggibile",
+            run_with_input(cmd, &input.0)?,
+            "Impossibile leggere la chiave di firma",
         )?;
-        Ok(())
-    });
-    input_password.fill(0);
-    extraction?;
+    }
 
     const CAPACITY: usize = 65536;
     const SLOT: i64 = 1111111111111111111;
@@ -471,10 +467,18 @@ pub fn sign_pdf(
     if verified.len() != 1 || !verified[0].integrity_valid || !verified[0].covers_entire_document {
         return Err("La verifica della firma appena creata non è riuscita.".into());
     }
+    if verified[0].certificate_sha256.as_deref() != Some(preflight.fingerprint.as_str())
+        || verified[0].certificate_period != Some(CertificatePeriod::Current)
+    {
+        return Err(
+            "Il certificato della firma non coincide con l’identità controllata o è scaduto."
+                .into(),
+        );
+    }
     Ok(output.into())
 }
 
-/// Verifica CMS e ByteRange. Non certifica la fiducia nella catena o la revoca.
+/// Verifica CMS e ByteRange separatamente dalla catena X.509 locale.
 pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
     let doc = crate::pdf_index::exact(bytes)?;
     let mut result = Vec::new();
@@ -502,6 +506,8 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
             integrity_valid: false,
             covers_entire_document: false,
             certificate_trusted: None,
+            certificate_period: None,
+            certificate_sha256: None,
             signer: String::new(),
             reason: declared(b"Reason"),
             location: declared(b"Location"),
@@ -515,13 +521,27 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
             _ => None,
         };
         match verify_one(bytes, dict, pos) {
-            Ok((end, signer)) => {
+            Ok((end, cert)) => {
                 let covers = end == bytes.len();
                 report.signed_bytes = end;
                 report.integrity_valid = true;
                 report.covers_entire_document = covers;
-                report.signer = signer;
-                report.detail = if covers { "Integrità della firma valida. Attendibilità, revoca e qualificazione del certificato non verificate." } else { "Firma valida sulla revisione originale; il documento contiene dati aggiunti successivamente. Attendibilità del certificato non verificata." }.into();
+                report.detail = if covers {
+                    "Il contenuto firmato coincide con la revisione attuale."
+                } else {
+                    "La verifica riguarda una revisione precedente. I dati successivi sono esclusi."
+                }
+                .into();
+                if let Some(cert) = cert {
+                    report.certificate_trusted = cert.trusted;
+                    report.certificate_period = Some(cert.period);
+                    report.certificate_sha256 = Some(cert.fingerprint);
+                    report.signer = cert.description;
+                } else {
+                    report.detail.push_str(
+                        " Certificato non identificabile in modo univoco. Catena non verificata.",
+                    );
+                }
             }
             Err(e) => {
                 report.detail = e.to_string();
@@ -532,7 +552,11 @@ pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
     Ok(result)
 }
 
-fn verify_one(bytes: &[u8], dict: &Dictionary, position: Option<usize>) -> Result<(usize, String)> {
+fn verify_one(
+    bytes: &[u8],
+    dict: &Dictionary,
+    position: Option<usize>,
+) -> Result<(usize, Option<certificates::Certificate>)> {
     let kind = dict.get(b"SubFilter")?.as_name()?;
     if kind != b"adbe.pkcs7.detached" && kind != b"ETSI.CAdES.detached" {
         return Err("Formato della firma non supportato.".into());
@@ -577,6 +601,7 @@ fn verify_one(bytes: &[u8], dict: &Dictionary, position: Option<usize>) -> Resul
     payload.extend_from_slice(&bytes[r[2]..end]);
     let payload = work.file("contenuto.bin", &payload)?;
     let signer = work.file("firmatario.pem", &[])?;
+    let chain = work.file("catena.pem", &[])?;
     let mut cmd = openssl();
     cmd.args(["cms", "-verify", "-binary", "-inform", "DER", "-in"])
         .arg(signature)
@@ -585,10 +610,13 @@ fn verify_one(bytes: &[u8], dict: &Dictionary, position: Option<usize>) -> Resul
         .arg("-noverify")
         .arg("-signer")
         .arg(&signer)
+        .arg("-certsout")
+        .arg(&chain)
         .arg("-out")
         .arg(work.0.join("verificato.bin"));
     successful(cmd.output()?, "Integrità della firma non valida")?;
-    Ok((end, certificate_output(&signer)?))
+    // L'assenza del servizio di fiducia non falsifica il risultato matematico CMS.
+    Ok((end, certificates::inspect(&signer, &chain).ok()))
 }
 
 fn identity_check(identity: &SigningIdentity) -> Result<()> {
@@ -606,54 +634,96 @@ fn identity_check(identity: &SigningIdentity) -> Result<()> {
     Ok(())
 }
 
-pub fn identity_info(identity: &SigningIdentity) -> Result<String> {
-    identity_check(identity)?;
-    let dir = PrivateDirectory::new()?;
-    let certificate = dir.file("certificato.pem", &[])?;
+fn public_parts(
+    work: &PrivateDirectory,
+    identity: &SigningIdentity,
+) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    // Un'unica istantanea privata impedisce di mescolare certificati e chiavi
+    // se il file selezionato viene sostituito durante la verifica.
+    let mut bytes = Passphrase(Vec::new());
+    File::open(&identity.pkcs12)?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes.0)?;
+    if bytes.0.len() > 16 * 1024 * 1024 {
+        return Err("Identità PKCS#12 troppo grande.".into());
+    }
+    let bundle = work.file("identita.p12", &bytes.0)?;
+    let certificate = work.file("certificato.pem", &[])?;
+    let chain = work.file("catena.pem", &[])?;
     let mut input = Passphrase(identity.password.as_bytes().to_vec());
     input.0.push(b'\n');
-    let mut cmd = openssl();
-    cmd.args(["pkcs12", "-in"])
-        .arg(&identity.pkcs12)
-        .args(["-passin", "stdin", "-clcerts", "-nokeys", "-out"])
-        .arg(&certificate);
-    successful(
-        run_with_input(cmd, &input.0)?,
-        "Certificato o password PKCS#12 non validi",
-    )?;
-    certificate_output(&certificate)
+    for (selector, output) in [("-clcerts", &certificate), ("-cacerts", &chain)] {
+        let mut cmd = openssl();
+        cmd.args(["pkcs12", "-in"])
+            .arg(&bundle)
+            .args(["-passin", "stdin", selector, "-nokeys", "-out"])
+            .arg(output);
+        successful(
+            run_with_input(cmd, &input.0)?,
+            "Certificato o password PKCS#12 non validi",
+        )?;
+    }
+    Ok((bundle, certificate, chain))
 }
 
-fn certificate_output(signer: &std::path::Path) -> Result<String> {
-    let mut cmd = openssl();
-    cmd.args(["x509", "-in"]).arg(signer).args([
-        "-noout",
-        "-subject",
-        "-issuer",
-        "-serial",
-        "-dates",
-        "-sha256",
-        "-fingerprint",
-    ]);
-    let output = successful(cmd.output()?, "Certificato del firmatario non leggibile")?;
-    let value = String::from_utf8_lossy(&output.stdout);
-    let lines = value
-        .lines()
-        .map(|line| {
-            let (key, value) = line.split_once('=').unwrap_or(("", line));
-            let label = match key.trim() {
-                "subject" => "Intestatario",
-                "issuer" => "Emittente",
-                "serial" => "Numero di serie",
-                "notBefore" => "Valido dal",
-                "notAfter" => "Valido fino al",
-                s if s.to_ascii_lowercase().contains("fingerprint") => "Impronta SHA-256",
-                other => other,
-            };
-            format!("{label} · {}", value.trim())
-        })
-        .collect::<Vec<_>>();
-    Ok(lines.join("\n"))
+/// L’esito della fiducia locale può cambiare senza che cambi l’identità.
+/// L’impronta è distinta dal testo mostrato nel pannello e negli appunti.
+pub struct IdentityReport {
+    pub description: String,
+    fingerprint: String,
+}
+impl IdentityReport {
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+}
+
+pub fn identity_report(identity: &SigningIdentity) -> Result<IdentityReport> {
+    identity_check(identity)?;
+    let dir = PrivateDirectory::new()?;
+    let (_, certificate, chain) = public_parts(&dir, identity)?;
+    let cert = certificates::inspect(&certificate, &chain)?;
+    Ok(IdentityReport {
+        description: cert.description,
+        fingerprint: cert.fingerprint,
+    })
+}
+
+pub fn identity_info(identity: &SigningIdentity) -> Result<String> {
+    Ok(identity_report(identity)?.description)
+}
+
+pub const CERTIFICATE_LIMITS: &str =
+    "Verifica locale alla data attuale. Revoca, marca temporale e qualifica della firma non accertate.";
+
+impl SignatureVerification {
+    pub fn status(&self) -> &'static str {
+        if !self.integrity_valid {
+            "Integrità non verificata"
+        } else if !self.covers_entire_document {
+            "Integrità valida solo sulla revisione firmata"
+        } else {
+            "Integrità valida su tutto il documento"
+        }
+    }
+
+    /// Solo risultati e dati pubblici del certificato, senza percorsi o contenuto del PDF.
+    pub fn summary(&self) -> String {
+        let mut text = self.status().to_owned();
+        if self.integrity_valid {
+            text.push_str(&format!(
+                "\n{}\nRevisione firmata di {} byte",
+                self.detail, self.signed_bytes
+            ));
+            if !self.signer.is_empty() {
+                text.push('\n');
+                text.push_str(&self.signer);
+            }
+        }
+        text.push('\n');
+        text.push_str(CERTIFICATE_LIMITS);
+        text
+    }
 }
 
 pub(crate) fn unsigned_document(bytes: &[u8]) -> Result<Document> {
