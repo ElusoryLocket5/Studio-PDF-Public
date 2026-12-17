@@ -499,6 +499,26 @@ impl Engine {
         cancel: &std::sync::atomic::AtomicBool,
         password: &str,
     ) -> Result<(Preview, Option<ReadAccess>)> {
+        self.first_preview(bytes, cancel, password, None)
+    }
+
+    pub fn opening_reader(
+        &self,
+        bytes: &Snapshot,
+        cancel: &std::sync::atomic::AtomicBool,
+        password: &str,
+        reader: &worker::PageReader,
+    ) -> Result<(Preview, Option<ReadAccess>)> {
+        self.first_preview(bytes, cancel, password, Some((bytes, reader)))
+    }
+
+    fn first_preview(
+        &self,
+        bytes: &[u8],
+        cancel: &std::sync::atomic::AtomicBool,
+        password: &str,
+        reuse: Option<(&Snapshot, &worker::PageReader)>,
+    ) -> Result<(Preview, Option<ReadAccess>)> {
         use sha2::{Digest, Sha256};
         if password.contains('\0') || password.len() > 4096 {
             return Err("Password non valida.".into());
@@ -514,7 +534,18 @@ impl Engine {
         let mut p = if let Some(mut worker) =
             worker::Session::with_password(self, bytes, Some(cancel), supplied)?
         {
-            worker.preview(0, false)?.0
+            let first = worker.preview(0, false)?.0;
+            check()?;
+            if supplied.is_none()
+                && self.1.borrow().is_empty()
+                && !first.encrypted
+                && first.pages > 1
+            {
+                if let Some((snapshot, reader)) = reuse {
+                    reader.park(snapshot, worker);
+                }
+            }
+            first
         } else {
             let doc = self.open_with_password(bytes, supplied)?;
             Self::preview_page(&doc, bytes, 0)?
@@ -548,6 +579,15 @@ impl Engine {
     }
 
     fn preview_page(doc: &PdfDocument<'_>, bytes: &[u8], page: i32) -> Result<Preview> {
+        Self::preview_indexed(doc, &pdf_index::Inspection::new(bytes), page)
+    }
+
+    fn preview_indexed(
+        doc: &PdfDocument<'_>,
+        source_index: &pdf_index::Inspection<'_>,
+        page: i32,
+    ) -> Result<Preview> {
+        let bytes = source_index.bytes();
         let pages = doc.pages().len();
         if !(0..pages).contains(&page) {
             return Err("Pagina assente.".into());
@@ -623,7 +663,13 @@ impl Engine {
                                                     text_stream::Spacing::possible(&source.chars())
                                                 })
                                         {
-                                            spacing.restore(bytes, page, &p, index, observed)
+                                            spacing.restore_from(
+                                                source_index,
+                                                page,
+                                                &p,
+                                                index,
+                                                observed,
+                                            )
                                         } else {
                                             observed
                                         }

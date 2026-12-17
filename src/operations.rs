@@ -226,16 +226,22 @@ pub(crate) fn page_unit(doc: &lopdf::Document, id: lopdf::ObjectId) -> f32 {
 }
 
 fn units(bytes: &[u8]) -> Vec<f32> {
-    if !bytes
+    inspected_units(&crate::pdf_index::Inspection::new(bytes))
+}
+
+pub(super) fn inspected_units(source: &crate::pdf_index::Inspection<'_>) -> Vec<f32> {
+    if !source
+        .bytes()
         .split(|&b| b == b'/')
         .any(|s| s.starts_with(b"UserUnit") || s.starts_with(b"ObjStm"))
     {
         return vec![];
     }
-    let Ok(doc) = crate::pdf_index::inspect_only(bytes, None) else {
-        return vec![];
-    };
-    doc.page_iter().map(|id| page_unit(&doc, id)).collect()
+    source
+        .with_document(None, |doc| {
+            Ok(doc.page_iter().map(|id| page_unit(doc, id)).collect())
+        })
+        .unwrap_or_default()
 }
 
 impl Engine {
@@ -267,8 +273,10 @@ impl Engine {
         if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
             return worker.sizes();
         }
-        let units = units(bytes);
-        let doc = self.open(bytes)?;
+        Self::open_page_sizes(&self.open(bytes)?, &units(bytes))
+    }
+
+    pub(super) fn open_page_sizes(doc: &PdfDocument<'_>, units: &[f32]) -> Result<Vec<[f32; 2]>> {
         Ok(doc
             .pages()
             .page_sizes()?
@@ -369,11 +377,30 @@ impl Engine {
         &self,
         bytes: &[u8],
         pages: impl IntoIterator<Item = (i32, i32)>,
+        deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
+    ) -> Result<()> {
+        let mut worker = worker::Session::start(self, bytes, None)?;
+        self.render_strip_with(
+            worker.as_mut(),
+            bytes,
+            &mut pages.into_iter().peekable(),
+            deliver,
+        )
+    }
+
+    pub(super) fn render_strip_with(
+        &self,
+        worker: Option<&mut worker::Session<'_>>,
+        bytes: &[u8],
+        pages: &mut std::iter::Peekable<impl Iterator<Item = (i32, i32)>>,
         mut deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
     ) -> Result<()> {
-        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
-            for (page, width) in pages {
+        if let Some(worker) = worker {
+            // Advance only after a complete frame. A clean reader can resume
+            // the interrupted page without emitting previous sheets twice.
+            while let Some(&(page, width)) = pages.peek() {
                 let image = worker.render(page, width)?;
+                pages.next();
                 if !deliver(page, Some(image)) {
                     break;
                 }
@@ -1092,11 +1119,27 @@ impl Engine {
         page: i32,
         items: &[Item],
     ) -> Result<Vec<text_fragments::FragmentLine>> {
+        self.fragment_lines_in(bytes, page, items, None)
+    }
+
+    pub(super) fn fragment_lines_in<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        page: i32,
+        items: &[Item],
+        opened: Option<&PdfDocument<'a>>,
+    ) -> Result<Vec<text_fragments::FragmentLine>> {
         let mut lines = text_fragments::lines(items);
         if lines.is_empty() {
             return Ok(lines);
         }
-        let doc = self.open(bytes)?;
+        let local;
+        let doc = if let Some(doc) = opened {
+            doc
+        } else {
+            local = self.open(bytes)?;
+            &local
+        };
         let p = doc.pages().get(page)?;
         if p.objects().len() != items.len() {
             return Ok(vec![]);

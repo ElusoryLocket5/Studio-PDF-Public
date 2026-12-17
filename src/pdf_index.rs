@@ -53,18 +53,67 @@ pub(super) fn payload<'a>(
         .ok_or_else(|| "PDF non valido.".into())
 }
 
-pub(super) fn inspect_only(bytes: &[u8], page: Option<i32>) -> crate::Result<Document> {
-    crate::pdf_depth::before_pdfium(bytes)?;
-    let (mut doc, input) = parse_structure(bytes)?;
-    if let (Some(page), Some(input)) = (page, input) {
-        read_text_resources(&mut doc, input, page)?;
-    }
-    Ok(doc)
+// Tied to a single immutable slice for its entire lifetime. Only the
+// deferred index can be reused. A full, repaired or encrypted document
+// never stays here after the callback, nor do the streams of past pages.
+pub(super) struct Inspection<'a> {
+    bytes: &'a [u8],
+    deferred: std::cell::Cell<Option<(Document, &'a [u8])>>,
 }
+
+impl<'a> Inspection<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            deferred: Default::default(),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    pub(super) fn with_document<T>(
+        &self,
+        page: Option<i32>,
+        read: impl FnOnce(&Document) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        let (mut doc, input) = match self.deferred.take() {
+            Some(snapshot) => snapshot,
+            None => {
+                crate::pdf_depth::before_pdfium(self.bytes)?;
+                let (doc, input) = parse_structure(self.bytes)?;
+                let Some(input) = input else {
+                    return read(&doc);
+                };
+                (doc, input)
+            }
+        };
+        // Any error during materialization or use drops the whole index.
+        let loaded = match page {
+            Some(page) => read_text_resources(&mut doc, input, page)?,
+            None => vec![],
+        };
+        let value = read(&doc)?;
+        for (id, offset, previous) in loaded {
+            let stream = doc.get_object_mut(id)?.as_stream_mut()?;
+            stream.content = previous;
+            stream.start_position = Some(offset);
+        }
+        self.deferred.set(Some((doc, input)));
+        Ok(value)
+    }
+}
+
+type LoadedStream = (lopdf::ObjectId, usize, Vec<u8>);
 
 // Text spacing requires only this page's operators and character maps.
 // Do not load other pages, photos, attachment data or font programs.
-fn read_text_resources(doc: &mut Document, input: &[u8], page: i32) -> crate::Result<()> {
+fn read_text_resources(
+    doc: &mut Document,
+    input: &[u8],
+    page: i32,
+) -> crate::Result<Vec<LoadedStream>> {
     let id = crate::structure::page_id(doc, page)?;
     let mut ids = std::collections::BTreeSet::new();
     for stream in crate::overlays::streams(doc, id)? {
@@ -82,19 +131,20 @@ fn read_text_resources(doc: &mut Document, input: &[u8], page: i32) -> crate::Re
         }
     }
     let mut left = 64usize << 20;
+    let mut loaded = Vec::new();
     for id in ids {
         let stream = doc.get_object(id)?.as_stream()?;
-        if stream.start_position.is_none() {
+        let Some(offset) = stream.start_position else {
             continue;
-        }
+        };
         let data = payload(doc, Some(input), stream)?;
         left = left.checked_sub(data.len()).ok_or("PDF non valido.")?;
         let data = data.to_vec();
         let stream = doc.get_object_mut(id)?.as_stream_mut()?;
-        stream.content = data;
+        loaded.push((id, offset, std::mem::replace(&mut stream.content, data)));
         stream.start_position = None;
     }
-    Ok(())
+    Ok(loaded)
 }
 
 pub(crate) fn exact(bytes: &[u8]) -> crate::Result<Document> {
@@ -288,6 +338,38 @@ mod tests {
                 matches!(parse(&bytes)?.get_object(image)?,Object::Stream(s) if s.content.len()==4096)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_index_releases_text_streams_and_discards_failed_reads() -> crate::Result<()> {
+        use lopdf::{dictionary, Stream};
+        let mut doc = Document::load_mem(include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+        let first = doc.get_pages()[&1];
+        let content = b"q 0.1 0.2 0.3 rg 2 3 4 5 re f Q";
+        let data = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
+        doc.get_dictionary_mut(first)?.set("Contents", data);
+        let mut bytes = vec![];
+        doc.save_to(&mut bytes)?;
+        // Use the deferred representation of a large PDF without a large fixture.
+        let (indexed, input) = index(&bytes)?;
+        let cache = Inspection::new(&bytes);
+        cache.deferred.set(Some((indexed, input.ok_or("index")?)));
+        for _ in 0..2 {
+            cache.with_document(Some(0), |d| {
+                assert_eq!(d.get_object(data)?.as_stream()?.content, content);
+                Ok(())
+            })?;
+            cache.with_document(None, |d| {
+                let stream = d.get_object(data)?.as_stream()?;
+                assert!(stream.content.is_empty());
+                assert!(stream.start_position.is_some());
+                Ok(())
+            })?;
+        }
+        let failure = cache.with_document(Some(0), |_| Err::<(), _>("test".into()));
+        assert!(failure.is_err());
+        assert!(cache.deferred.take().is_none());
         Ok(())
     }
 

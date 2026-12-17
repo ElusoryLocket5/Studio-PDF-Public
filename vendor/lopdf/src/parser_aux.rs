@@ -17,6 +17,12 @@ use std::{
 };
 
 impl Content<Vec<Operation>> {
+    /// Decode operations, retaining only those needed for read-only inspection.
+    pub fn decode_filtered(data: &[u8], keep: impl Fn(&Operation) -> bool) -> Result<Self> {
+        parser::filtered_content(ParserInput::new_extra(data, "content operations"), keep)
+            .ok_or(ParseError::InvalidContentStream.into())
+    }
+
     /// Decode content operations.
     pub fn decode(data: &[u8]) -> Result<Self> {
         parser::content(ParserInput::new_extra(data, "content operations"))

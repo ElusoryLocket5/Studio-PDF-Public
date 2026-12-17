@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.8.3 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-283"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.8.3"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.4/Studio-PDF-2.8.4-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.8.4 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-284"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.8.4"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.4/Studio-PDF-2.8.4-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.4/Studio-PDF-2.8.4.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Switch to English.** Choose **Studio PDF → Impostazioni… → Aspetto → English**. System dialogs follow macOS language settings.
@@ -57,11 +57,11 @@ Switch under **Studio PDF → Settings… → Appearance**. Both styles put the 
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 2.8.3
+## What's new in 2.8.4
 
-- Large PDF catalogs open faster and use less memory. The reader loads data for the current page as needed.
-- In horizontal and vertical scrolling views, visible pages load together. Scroll with the mouse or trackpad to continue reading. The bottom page arrows are hidden in both views.
-- Drag a picture, text, logo, compatible group or handwritten signature onto another visible page. Release over the page to move the selection, or over the gray margin to keep it on its original page. Press ⌘Z to undo the move on both pages.
+- Large PDFs scroll more smoothly in both directions. Studio PDF loads visible pages first and reuses the open document as you scroll.
+- When you go back, recent previews and editable pages can appear from memory. The cache has separate size limits for each and clears when the document changes.
+- Pages with thousands of vector paths use less memory during analysis. You can see the page while Studio PDF prepares its editing tools.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

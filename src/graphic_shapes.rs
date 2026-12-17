@@ -36,7 +36,13 @@ impl Hit {
     }
 }
 
+pub(crate) const MAX_VERTICES: usize = 2_097_152;
+
 impl Graphic {
+    pub(crate) fn contour_mut(&mut self) -> Option<&mut Vec<[f32; 2]>> {
+        self.hit.as_mut().map(|hit| &mut hit.points)
+    }
+
     pub fn hit_test(&self, p: [f32; 2], tolerance: f32) -> bool {
         let [l, b, r, t] = self.bounds;
         let s = if self.hit.is_some() { tolerance } else { 0. };
@@ -358,7 +364,7 @@ pub(super) fn append(page: &PdfPage<'_>, items: &[Item], out: &mut Vec<Graphic>)
     // A dense CAD sheet can contain tens of thousands of short lines.
     // Charge for actual contour complexity as well as native object lookups.
     let mut left = 65_536;
-    let mut vertices = 2_097_152_usize;
+    let mut vertices = MAX_VERTICES;
     for (i, item) in items.iter().enumerate() {
         if left == 0 {
             break;

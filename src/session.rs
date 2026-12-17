@@ -228,6 +228,7 @@ impl SavedLayout {
             };
             studio.ui.continuous = continuous::Reader::new(
                 &studio.engine,
+                &studio.ui.page_cache.reader,
                 studio.current().history.current(),
                 name,
                 self.upright,

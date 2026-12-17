@@ -2,7 +2,7 @@
 use super::*;
 #[path = "graphic_shapes.rs"]
 mod shapes;
-pub(super) use shapes::{curve_bounds, Hit};
+pub(super) use shapes::{curve_bounds, Hit, MAX_VERTICES};
 
 type Bounds = [f32; 4];
 

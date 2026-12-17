@@ -71,7 +71,12 @@ pub(super) fn read_pdf(path: &Path) -> Result<Snapshot> {
 
 enum Loaded {
     Locked(Snapshot),
-    Ready(Snapshot, Box<View>, Option<ReadAccess>),
+    Ready(
+        Snapshot,
+        Box<View>,
+        Option<ReadAccess>,
+        studio_pdf::worker::PageReader,
+    ),
 }
 
 struct Failure(String, Option<Incident>);
@@ -88,10 +93,12 @@ fn prepare(ctx: &Context, path: &Path, source: Source, progress: &Progress) -> R
         Source::File => (progress.snapshot(path)?, String::new()),
         Source::Retry(snapshot, password) => (snapshot, password),
     };
+    let pages = studio_pdf::worker::PageReader::default();
     let preview = (|| {
         progress.check()?;
         let reader = Engine::load(&library()?)?;
-        let (preview, access) = reader.opening_preview(&bytes, &progress.cancel, &password)?;
+        let (preview, access) =
+            reader.opening_reader(&bytes, &progress.cancel, &password, &pages)?;
         progress.check()?;
         // As in the continuous view, convert the bitmap and compile the
         // interactive page before notifying the main thread.
@@ -100,7 +107,7 @@ fn prepare(ctx: &Context, path: &Path, source: Source, progress: &Progress) -> R
     })();
     workflows::clear_secret(&mut password);
     match preview {
-        Ok((first, access)) => Ok(Loaded::Ready(bytes, Box::new(first), access)),
+        Ok((first, access)) => Ok(Loaded::Ready(bytes, Box::new(first), access, pages)),
         Err(e) if e.is::<studio_pdf::worker::Locked>() => Ok(Loaded::Locked(bytes)),
         Err(e) => Err(e),
     }
@@ -235,13 +242,14 @@ impl Studio {
                 }
                 Ok(())
             }
-            Ok(Loaded::Ready(bytes, view, access)) => {
+            Ok(Loaded::Ready(bytes, view, access, pages)) => {
                 let mut doc = Document::new(&name, bytes);
                 doc.path = Some(job.path.clone());
                 if let Some(access) = access {
                     access.attach(&self.engine);
                 }
                 self.adopt_document(doc, *view);
+                self.ui.page_cache.reader = pages;
                 self.remember(job.path.clone());
                 if let Some(cmd) = job.convert {
                     self.command(ctx, cmd)?;

@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.4
+
+**English**
+
+- Large PDFs scroll more smoothly in both directions. Studio PDF loads visible pages first and reuses the open document as you scroll.
+- When you go back, recent previews and editable pages can appear from memory. The cache has separate size limits for each and clears when the document changes.
+- Pages with thousands of vector paths use less memory during analysis. You can see the page while Studio PDF prepares its editing tools.
+
+**Italiano**
+
+- Lo scorrimento verticale e orizzontale è più fluido nei PDF pesanti. Studio PDF carica prima le pagine visibili e riutilizza il documento già aperto.
+- Quando torni indietro, puoi rivedere le anteprime e le pagine modificabili conservate in memoria. L’app limita lo spazio dedicato a ciascuna e scarta le copie quando il documento cambia.
+- Le pagine con migliaia di tracciati vettoriali richiedono meno memoria durante l’analisi. Puoi leggerle mentre Studio PDF prepara gli strumenti di modifica.
+
 ## 2.8.3
 
 **English**

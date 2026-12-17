@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.8.3   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.4   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.4
+
+Lo scorrimento verticale e orizzontale è più fluido nei PDF pesanti. Studio PDF carica prima le pagine visibili e riutilizza il documento già aperto.
+
+Quando torni indietro, puoi rivedere le anteprime e le pagine modificabili conservate in memoria. L’app limita lo spazio dedicato a ciascuna e scarta le copie quando il documento cambia.
+
+Le pagine con migliaia di tracciati vettoriali richiedono meno memoria durante l’analisi. Puoi leggerle mentre Studio PDF prepara gli strumenti di modifica.
 
 NOVITÀ DELLA VERSIONE 2.8.3
 

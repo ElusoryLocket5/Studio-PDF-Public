@@ -219,13 +219,17 @@ impl Studio {
             .as_ref()
             .map(|_| self.current().history.current().clone());
         self.ui.thumbs.reset(source.as_ref());
+        self.ui
+            .page_cache
+            .bind(self.docs.get(self.active).filter(|_| source.is_some()));
         // Una nuova revisione conserva la disposizione ma invalida le anteprime.
         if self.ui.layout_document == Some(self.current().id) {
-            if let Err(e) =
-                self.ui
-                    .continuous
-                    .rebind(&self.engine, source.as_ref(), self.ui.upright)
-            {
+            if let Err(e) = self.ui.continuous.rebind(
+                &self.engine,
+                &self.ui.page_cache.reader,
+                source.as_ref(),
+                self.ui.upright,
+            ) {
                 self.ui.continuous = Default::default();
                 self.status = e.to_string();
                 self.error = true;
@@ -236,9 +240,6 @@ impl Studio {
             self.ui.layout_document = Some(self.current().id);
             self.start_spread();
         }
-        self.ui
-            .page_cache
-            .bind(self.docs.get(self.active).filter(|_| source.is_some()));
         self.ui.partner = None;
         self.ui.draw = "";
         self.ui.selected_text = None;
@@ -693,8 +694,13 @@ impl Studio {
                     } else {
                         "continuous-horizontal"
                     };
-                    self.ui.continuous =
-                        continuous::Reader::new(&self.engine, &bytes, name, upright)?;
+                    self.ui.continuous = continuous::Reader::new(
+                        &self.engine,
+                        &self.ui.page_cache.reader,
+                        &bytes,
+                        name,
+                        upright,
+                    )?;
                 }
                 self.ui.upright = upright;
                 self.ui.angle = 0;
@@ -709,7 +715,13 @@ impl Studio {
                 .into();
             }
             "continuous-vertical" | "continuous-horizontal" => {
-                let reader = continuous::Reader::new(&self.engine, &bytes, c, self.ui.upright)?;
+                let reader = continuous::Reader::new(
+                    &self.engine,
+                    &self.ui.page_cache.reader,
+                    &bytes,
+                    c,
+                    self.ui.upright,
+                )?;
                 self.ui.home = false;
                 self.ui.angle = 0;
                 self.ui.facing = false;

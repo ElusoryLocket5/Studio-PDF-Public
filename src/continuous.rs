@@ -2,7 +2,7 @@
 //! sola geometria. Le anteprime e gli oggetti della nuova pagina centrale
 //! vengono preparati fuori dal ciclo di disegno.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -10,9 +10,15 @@ use std::sync::{
     Weak,
 };
 use std::time::Duration;
+use studio_pdf::worker::PageReader;
 
 const GAP: f32 = 20.;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+// Full-resolution editing views have a separate budget. Keep small
+// previews on either side of the viewport, evicting least recently used
+// sheets before they can take any space needed by the visible ones.
+const RECENT_BYTES: usize = 32 * 1024 * 1024;
+const RECENT_PAGES: usize = 24;
 const QUIET: f64 = 0.10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -35,6 +41,7 @@ pub(super) struct Reader {
     idle_after: f64,
     following: bool,
     visible: BTreeMap<usize, Option<TextureHandle>>,
+    recent: VecDeque<(usize, TextureHandle)>,
     pending: Option<Pending>,
     failed_page: Option<usize>,
 }
@@ -79,6 +86,7 @@ impl Job {
         ctx: &Context,
         bytes: &Snapshot,
         access: Option<&studio_pdf::ReadAccess>,
+        reader: &PageReader,
     ) -> Option<Pending> {
         let busy = ctx.data_mut(|d| {
             d.get_temp_mut_or_default::<Arc<AtomicBool>>(Id::new("lettore-continuo-occupato"))
@@ -89,6 +97,7 @@ impl Job {
             return None;
         }
         let guard = Busy(busy);
+        let reader = reader.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let access = access.cloned();
         let data = bytes.clone();
@@ -106,7 +115,7 @@ impl Job {
                             let requests = std::iter::once((page as i32, width))
                                 .chain(following.iter().copied());
                             let mut next = following.iter();
-                            engine.render_strip(&data, requests, |_, image| {
+                            reader.render_strip(&engine, &data, requests, |_, image| {
                                 let raster = image.filter(|im| im.len() <= MAX_BYTES).map(|im| {
                                     ColorImage::from_rgba_unmultiplied(
                                         [im.width() as usize, im.height() as usize],
@@ -120,7 +129,7 @@ impl Job {
                             })?;
                         }
                         Job::Activate(page) => {
-                            let preview = engine.preview(&data, page as i32)?;
+                            let preview = reader.preview(&engine, &data, page as i32)?;
                             let view =
                                 View::from_preview(&context, &engine, &data, page as i32, preview);
                             let _ = tx.send(Output::Activate(Box::new(view)));
@@ -143,6 +152,7 @@ impl Job {
 impl Reader {
     pub(super) fn new(
         engine: &Engine,
+        reader_pool: &PageReader,
         bytes: &Snapshot,
         command: &str,
         upright: bool,
@@ -165,7 +175,7 @@ impl Reader {
         } else {
             Vec::new()
         };
-        for (index, mut size) in engine.page_sizes(bytes)?.into_iter().enumerate() {
+        for (index, mut size) in reader_pool.sizes(engine, bytes)?.into_iter().enumerate() {
             let turn = (4 - turns.get(index).copied().unwrap_or_default()) % 4;
             if turn % 2 == 1 {
                 size.swap(0, 1);
@@ -212,6 +222,7 @@ impl Reader {
     pub(super) fn rebind(
         &mut self,
         engine: &Engine,
+        reader_pool: &PageReader,
         source: Option<&Snapshot>,
         upright: bool,
     ) -> Result<()> {
@@ -228,10 +239,60 @@ impl Reader {
                 Flow::Horizontal => "continuous-horizontal",
                 Flow::Vertical => "continuous-vertical",
             };
-            *self = Self::new(engine, bytes, command, upright)?;
+            *self = Self::new(engine, reader_pool, bytes, command, upright)?;
             self.expected = expected.filter(|i| *i < self.pages.len());
         }
         Ok(())
+    }
+
+    fn remember(&mut self, page: usize, texture: TextureHandle) {
+        let size = texture.byte_size();
+        if size == 0 || size > RECENT_BYTES {
+            return;
+        }
+        self.recent.retain(|(index, _)| *index != page);
+        while self.recent.len() >= RECENT_PAGES
+            || self
+                .recent
+                .iter()
+                .map(|(_, t)| t.byte_size())
+                .sum::<usize>()
+                + size
+                > RECENT_BYTES
+        {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((page, texture));
+    }
+
+    fn set_window(&mut self, range: Range<usize>, retain: bool, full: impl Fn(usize) -> bool) {
+        if !retain {
+            self.recent.clear();
+        }
+        let mut retired = Vec::new();
+        self.visible.retain(|i, entry| {
+            if range.contains(i) && !full(*i) {
+                return true;
+            }
+            if retain {
+                if let Some(texture) = entry.take() {
+                    retired.push((*i, texture));
+                }
+            }
+            false
+        });
+        // Promote the returning pages before the outgoing ones can evict
+        // them. A cached image is immediately usable at any zoom level.
+        for n in (0..self.recent.len()).rev() {
+            let (page, texture) = &self.recent[n];
+            if range.contains(page) && !full(*page) && self.room(*page, texture.byte_size()) {
+                let (i, t) = self.recent.remove(n).unwrap();
+                self.visible.insert(i, Some(t));
+            }
+        }
+        for (page, texture) in retired {
+            self.remember(page, texture);
+        }
     }
 
     fn collect(
@@ -240,12 +301,14 @@ impl Reader {
         range: Range<usize>,
         current: usize,
         active: usize,
-    ) -> Option<View> {
+    ) -> Option<(usize, View)> {
         let pending = self.pending.take()?;
         match pending.rx.try_recv() {
             Ok(Output::Activate(view)) => {
-                if matches!(pending.job, Job::Activate(page) if page == current && page != active) {
-                    return Some(*view);
+                if let Job::Activate(page) = pending.job {
+                    if page != active {
+                        return Some((page, *view));
+                    }
                 }
             }
             Ok(Output::Raster(image, next)) => {
@@ -313,10 +376,10 @@ impl Reader {
         &self,
         range: Range<usize>,
         shown: Range<usize>,
-        active: usize,
-        current: usize,
+        (active, current): (usize, usize),
         density: f32,
         refine: bool,
+        ready: impl Fn(usize) -> bool,
     ) -> Vec<(i32, i32)> {
         // Anche la pagina più alta è limitata a tre volte la larghezza.
         // Se cresce il numero di fogli visibili, sostituire prima le
@@ -325,7 +388,7 @@ impl Reader {
         let free = MAX_BYTES - self.bytes_used();
         let limit = ((per_page / 12) as f32).sqrt().clamp(16., 1400.);
         let mut jobs: Vec<_> = range
-            .filter(|&i| i != active)
+            .filter(|&i| i != active && !ready(i))
             .filter_map(|i| {
                 let p = &self.pages[i];
                 let width = p.points[usize::from(p.turn % 2)];
@@ -516,17 +579,7 @@ impl Studio {
                 if index == active {
                     continue;
                 }
-                let revision = self.current().revision;
-                let prior = self.view.as_ref().map(|v| v.texture.clone());
                 if self.activate_visible_page(ui, index as i32, rect) {
-                    if self.current().revision == revision {
-                        let reader = &mut self.ui.continuous;
-                        reader.visible.remove(&index);
-                        if let Some(texture) = prior.filter(|t| reader.room(active, t.byte_size()))
-                        {
-                            reader.visible.insert(active, Some(texture));
-                        }
-                    }
                     active = index;
                     clicked = true;
                     break;
@@ -577,10 +630,23 @@ impl Studio {
             && !Popup::is_any_open(ui.ctx());
         let doc = &self.docs[self.active];
         let range = first.saturating_sub(1)..(limit + 1).min(reader.pages.len());
-        reader
-            .visible
-            .retain(|i, _| *i != active && range.contains(i));
-        let prepared = reader.collect(ui.ctx(), range.clone(), current, active);
+        let retain = self
+            .view
+            .as_ref()
+            .is_some_and(|v| !v.read_only && !v.encrypted);
+        reader.set_window(range.clone(), retain, |i| {
+            i == active || self.ui.page_cache.ready(doc, i as i32)
+        });
+        let mut prepared = None;
+        if let Some((page, view)) = reader.collect(ui.ctx(), range.clone(), current, active) {
+            if page == current && auto && now >= reader.idle_after {
+                prepared = Some(view);
+            } else {
+                // A late preview still belongs to this snapshot. Never let
+                // it move the focus back to a sheet the user has passed.
+                self.ui.page_cache.remember(page as i32, view);
+            }
+        }
         if reader.failed_page != Some(current) {
             reader.failed_page = None;
         }
@@ -595,14 +661,9 @@ impl Studio {
                 reader.following = false;
                 reader.expected = Some(current);
                 *action = Some(Action::Page(current as i32));
-                if range.contains(&active) {
-                    if let Some(v) = &self.view {
-                        if reader.room(active, v.texture.byte_size()) {
-                            reader.visible.insert(active, Some(v.texture.clone()));
-                        }
-                    }
-                }
-            } else if reader.failed_page.is_none() {
+            } else if reader.failed_page.is_none() && reader.visible.contains_key(&current) {
+                // Put a lightweight image on screen before extracting all
+                // editable objects. A failed raster still gets a full retry.
                 job = Some(Job::Activate(current));
             }
         }
@@ -613,10 +674,10 @@ impl Studio {
                     .raster_jobs(
                         range,
                         first..limit,
-                        active,
-                        current,
+                        (active, current),
                         layout.scale * ui.pixels_per_point(),
                         now >= reader.idle_after,
+                        |i| self.ui.page_cache.ready(doc, i as i32),
                     )
                     .into_iter();
                 job = batch
@@ -625,7 +686,13 @@ impl Studio {
                 following.extend(batch);
             }
             if let Some(job) = job {
-                reader.pending = job.start(following, ui.ctx(), &bytes, reader.access.as_ref());
+                reader.pending = job.start(
+                    following,
+                    ui.ctx(),
+                    &bytes,
+                    reader.access.as_ref(),
+                    &self.ui.page_cache.reader,
+                );
             }
         }
         let page = &reader.pages[active];
@@ -636,7 +703,13 @@ impl Studio {
             if i == active || !ui.is_rect_visible(rect) {
                 continue;
             }
-            if let Some(Some(texture)) = reader.visible.get(&i) {
+            let texture = self
+                .ui
+                .page_cache
+                .view(doc, i as i32)
+                .map(|v| &v.texture)
+                .or_else(|| reader.visible.get(&i).and_then(Option::as_ref));
+            if let Some(texture) = texture {
                 sheet::paper(ui.painter(), rect, texture, reader.pages[i].turn);
                 Canvas {
                     origin: Vec2::ZERO,
@@ -672,6 +745,58 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn recent_previews_survive_a_round_trip_and_leave_room_for_the_viewport() {
+        let ctx = Context::default();
+        let texture = ctx.load_texture(
+            "Prova",
+            ColorImage::filled([1024, 1024], WHITE),
+            TextureOptions::LINEAR,
+        );
+        let mut reader = Reader::default();
+        for index in 0..15 {
+            reader.pages.push(PageBox {
+                index,
+                turn: 0,
+                points: vec2(612., 792.),
+                offset: 792. * index as f32,
+            });
+        }
+        // A texture is either visible or in the recent list, never charged
+        // to both budgets. Use the same handle to keep the test lightweight.
+        for page in 1..=12 {
+            reader.set_window(page..page + 1, true, |_| false);
+            reader.visible.insert(page, Some(texture.clone()));
+        }
+        assert_eq!(reader.recent.len(), RECENT_BYTES / texture.byte_size());
+        assert_eq!(reader.recent.front().unwrap().0, 4);
+        reader.set_window(4..7, true, |_| false);
+        assert!(reader
+            .raster_jobs(4..7, 4..7, (0, 5), 1., true, |_| false)
+            .is_empty());
+        assert_eq!(reader.visible[&4].as_ref().unwrap().id(), texture.id());
+        assert!(reader.recent.iter().all(|(i, _)| !(4..7).contains(i)));
+        // A detailed view supersedes the lightweight image without blocking
+        // a new raster, even when scrolling back through the same range.
+        reader.set_window(4..7, true, |i| i == 5);
+        assert!(!reader.visible.contains_key(&5));
+        assert!(reader
+            .raster_jobs(4..7, 4..7, (0, 5), 1., true, |i| i == 5)
+            .is_empty());
+        reader.set_window(0..1, false, |_| false);
+        assert!(reader.visible.is_empty() && reader.recent.is_empty());
+        let small = ctx.load_texture(
+            "Piccola",
+            ColorImage::filled([8, 8], WHITE),
+            TextureOptions::LINEAR,
+        );
+        for i in 0..RECENT_PAGES + 8 {
+            reader.remember(i, small.clone());
+        }
+        assert_eq!(reader.recent.len(), RECENT_PAGES);
+        assert_eq!(reader.recent.front().unwrap().0, 8);
+    }
+
+    #[test]
     fn strip_prioritizes_every_visible_sheet_before_preloading_neighbours() {
         let mut reader = Reader::default();
         for index in 0..15 {
@@ -682,7 +807,7 @@ mod tests {
                 offset: 792. * index as f32,
             });
         }
-        let jobs = reader.raster_jobs(1..8, 2..7, 3, 4, 0.65, true);
+        let jobs = reader.raster_jobs(1..8, 2..7, (3, 4), 0.65, true, |_| false);
         let pages: Vec<_> = jobs.iter().map(|(i, _)| *i).collect();
         assert_eq!(pages, [4, 5, 2, 6, 1, 7]);
         let total: usize = jobs
@@ -690,7 +815,12 @@ mod tests {
             .map(|&(_, w)| 12 * w as usize * w as usize)
             .sum();
         assert!(total <= MAX_BYTES);
-        assert_eq!(reader.raster_jobs(0..15, 1..14, 1, 13, 0.65, true).len(), 8);
+        assert_eq!(
+            reader
+                .raster_jobs(0..15, 1..14, (1, 13), 0.65, true, |_| false)
+                .len(),
+            8
+        );
     }
 
     #[test]
@@ -718,7 +848,7 @@ mod tests {
         // Le altre pagine visibili possono quindi entrare nella stessa memoria.
         let mut n = 0;
         while let Some((page, width)) = reader
-            .raster_jobs(0..15, 0..14, 0, 7, 3., true)
+            .raster_jobs(0..15, 0..14, (0, 7), 3., true, |_| false)
             .into_iter()
             .next()
         {
@@ -760,8 +890,10 @@ mod tests {
             job: Job::Raster(1, 200),
             rx,
         });
-        reader.rebind(&app.engine, Some(&source), false)?;
+        reader.rebind(&app.engine, &app.ui.page_cache.reader, Some(&source), false)?;
         assert!(reader.pending.is_some());
+        reader.remember(1, app.view.as_ref().unwrap().texture.clone());
+        assert_eq!(reader.recent.len(), 1);
         app.change(&ctx, updated.clone(), "Ruotata")?;
         assert!(tx
             .send(Output::Raster(
@@ -772,6 +904,7 @@ mod tests {
         assert_eq!(app.ui.continuous.flow, Some(Flow::Vertical));
         assert!(app.ui.continuous.same(Some(&updated)));
         assert!(app.ui.continuous.visible.is_empty());
+        assert!(app.ui.continuous.recent.is_empty());
         app.action(&ctx, Action::Page(1))?;
         assert_eq!(app.view.as_ref().unwrap().rotation, 1);
         Ok(())
@@ -858,14 +991,24 @@ mod tests {
             assert!(app.ui.sheet_rect.unwrap().center().distance(position) < 3.);
             app.action(&ctx, Action::Zoom(0.125))?;
             let start = std::time::Instant::now();
-            while app.ui.continuous.visible.values().flatten().count() != 4
-                && start.elapsed() < Duration::from_secs(8)
-            {
+            let displayed = |studio: &Studio| {
+                (0..5)
+                    .filter(|&i| {
+                        i != studio.current().page
+                            && (studio.ui.page_cache.ready(studio.current(), i)
+                                || matches!(
+                                    studio.ui.continuous.visible.get(&(i as usize)),
+                                    Some(Some(_))
+                                ))
+                    })
+                    .count()
+            };
+            while displayed(&app) != 4 && start.elapsed() < Duration::from_secs(8) {
                 frame(&mut app, vec![]);
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(app.current().page, 2);
-            assert_eq!(app.ui.continuous.visible.values().flatten().count(), 4);
+            assert_eq!(displayed(&app), 4);
             assert!(
                 app.ui
                     .continuous
@@ -882,7 +1025,7 @@ mod tests {
             app.action(&ctx, Action::Tab(3))?;
             frame(&mut app, vec![]);
             assert!(app.modify && app.ui.continuous.flow == original);
-            assert_eq!(app.ui.continuous.visible.values().flatten().count(), 4);
+            assert_eq!(displayed(&app), 4);
             assert!(Arc::ptr_eq(app.current().history.current(), &bytes));
         }
         app.action(&ctx, Action::Page(4))?;

@@ -555,21 +555,30 @@ impl Studio {
             let page = if current.page == left { left + 1 } else { left };
             (current, page)
         };
-        if let Ok(p) = self.engine.preview(doc.history.current(), page) {
-            let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
-            self.ui.partner = Some((
-                ctx.load_texture("Seconda pagina", image, TextureOptions::LINEAR),
-                if self.ui.upright && p.rotation % 2 == 1 {
-                    vec2(p.points[1], p.points[0])
-                } else {
-                    Vec2::from(p.points)
-                } * self.engine.user_unit(doc.history.current(), page),
-                if self.ui.upright {
-                    (4 - p.rotation) % 4
-                } else {
-                    0
-                },
-            ));
+        let partner = |v: &View| {
+            let turn = v.turn(self.ui.upright, 0);
+            let mut size = v.points * v.user_unit;
+            if turn % 2 == 1 {
+                size = vec2(size.y, size.x);
+            }
+            (v.texture.clone(), size, turn)
+        };
+        if let Some(saved) = self.ui.page_cache.view(doc, page) {
+            self.ui.partner = Some(partner(saved));
+            return;
+        }
+        let bytes = doc.history.current();
+        let preview = if self.ui.compare {
+            self.engine.preview(bytes, page)
+        } else {
+            self.ui.page_cache.reader.preview(&self.engine, bytes, page)
+        };
+        if let Ok(preview) = preview {
+            let other = View::from_preview(ctx, &self.engine, bytes, page, preview);
+            self.ui.partner = Some(partner(&other));
+            if !self.ui.compare {
+                self.ui.page_cache.remember(page, other);
+            }
         }
     }
     fn page_layout(&self, avail: Vec2) -> Option<PageLayout> {

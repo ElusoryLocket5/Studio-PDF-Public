@@ -14,15 +14,33 @@ use std::os::{
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 pub const MAX_INPUT: usize = 256 << 20;
 const MAX_OUTPUT: usize = 128 << 20;
 const META: usize = 32 << 20;
+const MAX_GRAPHICS: usize = 100_000;
+const VERTICES: usize = crate::graphic_detect::MAX_VERTICES;
+const CONTOUR_BYTES: usize = MAX_GRAPHICS * 4 + VERTICES * 8;
 const SECONDS: u64 = 12;
 const BAD: &str = "Risposta del lettore PDF non valida.";
 const TIME: &str = "Lettura interrotta per tempo o memoria. La copia precedente è intatta.";
 const INVALID: &str = "Documento non leggibile. Nessuna modifica applicata.";
+const MEMORY_LIMIT: u64 = 768 * 1024 * 1024;
+
+// Only a measured memory overrun in a reused reader is recoverable. A
+// timeout, invalid response or cancellation must never trigger a retry.
+#[derive(Debug)]
+struct MemoryLimit;
+
+impl std::fmt::Display for MemoryLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(TIME)
+    }
+}
+impl std::error::Error for MemoryLimit {}
+
 const BUNDLE: &str = "Helpers/StudioPDFWorker.app/Contents/MacOS/studio-pdf-worker";
 #[derive(Debug)]
 pub struct Locked;
@@ -80,26 +98,67 @@ pub struct Inspection {
     pub unit: f32,
 }
 
+// Scoped to one immutable input in serve(). Looking up /UserUnit in
+// compressed objects can require walking the entire cross-reference table.
+struct PageInfo<'a> {
+    source: crate::pdf_index::Inspection<'a>,
+    units: std::cell::OnceCell<Vec<f32>>,
+    groups: std::cell::OnceCell<bool>,
+}
+
+impl<'a> PageInfo<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            source: crate::pdf_index::Inspection::new(bytes),
+            units: Default::default(),
+            groups: Default::default(),
+        }
+    }
+
+    fn units(&self) -> &[f32] {
+        self.units
+            .get_or_init(|| crate::operations::inspected_units(&self.source))
+    }
+}
+
 impl Engine {
     pub fn inspect_page(&self, bytes: &[u8], page: i32, p: &Preview) -> Inspection {
+        self.inspect_with(None, page, p, &PageInfo::new(bytes))
+    }
+
+    fn inspect_with<'a>(
+        &'a self,
+        opened: Option<&pdfium_render::prelude::PdfDocument<'a>>,
+        page: i32,
+        p: &Preview,
+        info: &PageInfo<'a>,
+    ) -> Inspection {
+        let bytes = info.source.bytes();
         let mut fields = Vec::new();
         if !p.read_only && p.may_have_fields {
             fields = self.fields(bytes, page).unwrap_or_default();
             fields.extend(self.ink_signatures(bytes, page).unwrap_or_default());
         }
-        let groups = self.element_groups(bytes, page).unwrap_or_default();
+        let groups = if *info
+            .groups
+            .get_or_init(|| crate::layers::may_have_groups(bytes))
+        {
+            crate::layers::read_groups(bytes, page).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let targets = self
             .grouped_path_targets(bytes, page, &p.items, &groups)
             .unwrap_or_default();
         let lines = self
-            .fragment_lines(bytes, page, &p.items)
+            .fragment_lines_in(bytes, page, &p.items, opened)
             .unwrap_or_default();
         Inspection {
             fields,
             groups,
             targets,
             lines,
-            unit: self.user_unit(bytes, page),
+            unit: info.units().get(page as usize).copied().unwrap_or(1.),
         }
     }
 }
@@ -132,6 +191,15 @@ enum Request {
     Sizes,
     Rotations,
     Batch(usize),
+}
+
+impl Request {
+    fn reusable(&self) -> bool {
+        matches!(
+            self,
+            Self::Render(..) | Self::Preview(_, false) | Self::Sizes
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,6 +253,55 @@ impl Reply {
     }
 }
 
+// Preserve each sampled hit-test vertex exactly. A few dense CAD sheets
+// can exceed the JSON budget just by formatting these floats in decimal.
+// The separate binary frame has its own fixed bound, checked at both ends.
+fn take_contours(graphics: &mut [Graphic]) -> Result<Vec<u8>> {
+    if graphics.len() > MAX_GRAPHICS {
+        return Err(BAD.into());
+    }
+    let mut left = VERTICES;
+    let mut out = Vec::new();
+    for points in graphics.iter_mut().filter_map(Graphic::contour_mut) {
+        left = left.checked_sub(points.len()).ok_or(BAD)?;
+        out.extend_from_slice(&(points.len() as u32).to_le_bytes());
+        for v in std::mem::take(points).into_iter().flatten() {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+fn restore_contours(graphics: &mut [Graphic], mut data: &[u8]) -> Result<()> {
+    if graphics.len() > MAX_GRAPHICS || data.len() > CONTOUR_BYTES {
+        return Err(BAD.into());
+    }
+    let mut left = VERTICES;
+    for points in graphics.iter_mut().filter_map(Graphic::contour_mut) {
+        let (size, rest) = data.split_first_chunk::<4>().ok_or(BAD)?;
+        let n = u32::from_le_bytes(*size) as usize;
+        if !points.is_empty() || n < 2 {
+            return Err(BAD.into());
+        }
+        left = left.checked_sub(n).ok_or(BAD)?;
+        let (raw, next) = rest.split_at_checked(n * 8).ok_or(BAD)?;
+        points.reserve_exact(n);
+        for pair in raw.as_chunks::<8>().0 {
+            let x = f32::from_le_bytes(pair[..4].try_into()?);
+            let y = f32::from_le_bytes(pair[4..].try_into()?);
+            if !x.is_finite() || !y.is_finite() || x.abs() > 1e9 || y.abs() > 1e9 {
+                return Err(BAD.into());
+            }
+            points.push([x, y]);
+        }
+        data = next;
+    }
+    if !data.is_empty() {
+        return Err(BAD.into());
+    }
+    Ok(())
+}
+
 fn valid(p: &Preview) -> bool {
     let Some(info) = &p.inspection else {
         return false;
@@ -197,7 +314,7 @@ fn valid(p: &Preview) -> bool {
         && finite(&p.origin)
         && p.points.iter().all(|&x| x > 0. && x <= 1.0e9)
         && n <= 500_000
-        && p.graphics.len() <= 100_000
+        && p.graphics.len() <= MAX_GRAPHICS
         && info.fields.len() <= 100_000
         && p.items.iter().all(|o| {
             finite(&o.bounds)
@@ -232,12 +349,19 @@ fn valid(p: &Preview) -> bool {
 }
 
 pub(crate) struct Session<'a> {
-    io: UnixStream,
-    child: Child,
+    connection: Connection,
     deadline: Instant,
+    retry_until: Option<Instant>,
     cancel: Option<&'a AtomicBool>,
 }
-impl Drop for Session<'_> {
+
+// Only the connection may outlive the opening job. Its cancellation flag
+// and deadline are local to the job that owns the connection.
+struct Connection {
+    io: UnixStream,
+    child: Child,
+}
+impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.io.shutdown(std::net::Shutdown::Both);
         let _ = self.child.kill();
@@ -246,24 +370,24 @@ impl Drop for Session<'_> {
 }
 
 #[cfg(target_os = "macos")]
-fn within_memory(pid: u32) -> bool {
+fn resident_bytes(pid: u32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
     // SAFETY: proc_pidinfo fills exactly size bytes on success. Never read a partial record.
     unsafe {
-        libc::proc_pidinfo(
+        (libc::proc_pidinfo(
             pid as i32,
             libc::PROC_PIDTASKINFO,
             0,
             info.as_mut_ptr().cast(),
             size,
-        ) == size
-            && info.assume_init().pti_resident_size <= 768 * 1024 * 1024
+        ) == size)
+            .then(|| info.assume_init().pti_resident_size)
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn within_memory(_: u32) -> bool {
-    true
+fn resident_bytes(_: u32) -> Option<u64> {
+    Some(0)
 }
 
 impl<'a> Session<'a> {
@@ -279,6 +403,16 @@ impl<'a> Session<'a> {
         bytes: &[u8],
         cancel: Option<&'a AtomicBool>,
         password: Option<&str>,
+    ) -> Result<Option<Self>> {
+        Self::connect(engine, bytes, cancel, password, None)
+    }
+
+    fn connect(
+        engine: &Engine,
+        bytes: &[u8],
+        cancel: Option<&'a AtomicBool>,
+        password: Option<&str>,
+        retry_until: Option<Instant>,
     ) -> Result<Option<Self>> {
         let Some(exe) = executable()? else {
             return Ok(None);
@@ -298,10 +432,10 @@ impl<'a> Session<'a> {
             .stderr(Stdio::null())
             .spawn()?;
         let mut s = Self {
-            io,
-            child,
+            connection: Connection { io, child },
             cancel,
-            deadline: Instant::now() + Duration::from_secs(SECONDS),
+            retry_until,
+            deadline: retry_until.unwrap_or_else(|| Instant::now() + Duration::from_secs(SECONDS)),
         };
         let cache = engine.1.borrow();
         let pass = if cache.is_empty() {
@@ -322,10 +456,14 @@ impl<'a> Session<'a> {
         if self.cancel.is_some_and(|v| v.load(Ordering::Acquire)) {
             return Err("Interrotto.".into());
         }
-        if Instant::now() >= self.deadline || !within_memory(self.child.id()) {
+        if Instant::now() >= self.deadline {
             return Err(TIME.into());
         }
-        Ok(())
+        match resident_bytes(self.connection.child.id()) {
+            Some(n) if n > MEMORY_LIMIT => Err(MemoryLimit.into()),
+            None => Err(TIME.into()),
+            Some(_) => Ok(()),
+        }
     }
     fn transfer(
         &mut self,
@@ -335,7 +473,7 @@ impl<'a> Session<'a> {
         let mut pos = 0;
         while pos < size {
             self.check()?;
-            match step(&mut self.io, pos) {
+            match step(&mut self.connection.io, pos) {
                 Ok(0) => return Err(INVALID.into()),
                 Ok(k) => pos += k,
                 Err(e)
@@ -369,7 +507,10 @@ impl<'a> Session<'a> {
     fn request(&mut self, req: Request) -> Result<Reply> {
         let multi = matches!(req, Request::Batch(..) | Request::Find(..));
         let wall = Instant::now() + Duration::from_secs(90);
-        self.deadline = Instant::now() + Duration::from_secs(SECONDS);
+        self.deadline = self
+            .retry_until
+            .take()
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(SECONDS));
         let frame = serde_json::to_vec(&req)?;
         if frame.len() > 65_536 {
             return Err("Ricerca troppo lunga.".into());
@@ -398,6 +539,7 @@ impl<'a> Session<'a> {
         if !valid(&p) || !clamp && !(0..p.pages).contains(&page) {
             return Err(BAD.into());
         }
+        restore_contours(&mut p.graphics, &self.receive(CONTOUR_BYTES, false)?)?;
         let n = pdf_pixels::input(p.size[0].try_into()?, p.size[1].try_into()?)?;
         p.rgba = self.receive(n, true)?;
         let selected = page.clamp(0, p.pages - 1);
@@ -467,6 +609,144 @@ impl<'a> Session<'a> {
         Ok(RgbaImage::from_raw(w, h, rgba).ok_or(BAD)?)
     }
 }
+// The host lends the isolated reader to one operation at a time. Only an
+// idle, successfully framed session is reusable. The lock never spans IPC,
+// rendering, process termination or a wait on the UI. A foreground action
+// need not wait for a speculative render already in flight.
+#[derive(Clone, Default)]
+pub struct PageReader(Arc<Mutex<Pool>>);
+
+#[derive(Default)]
+struct Pool {
+    idle: Option<Idle>,
+    watching: bool,
+}
+
+struct Idle {
+    source: Weak<[u8]>,
+    since: Instant,
+    connection: Connection,
+}
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+impl Idle {
+    fn healthy(&mut self) -> bool {
+        self.since.elapsed() < IDLE_TIMEOUT
+            && matches!(self.connection.child.try_wait(), Ok(None))
+            && resident_bytes(self.connection.child.id()).is_some_and(|n| n <= MEMORY_LIMIT)
+    }
+}
+
+impl PageReader {
+    fn take(&self, bytes: &Snapshot) -> Option<Session<'static>> {
+        let mut idle = self.0.lock().ok()?.idle.take()?;
+        (idle.source.ptr_eq(&Arc::downgrade(bytes)) && idle.healthy()).then_some(Session {
+            connection: idle.connection,
+            retry_until: None,
+            deadline: Instant::now() + Duration::from_secs(SECONDS),
+            cancel: None,
+        })
+    }
+
+    pub(super) fn park(&self, bytes: &Snapshot, worker: Session<'_>) {
+        let Ok(mut pool) = self.0.lock() else { return };
+        if pool.idle.is_some() {
+            return;
+        }
+        if !pool.watching {
+            let weak = Arc::downgrade(&self.0);
+            let timer = std::thread::Builder::new()
+                .name("Riposo lettore PDF".into())
+                .spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let Some(owner) = weak.upgrade() else { return };
+                    let Ok(mut pool) = owner.lock() else { return };
+                    if pool.idle.as_mut().is_some_and(Idle::healthy) {
+                        continue;
+                    }
+                    pool.watching = false;
+                    let old = pool.idle.take();
+                    drop(pool);
+                    drop(old);
+                    return;
+                });
+            if timer.is_err() {
+                return;
+            }
+            pool.watching = true;
+        }
+        pool.idle = Some(Idle {
+            connection: worker.connection,
+            since: Instant::now(),
+            source: Arc::downgrade(bytes),
+        });
+    }
+
+    fn run<T>(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        mut work: impl FnMut(Option<&mut Session<'static>>) -> Result<T>,
+    ) -> Result<T> {
+        // Never keep a session that received a password. For development
+        // builds without a helper use the existing direct engine as before.
+        let reuse = engine.1.borrow().is_empty();
+        let mut session = reuse.then(|| self.take(bytes)).flatten();
+        let reused = session.is_some();
+        if !reused {
+            session = Session::start(engine, bytes, None)?;
+        }
+        let result = match work(session.as_mut()) {
+            Err(e) if reused && e.is::<MemoryLimit>() => {
+                // PDFium can retain decoded images and fonts. Reclaim them
+                // before trying this single read on a clean worker. Keep the
+                // same deadline and guard for both attempts.
+                let previous = session.take().ok_or(BAD)?;
+                let end = previous.deadline;
+                drop(previous);
+                if Instant::now() >= end {
+                    return Err(e);
+                }
+                session = Some(Session::connect(engine, bytes, None, None, Some(end))?.ok_or(BAD)?);
+                work(session.as_mut())?
+            }
+            result => result?,
+        };
+        if let Some(worker) = session.filter(|_| reuse) {
+            self.park(bytes, worker);
+        }
+        Ok(result)
+    }
+
+    pub fn preview(&self, engine: &Engine, bytes: &Snapshot, page: i32) -> Result<Preview> {
+        self.run(engine, bytes, |worker| match worker {
+            Some(w) => Ok(w.preview(page, false)?.0),
+            None => engine.preview(bytes, page),
+        })
+    }
+
+    pub fn sizes(&self, engine: &Engine, bytes: &Snapshot) -> Result<Vec<[f32; 2]>> {
+        self.run(engine, bytes, |worker| match worker {
+            Some(w) => w.sizes(),
+            None => engine.page_sizes(bytes),
+        })
+    }
+
+    pub fn render_strip(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        pages: impl IntoIterator<Item = (i32, i32)>,
+        mut deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
+    ) -> Result<()> {
+        let mut pages = pages.into_iter().peekable();
+        self.run(engine, bytes, |worker| {
+            engine.render_strip_with(worker, bytes, &mut pages, &mut deliver)
+        })
+    }
+}
+
 pub fn batch(
     engine: &Engine,
     bytes: &[u8],
@@ -527,24 +807,39 @@ fn write_frame(io: &mut UnixStream, data: &[u8]) -> Result<()> {
 
 fn process<'a>(
     e: &'a Engine,
-    bytes: &'a [u8],
     job: Request,
     strip: &mut Option<pdfium_render::prelude::PdfDocument<'a>>,
+    info: &PageInfo<'a>,
 ) -> Result<(Reply, Vec<u8>)> {
+    let bytes = info.source.bytes();
+    // Rendering, page geometry and editable previews only read the same
+    // validated, immutable document. No editing or batch jobs share it.
+    if strip.is_none() && job.reusable() {
+        *strip = Some(e.open(bytes)?);
+    }
     match job {
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp) => {
             let (mut preview, page) = if clamp {
                 e.navigation_preview(bytes, requested)?
             } else {
-                (e.preview(bytes, requested)?, requested)
+                (
+                    Engine::preview_indexed(strip.as_ref().ok_or(BAD)?, &info.source, requested)?,
+                    requested,
+                )
             };
-            preview.inspection = Some(e.inspect_page(bytes, page, &preview));
+            preview.inspection = Some(e.inspect_with(strip.as_ref(), page, &preview, info));
             let rgba = std::mem::take(&mut preview.rgba);
             Ok((Reply::Preview(Box::new(preview)), rgba))
         }
         Request::Count => Ok((Reply::Count(e.page_count(bytes)?), vec![])),
-        Request::Sizes => Ok((Reply::Sizes(e.page_sizes(bytes)?), vec![])),
+        Request::Sizes => Ok((
+            Reply::Sizes(Engine::open_page_sizes(
+                strip.as_ref().ok_or(BAD)?,
+                info.units(),
+            )?),
+            vec![],
+        )),
         Request::Rotations => Ok((Reply::Rotations(e.page_rotations(bytes)?), vec![])),
         Request::Layer(page, elements, bounds, background) => {
             let bitmap = e.workspace_layer(bytes, page, &elements, bounds, background, None)?;
@@ -554,9 +849,6 @@ fn process<'a>(
             ))
         }
         Request::Render(page, width) => {
-            if strip.is_none() {
-                *strip = Some(e.open(bytes)?);
-            }
             let bitmap = Engine::render_open_page(strip.as_ref().ok_or(BAD)?, page, width)?;
             Ok((
                 Reply::Image(bitmap.width(), bitmap.height()),
@@ -628,8 +920,9 @@ pub fn serve() -> Result<()> {
             .insert(Sha256::digest(&bytes).into(), password);
     }
     let mut strip = None;
+    let info = PageInfo::new(&bytes);
     while let Some(req) = next_request(&mut io)? {
-        let keep = matches!(req, Request::Render(..));
+        let keep = req.reusable();
         if !keep {
             strip = None;
         }
@@ -638,15 +931,22 @@ pub fn serve() -> Result<()> {
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
-        let (reply, payload) = match process(&e, &bytes, req, &mut strip) {
+        let (mut reply, payload) = match process(&e, req, &mut strip, &info) {
             Ok(ok) => ok,
             Err(error) => (Reply::failure(opening, preview, error.as_ref()), Vec::new()),
+        };
+        let contours = match &mut reply {
+            Reply::Preview(p) => Some(take_contours(&mut p.graphics)?),
+            _ => None,
         };
         let json = serde_json::to_vec(&reply)?;
         if json.len() > META {
             return Err(BAD.into());
         }
         write_frame(&mut io, &json)?;
+        if let Some(data) = contours {
+            write_frame(&mut io, &data)?;
+        }
         if matches!(reply, Reply::Image(..) | Reply::Preview(..) | Reply::Output) {
             write_frame(&mut io, &payload)?;
         }
@@ -663,6 +963,34 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn binary_contours_round_trip_exactly_and_reject_invalid_frames() -> Result<()> {
+        let photo: Graphic = serde_json::from_value(serde_json::json!({
+            "kind":"Background", "bounds":[0.,0.,5.,5.], "indices":[0], "children":[], "hit":null
+        }))?;
+        let shape: Graphic = serde_json::from_value(serde_json::json!({
+            "kind":"Shape", "bounds":[0.,0.,5.,5.], "indices":[1], "children":[],
+            "hit":{"points":[[0.125,-0.5],[1.33333,2.1],[5.,5.]],"interior":true,"radius":0.5,"masks":[]}
+        }))?;
+        let original = vec![shape.clone(), photo, shape];
+        let mut metadata = original.clone();
+        let data = take_contours(&mut metadata)?;
+        assert_eq!(data.len(), 2 * (4 + 3 * 8));
+        let mut received: Vec<Graphic> = serde_json::from_slice(&serde_json::to_vec(&metadata)?)?;
+        restore_contours(&mut received, &data)?;
+        assert_eq!(received, original);
+        assert!(restore_contours(&mut received, &data).is_err());
+        for len in 0..data.len() {
+            assert!(restore_contours(&mut metadata.clone(), &data[..len]).is_err());
+        }
+        let mut bad = data.clone();
+        bad[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(restore_contours(&mut metadata.clone(), &bad).is_err());
+        assert!(restore_contours(&mut metadata.clone(), &u32::MAX.to_le_bytes()).is_err());
+        assert!(restore_contours(&mut [], &data).is_err());
+        Ok(())
+    }
+
     #[test]
     fn strip_closure_only_between_complete_frames() -> Result<()> {
         for cut in 0..5 {
@@ -767,18 +1095,50 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn idle_reader_is_scoped_to_one_snapshot_and_expires() -> Result<()> {
+        let pool = PageReader::default();
+        let bytes: Snapshot = Arc::from(b"un documento".as_slice());
+        let other: Snapshot = Arc::from(&bytes[..]);
+        let cancel = AtomicBool::new(false);
+        let session = || -> Result<Session<'_>> {
+            let (io, _) = UnixStream::pair()?;
+            let child = Command::new("/bin/sleep").arg("20").spawn()?;
+            Ok(Session {
+                connection: Connection { io, child },
+                cancel: Some(&cancel),
+                retry_until: None,
+                deadline: Instant::now(),
+            })
+        };
+        pool.park(&bytes, session()?);
+        cancel.store(true, Ordering::Release);
+        let recycled = pool.take(&bytes).unwrap();
+        assert!(recycled.cancel.is_none());
+        assert!(recycled.deadline > Instant::now());
+        assert!(pool.take(&bytes).is_none());
+        pool.park(&bytes, recycled);
+        assert!(pool.take(&other).is_none());
+        pool.park(&bytes, session()?);
+        pool.0.lock().unwrap().idle.as_mut().unwrap().since -= IDLE_TIMEOUT;
+        assert!(pool.take(&bytes).is_none());
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        Ok(())
+    }
+
+    #[test]
     fn watchdog_terminates_stalled_child() -> Result<()> {
         let (io, _other) = UnixStream::pair()?;
         let child = Command::new("/bin/sleep").arg("20").spawn()?;
         let now = Instant::now();
         io.set_read_timeout(Some(Duration::from_millis(20)))?;
         let mut s = Session {
-            io,
-            child,
+            connection: Connection { io, child },
             cancel: None,
+            retry_until: Some(now + Duration::from_millis(100)),
             deadline: now + Duration::from_millis(100),
         };
-        assert!(s.receive(1, true).is_err());
+        assert!(s.request(Request::Sizes).is_err());
+        assert_eq!(s.deadline, now + Duration::from_millis(100));
         drop(s);
         assert!(now.elapsed() < Duration::from_secs(2));
         Ok(())

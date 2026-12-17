@@ -411,11 +411,28 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
 pub(crate) fn content(
     bytes: &[u8],
 ) -> Result<lopdf::content::Content<Vec<lopdf::content::Operation>>> {
+    validate_content(bytes)?;
+    Ok(lopdf::content::Content::decode(bytes)?)
+}
+
+fn validate_content(bytes: &[u8]) -> Result<()> {
     if bytes.len() > STREAM {
         return Err(LIMIT.into());
     }
     syntax(bytes, false, &mut Budget::new())?;
-    Ok(lopdf::content::Content::decode(bytes)?)
+    Ok(())
+}
+
+// The spacing check uses only font state and text operations. Retaining
+// hundreds of thousands of path operands can exceed the reader's budget.
+pub(crate) fn spacing_content(bytes: &[u8]) -> Result<lopdf::content::Content> {
+    validate_content(bytes)?;
+    Ok(lopdf::content::Content::decode_filtered(bytes, |op| {
+        matches!(
+            op.operator.as_str(),
+            "q" | "Q" | "Tf" | "Tj" | "TJ" | "'" | "\""
+        )
+    })?)
 }
 
 type Graph = BTreeMap<ObjectId, Vec<ObjectId>>;
@@ -720,6 +737,25 @@ mod tests {
             .for_each(|children| children.push(children[0]));
         assert!(verify(&graph, 64).is_err());
     }
+    #[test]
+    fn spacing_pass_keeps_only_text_and_font_state_with_the_same_safety_checks() -> Result<()> {
+        let mut data = b"q 0 0 1 1 re f Q ".to_vec();
+        data.extend_from_slice(&b"0.1 0.3 m 55 31 l S ".repeat(2048));
+        data.extend_from_slice(b"BT /F1 12 Tf (test  q Q) Tj [(two) 0 (  words)] TJ ET");
+        let filtered = spacing_content(&data)?;
+        let mut all = content(&data)?;
+        all.operations.retain(|op| {
+            !matches!(
+                op.operator.as_str(),
+                "re" | "f" | "m" | "l" | "S" | "BT" | "ET"
+            )
+        });
+        assert_eq!(filtered.operations.len(), 5);
+        assert_eq!(filtered.encode()?, all.encode()?);
+        assert!(spacing_content(&b"q ".repeat(513)).is_err());
+        Ok(())
+    }
+
     #[test]
     fn depth_checks_skip_comments_and_binary_streams() {
         let mut data = b"1 0 obj << /Length 200 >> stream\n".to_vec();

@@ -58,12 +58,31 @@ impl Spacing {
         index: usize,
         observed: String,
     ) -> String {
+        self.restore_from(
+            &crate::pdf_index::Inspection::new(bytes),
+            page,
+            p,
+            index,
+            observed,
+        )
+    }
+
+    pub(super) fn restore_from(
+        &self,
+        source: &crate::pdf_index::Inspection<'_>,
+        page: i32,
+        p: &PdfPage<'_>,
+        index: usize,
+        observed: String,
+    ) -> String {
         if !observed.contains(' ') {
             return observed;
         }
-        let rows = self
-            .0
-            .get_or_init(|| Self::read(bytes, page, p).unwrap_or_default());
+        let rows = self.0.get_or_init(|| {
+            source
+                .with_document(Some(page), |doc| Self::read(doc, page, p))
+                .unwrap_or_default()
+        });
         if let Some(raw) = rows.get(&index) {
             let mut last_space = false;
             let collapsed = raw.chars().filter(move |&c| {
@@ -87,19 +106,18 @@ impl Spacing {
     }
 
     fn read(
-        bytes: &[u8],
+        doc: &Document,
         page: i32,
         p: &PdfPage<'_>,
     ) -> Result<std::collections::HashMap<usize, String>> {
-        let doc = crate::pdf_index::inspect_only(bytes, Some(page))?;
-        let id = structure::page_id(&doc, page)?;
+        let id = structure::page_id(doc, page)?;
         let fonts = doc.get_page_fonts(id)?;
         let mut encodings = std::collections::HashMap::new();
         let mut positions = kinds(p).into_iter().enumerate().filter(|(_, k)| *k == b't');
         let mut font = None;
         let mut stack = Vec::new();
         let mut rows = std::collections::HashMap::new();
-        let stream = crate::pdf_depth::content(&content(&doc, id)?)?;
+        let stream = crate::pdf_depth::spacing_content(&content(doc, id)?)?;
         for op in &stream.operations {
             match op.operator.as_str() {
                 "q" => stack.push(font),
@@ -132,7 +150,7 @@ impl Spacing {
                     }
                     let Some(enc) = encodings
                         .entry(name)
-                        .or_insert_with(|| f.get_font_encoding(&doc).ok())
+                        .or_insert_with(|| f.get_font_encoding(doc).ok())
                     else {
                         continue;
                     };

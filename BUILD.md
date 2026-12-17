@@ -72,15 +72,38 @@ collega l’app e il lettore tramite il descrittore 0. La finestra legge solo il
 documento scelto e inoltra una copia dei byte e, se presente, la password della
 sessione. Le risposte contengono metadati JSON limitati e dati binari a lunghezza
 dichiarata. Il chiamante verifica dimensioni, indici, coordinate e lunghezza dei
-pixel prima di creare la texture. Solo l’app scrive nella destinazione scelta.
+pixel prima di creare la texture. I vertici dei contorni viaggiano in un blocco
+binario separato, con un massimo di 2.097.152 punti. Prima dell’uso il chiamante
+verifica sia la lunghezza del blocco sia le coordinate di ogni punto.
+Solo l’app scrive nella destinazione scelta.
 
 Il lettore gestisce conteggio e geometria delle pagine, anteprime con oggetti,
-campi e gruppi, miniature, ricerca e le sei conversioni in lotto. Usa una
-sessione per documento e operazione. Riutilizza la sessione per una serie di
-miniature. La scadenza per pagina è 12 s. Nelle elaborazioni con avanzamento
+campi e gruppi, miniature, ricerca e le sei conversioni in lotto. La geometria,
+le anteprime e gli oggetti modificabili possono riutilizzare lo stesso lettore
+per la revisione attiva. In questo modo un cambio pagina evita di ritrasmettere
+l'intero PDF. Per i PDF grandi il lettore conserva l'indice verificato e
+rilascia gli stream del testo e dei caratteri dopo ogni pagina. Una sessione
+che ha ricevuto una password viene chiusa alla fine dell'operazione. Al massimo
+un lettore rimane in attesa, per circa 15 secondi di inattività. Ricerca e
+conversioni hanno sessioni separate.
+
+Le viste continue riservano fino a 32 MiB alle anteprime vicine allo schermo e
+altri 32 MiB a un massimo di 24 anteprime recenti. Le viste modificabili già
+visitate condividono un limite di 8 pagine e 96 MiB di immagini, anche in
+modalità affiancata. Questi limiti riguardano le immagini conservate in memoria.
+Vanno conteggiati a parte il documento, la pagina attiva, i dati degli oggetti
+e le operazioni in corso. Cambiare scheda o revisione invalida le copie.
+Lo scorrimento dà priorità alle pagine visibili e attende 100 ms di pausa
+prima di attivare automaticamente la pagina centrale.
+
+La scadenza per pagina è 12 s. Nelle elaborazioni con avanzamento
 per pagina la scadenza dell’intero lavoro è 90 s. L’app campiona la memoria
 residente del processo e lo interrompe oltre 768 MiB. Il campionamento può
-lasciar passare picchi transitori. Il limite di 16 milioni di pixel e 4.096 per
+lasciar passare picchi transitori. Se un lettore riutilizzato supera il limite,
+l’app riprova una sola volta la lettura interrotta in un processo nuovo, entro
+la scadenza della pagina. Le pagine già consegnate non vengono inviate di nuovo.
+
+Il limite di 16 milioni di pixel e 4.096 per
 lato riguarda le bitmap richieste esplicitamente, non ogni allocazione interna
 del decoder. Documenti oltre 256 MiB e input o output del lotto oltre 128 MiB
 sono fuori limite. Il ritaglio visibile e la rotazione determinano la forma

@@ -654,6 +654,23 @@ pub fn content(input: ParserInput) -> Option<Content<Vec<Operation>>> {
     strip_nom(_content.parse(input))
 }
 
+// Same parser as content(), including comments, strings and inline images.
+// Discard nonmatching operands immediately rather than retaining a complete
+// display list just to inspect a small subset of instructions.
+pub(crate) fn filtered_content(
+    input: ParserInput,
+    keep: impl Fn(&Operation) -> bool,
+) -> Option<Content<Vec<Operation>>> {
+    let instructions = fold_many0(operation, Vec::new, |mut out, op| {
+        if keep(&op) {
+            out.push(op);
+        }
+        out
+    });
+    let parsed = preceded(content_space, instructions).parse(input);
+    strip_nom(parsed).map(|operations| Content { operations })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

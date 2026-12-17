@@ -1,16 +1,17 @@
-//! Le viste già visitate appartengono a una sola scheda e revisione. Nessun
-//! documento aperto di PDFium, percorso o segreto viene conservato qui.
+//! Viste recenti della sola scheda e revisione attive. Il lettore isolato
+//! può mantenere il PDF aperto per una breve serie di richieste.
 use super::{Context, Document, Engine, Result, View};
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
-const MAX_PAGES: usize = 2;
-const MAX_TEXTURES: usize = 32 * 1024 * 1024;
+const MAX_PAGES: usize = 8;
+const MAX_TEXTURES: usize = 96 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Cache {
     source: Option<(u64, Weak<[u8]>)>,
     pages: VecDeque<(i32, View)>,
+    pub(super) reader: studio_pdf::worker::PageReader,
     // Passaggio, nello stesso fotogramma, di una pagina già preparata
     // dal lettore continuo. Non entra nella cronologia delle anteprime.
     prepared: Option<(i32, View)>,
@@ -26,7 +27,14 @@ impl Cache {
     }
 
     pub(super) fn ready(&self, doc: &Document, page: i32) -> bool {
-        self.same(doc) && self.pages.iter().any(|(i, _)| *i == page)
+        self.view(doc, page).is_some()
+    }
+
+    pub(super) fn view(&self, doc: &Document, page: i32) -> Option<&View> {
+        if !self.same(doc) {
+            return None;
+        }
+        self.pages.iter().find(|(i, _)| *i == page).map(|(_, v)| v)
     }
 
     pub(super) fn prepare(&mut self, doc: &Document, page: i32, view: View) -> bool {
@@ -43,23 +51,36 @@ impl Cache {
             return;
         }
         self.pages.clear();
+        self.reader = Default::default();
         self.source = doc.map(|d| (d.id, Arc::downgrade(d.history.current())));
     }
 
-    fn remember(&mut self, page: i32, view: View) {
+    pub(super) fn remember(&mut self, page: i32, view: View) {
         let bytes = view.texture.byte_size();
         // Non conservare una seconda anteprima di documenti protetti o di
         // pagine con moduli o strutture troppo onerose.
         if view.read_only
+            || view.encrypted
             || bytes == 0
             || bytes > MAX_TEXTURES
             || !view.fields.is_empty()
             || view.items.len() > 8192
             || view.graphics.len() > 1024
             || view.groups.len() > 1024
+            || view.group_targets.len() > 1024
+            || view
+                .items
+                .iter()
+                .map(|item| match &item.kind {
+                    crate::Kind::Text(s) => s.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+                > 1024 * 1024
         {
             return;
         }
+        self.pages.retain(|(index, _)| *index != page);
         while self.pages.len() >= MAX_PAGES
             || bytes
                 + self
@@ -112,7 +133,11 @@ impl Cache {
             saved
         } else {
             let bytes = doc.history.current();
-            let (preview, page) = engine.navigation_preview(bytes, page)?;
+            let (preview, page) = if same {
+                (self.reader.preview(engine, bytes, page)?, page)
+            } else {
+                engine.navigation_preview(bytes, page)?
+            };
             (page, View::from_preview(ctx, engine, bytes, page, preview))
         };
         if let Some(old) = current.replace(view).filter(|_| same) {
@@ -149,7 +174,7 @@ mod tests {
             studio.action(&ctx, Action::Page(p))?;
         }
         let cold = start.elapsed();
-        assert_eq!(studio.ui.page_cache.pages.len(), MAX_PAGES);
+        assert_eq!(studio.ui.page_cache.pages.len(), 2);
         let start = Instant::now();
         for p in [0, 1, 2, 0, 1, 2, 0] {
             studio.action(&ctx, Action::Page(p))?;
@@ -170,8 +195,48 @@ mod tests {
         for p in [1, 2, 3] {
             studio.action(&ctx, Action::Page(p))?;
         }
-        assert_eq!(studio.ui.page_cache.pages.len(), MAX_PAGES);
-        assert!(!studio.ui.page_cache.pages.iter().any(|(i, _)| *i == 0));
+        assert_eq!(studio.ui.page_cache.pages.len(), 3);
+        assert!(studio.ui.page_cache.ready(studio.current(), 0));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn spread_reuses_the_passive_page_and_eviction_is_bounded() -> Result<()> {
+        let (mut studio, ctx) = setup()?;
+        studio.action(&ctx, Action::Cmd("spread"))?;
+        studio.partner(&ctx);
+        let right = studio.ui.partner.as_ref().unwrap().0.id();
+        assert!(studio.ui.page_cache.ready(studio.current(), 1));
+        studio.action(&ctx, Action::Page(1))?;
+        assert_eq!(studio.view.as_ref().unwrap().texture.id(), right);
+        assert_eq!(studio.ui.page_cache.hits, 1);
+
+        let mut data = studio.current().history.current().clone();
+        while studio.engine.page_count(&data)? < MAX_PAGES as i32 + 3 {
+            data = studio.engine.import_pages(
+                &data,
+                &data,
+                studio.engine.page_count(&data)?,
+                false,
+            )?;
+        }
+        studio.open_doc(&ctx, "Scorrimento", data)?;
+        for page in 1..MAX_PAGES as i32 + 3 {
+            studio.action(&ctx, Action::Page(page))?;
+            let saved = &studio.ui.page_cache.pages;
+            assert!(saved.len() <= MAX_PAGES);
+            assert!(
+                saved
+                    .iter()
+                    .map(|(_, v)| v.texture.byte_size())
+                    .sum::<usize>()
+                    <= MAX_TEXTURES
+            );
+        }
+        assert!(!studio.ui.page_cache.ready(studio.current(), 0));
+        let page = studio.current().page - 1;
+        assert!(studio.ui.page_cache.ready(studio.current(), page));
         Ok(())
     }
 

@@ -142,10 +142,18 @@ fn fingerprint(doc: &Document, page: ObjectId, mixed: &[Vec<Element>]) -> Result
     Ok(sha.finalize().into())
 }
 
+pub(super) fn may_have_groups(bytes: &[u8]) -> bool {
+    bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY))
+}
+
 fn groups(bytes: &[u8], page: i32) -> Result<Sets> {
-    if !bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY)) {
+    if !may_have_groups(bytes) {
         return Ok(vec![]);
     }
+    read_groups(bytes, page)
+}
+
+pub(super) fn read_groups(bytes: &[u8], page: i32) -> Result<Sets> {
     let doc = crate::pdf_index::load(bytes)?;
     if doc.is_encrypted() {
         return Ok(vec![]);
