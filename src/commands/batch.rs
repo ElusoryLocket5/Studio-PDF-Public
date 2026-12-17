@@ -63,6 +63,10 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
         .file_stem()
         .ok_or("Nome del documento non valido.")?
         .to_string_lossy();
+    if !OPERATIONS.iter().any(|op| op.1 == extension) || !fs::symlink_metadata(folder)?.is_dir() {
+        return Err("Destinazione del lotto non valida.".into());
+    }
+    let stem = clean_stem(&stem);
     let suffix = if extension == "pdf" {
         " - compresso"
     } else {
@@ -75,6 +79,9 @@ fn destination(input: &Path, folder: &Path, extension: &str) -> Result<PathBuf> 
             format!(" ({n})")
         };
         let candidate = folder.join(format!("{stem}{suffix}{copy}.{extension}"));
+        if candidate.parent() != Some(folder) {
+            return Err("Nome di destinazione non valido.".into());
+        }
         // Un collegamento interrotto occupa comunque il nome.
         match fs::symlink_metadata(&candidate) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
@@ -122,17 +129,20 @@ pub(crate) fn convert(
         return Err("Interrotto.".into());
     }
     let out = destination(input, folder, ext)?;
-    let data: Snapshot = if let Some(mode) = format {
-        engine.office(&bytes, mode)?.into()
-    } else if ext == "txt" {
-        engine.export_text(&bytes, stop)?.into_bytes().into()
-    } else {
-        let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
-        if smaller.len() >= bytes.len() {
-            return Err("Nessuna riduzione possibile. Nessuna copia creata.".into());
-        }
-        smaller
-    };
+    let data: Snapshot =
+        if let Some(result) = studio_pdf::worker::batch(engine, &bytes, choice, stop)? {
+            result
+        } else if let Some(mode) = format {
+            engine.office(&bytes, mode)?.into()
+        } else if ext == "txt" {
+            engine.export_text(&bytes, stop)?.into_bytes().into()
+        } else {
+            let smaller = engine.page_op(&bytes, 0, Op::Compress)?;
+            if smaller.len() >= bytes.len() {
+                return Err("Nessuna riduzione possibile. Nessuna copia creata.".into());
+            }
+            smaller
+        };
     if stop.load(Ordering::Acquire) {
         return Err("Interrotto.".into());
     }
@@ -327,6 +337,19 @@ pub(crate) fn submit(d: &mut Dialog) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn policy_batch_destination() -> Result<()> {
+        let root = std::env::temp_dir().canonicalize()?;
+        let p = destination(Path::new("../../.dati\u{202e}.app.pdf"), &root, "xlsx")?;
+        assert_eq!(p.parent(), Some(root.as_path()));
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("dati__app"));
+        assert!(destination(Path::new("x.pdf"), &root, "../xx").is_err());
+        Ok(())
+    }
     #[test]
     #[ignore = "richiede PDFIUM_LIB"]
     fn lotto_dalla_home_resiste_a_errori_omonimi_e_annullamento() -> Result<()> {
