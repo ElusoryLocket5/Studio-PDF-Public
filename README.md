@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.4.0/Studio-PDF-2.4.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.4.0 per Mac · DMG universale"></a>&nbsp;
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.5.0/Studio-PDF-2.5.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.5.0 per Mac · DMG universale"></a>&nbsp;
   <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases"><img src="strumenti/novita.svg" width="184" alt="Tutte le novità e le versioni su GitHub"></a>
 </p>
 
@@ -104,6 +104,12 @@ I PDF firmati o protetti hanno limitazioni di modifica. Il progetto non certific
 </details>
 
 ## ✨ Novità
+
+### 2.5.0
+
+In Protezione → Firma digitale puoi verificare le date del certificato prima di firmare. Il rapporto copiabile distingue l’integrità dei dati, le revisioni successive alla firma, il periodo di validità e la fiducia nella catena sul Mac. La verifica locale mostra anche l’impronta SHA-256 del certificato.
+
+Il controllo offline non accerta la revoca, la marca temporale o la qualifica della firma. Il risultato dipende dai certificati disponibili sul Mac e da quelli inclusi nella firma.
 
 ### 2.4.0
 
