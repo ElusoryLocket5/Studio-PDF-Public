@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.3</title><pubDate>Thu, 17 Dec 2026 19:02:54 GMT</pubDate><description>Studio PDF 2.8.3 · Build 75
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.4</title><pubDate>Thu, 17 Dec 2026 20:01:29 GMT</pubDate><description>Studio PDF 2.8.4 · Build 76
 
 English
 
-- Large PDF catalogs open faster and use less memory. The reader loads data for the current page as needed.
-- In horizontal and vertical scrolling views, visible pages load together. Scroll with the mouse or trackpad to continue reading. The bottom page arrows are hidden in both views.
-- Drag a picture, text, logo, compatible group or handwritten signature onto another visible page. Release over the page to move the selection, or over the gray margin to keep it on its original page. Press ⌘Z to undo the move on both pages.
+- Large PDFs scroll more smoothly in both directions. Studio PDF loads visible pages first and reuses the open document as you scroll.
+- When you go back, recent previews and editable pages can appear from memory. The cache has separate size limits for each and clears when the document changes.
+- Pages with thousands of vector paths use less memory during analysis. You can see the page while Studio PDF prepares its editing tools.
 
 Italiano
 
-- I cataloghi PDF pesanti si aprono più rapidamente e occupano meno memoria. Il lettore carica i dati della pagina quando servono.
-- Nello scorrimento orizzontale e verticale le pagine visibili si caricano insieme. Per proseguire usa la rotella o il trackpad. In queste due viste le frecce in basso sono nascoste.
-- Trascina una foto, un testo, un logo, un gruppo compatibile o una firma a mano su un’altra pagina visibile. Rilascia sul foglio per trasferire la selezione o nel margine grigio per lasciarla associata alla pagina di partenza. Con ⌘Z annulli lo spostamento su entrambe le pagine.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.3/Studio-PDF-2.8.3-aggiornamento.zip" length="34958161" type="application/octet-stream" sparkle:version="75" sparkle:shortVersionString="2.8.3" sparkle:edSignature="OjN13IAZ0p0irJiGVk/mMk4BbPhOuNBtNxOayD7PWb3yEMPij7uQP0CdxB08uKQtSxFazAdcg1lRHRPNrGriCQ==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: IdZyWtXuEhP2ZIT2xJKo6RL2TtiTZu6E6jHqc6MU4phElDoIw1Eo38lIJbspOHqNT/nQKm3/8fT4rxHlhlgnDg==
-length: 2367
+- Lo scorrimento verticale e orizzontale è più fluido nei PDF pesanti. Studio PDF carica prima le pagine visibili e riutilizza il documento già aperto.
+- Quando torni indietro, puoi rivedere le anteprime e le pagine modificabili conservate in memoria. L’app limita lo spazio dedicato a ciascuna e scarta le copie quando il documento cambia.
+- Le pagine con migliaia di tracciati vettoriali richiedono meno memoria durante l’analisi. Puoi leggerle mentre Studio PDF prepara gli strumenti di modifica.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.4/Studio-PDF-2.8.4-aggiornamento.zip" length="34960670" type="application/octet-stream" sparkle:version="76" sparkle:shortVersionString="2.8.4" sparkle:edSignature="xazNqmmtYcP9IRNAX0supzI8LHrAHTt3YxtnPPZ68JllJlNLW2MFfZIej/aB2VjYSYE0Z2NW87wdEs0UyifnDA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 2TWrB2t8dWLJVJbK3hIp80gxjw8DfMD5mRSPJt4AfPZbHdi8aW6AHh8XHjJjvB2mm/iJATlurWpKxd093pUCBQ==
+length: 2177
 -->
