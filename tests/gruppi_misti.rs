@@ -7,10 +7,15 @@ use studio_pdf::{
 };
 
 fn sample() -> Result<(Engine, Snapshot)> {
+    sample_with(lopdf::xref::XrefType::CrossReferenceStream)
+}
+
+fn sample_with(kind: lopdf::xref::XrefType) -> Result<(Engine, Snapshot)> {
     let engine = Engine::load(std::path::Path::new(
         &std::env::var_os("PDFIUM_LIB").ok_or("PDFIUM_LIB")?,
     ))?;
     let mut doc = Document::with_version("1.7");
+    doc.reference_table.cross_reference_type = kind;
     let pages = doc.new_object_id();
     let marks = doc.add_object(Stream::new(
         dictionary! {
@@ -242,8 +247,20 @@ fn permissions_and_page_rotation_are_respected() -> Result<()> {
     )?;
     assert!(e.select_items(&locked, 0, &[1, 2]).is_err());
     assert!(e.group_elements(&locked, 0, &elements, true).is_err());
-    let rotated = e.page_op(&src, 0, studio_pdf::PageOp::Rotate)?;
-    assert!(e.group_elements(&rotated, 0, &elements, true).is_err());
+    let mut rotated = src.clone();
+    for turns in 1..=3 {
+        rotated = e.page_op(&rotated, 0, studio_pdf::PageOp::Rotate)?;
+        let grouped = e.group_elements(&rotated, 0, &elements, true)?;
+        assert_eq!(e.element_groups(&grouped, 0)?, vec![elements.to_vec()]);
+        assert_eq!(e.preview(&grouped, 0)?.rotation, turns);
+        assert!(e.render_page(&rotated, 0, 512)? == e.render_page(&grouped, 0, 512)?);
+        let moved = e.translate_elements(&grouped, 0, &elements, [4., 5.])?;
+        assert_eq!(e.preview(&moved, 0)?.rotation, turns);
+        assert!(e.render_page(&rotated, 1, 512)? == e.render_page(&moved, 1, 512)?);
+        let split = e.group_elements(&moved, 0, &elements, false)?;
+        assert!(e.element_groups(&split, 0)?.is_empty());
+        assert!(e.render_page(&moved, 0, 512)? == e.render_page(&split, 0, 512)?);
+    }
     Ok(())
 }
 
@@ -337,5 +354,26 @@ fn highlighted_spans_survive_recovery_and_paragraph_layout() -> Result<()> {
         assert_eq!(line.marks, paint.marks);
         assert_eq!(line.highlight_rgb, paint.highlight_rgb);
     }
+    Ok(())
+}
+
+#[test]
+fn grouping_with_a_displaced_table_pointer_keeps_shared_streams() -> Result<()> {
+    let (e, valid) = sample_with(lopdf::xref::XrefType::CrossReferenceTable)?;
+    let table = valid.windows(5).rposition(|w| w == b"\nxref").unwrap() + 1;
+    let marker = valid.windows(9).rposition(|w| w == b"startxref").unwrap();
+    let mut input = b"% extra\n".to_vec();
+    input.extend_from_slice(&valid[..marker]);
+    input.extend_from_slice(format!("startxref\n{}\n%%EOF\n% app\n", table + 5).as_bytes());
+    assert!(Document::load_mem(&input).is_err());
+    let saved = e.group_elements(&input, 0, &[Item(1), Item(2)], true)?;
+    assert_eq!(e.element_groups(&saved, 0)?, vec![vec![Item(1), Item(2)]]);
+    assert!(Document::load_mem(&saved).is_ok());
+    for page in [0, 1] {
+        assert!(e.render_page(&saved, page, 512)? == e.render_page(&valid, page, 512)?);
+    }
+    let split = e.group_elements(&saved, 0, &[Item(1), Item(2)], false)?;
+    assert!(e.element_groups(&split, 0)?.is_empty());
+    assert!(e.render_page(&split, 0, 512)? == e.render_page(&valid, 0, 512)?);
     Ok(())
 }

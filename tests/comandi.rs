@@ -87,7 +87,8 @@ fn comandi_desktop() -> Result<()> {
     assert_eq!(e.page_count(&pages)?, 3);
     pages = e.page_op(&pages, 1, PageOp::Delete)?;
     pages = e.page_op(&pages, 0, PageOp::Reverse)?;
-    assert!(e.preview(&pages, 0)?.read_only);
+    assert!(!e.preview(&pages, 0)?.read_only);
+    assert_eq!(e.preview(&pages, 0)?.rotation, 1);
     pages = e.page_op(&pages, 0, PageOp::Move(1))?;
     assert_eq!(e.fields(&pages, 0)?[0].value, "IT-042");
     assert_eq!(e.page_count(&e.import_pages(&pages, A, 0, false)?)?, 3);

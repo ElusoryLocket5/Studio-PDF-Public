@@ -73,7 +73,11 @@ fn non_contiguous_extraction_respects_order_crop_and_rotation() -> Result<()> {
         );
     }
     let rotated = e.preview(&extracted, 1)?;
-    assert!(rotated.read_only && rotated.pages_editable);
+    assert!(!rotated.read_only && rotated.pages_editable);
+    assert_eq!(rotated.rotation, 1);
+    let cropped = e.preview(&extracted, 0)?;
+    assert!(!cropped.read_only && cropped.pages_editable);
+    assert_eq!(cropped.origin, [30., 30.]);
     Ok(())
 }
 fn objects(e: &Engine) -> Result<Snapshot> {

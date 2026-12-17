@@ -46,7 +46,8 @@ fn percorso_su_due_documenti() -> Result<()> {
     assert_eq!(start.items.len(), 10);
     assert_eq!(start.points, [620., 480.]);
     assert_eq!(start.rgba.len(), start.size[0] * start.size[1] * 4);
-    assert!(engine.preview(b.current(), 1)?.read_only);
+    assert!(!engine.preview(b.current(), 1)?.read_only);
+    assert_eq!(engine.preview(b.current(), 1)?.rotation, 1);
     assert!(engine.preview(b.current(), -1).is_err());
     assert!(engine.preview(b.current(), 2).is_err());
     assert!(engine

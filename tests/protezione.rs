@@ -28,22 +28,21 @@ fn no_payload(pdf: &[u8], tokens: &[&str]) -> Result<()> {
             );
         }
     }
-    for token in tokens {
-        let hex = token
-            .as_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        for bytes in &buffers {
-            for value in [
-                token.as_bytes(),
-                hex.as_bytes(),
-                hex.to_uppercase().as_bytes(),
+    // Include bytes from decompressed streams. These synthetic tokens are
+    // ASCII and therefore survive lossy UTF-8 conversion of the binary data.
+    for bytes in &buffers {
+        let data = String::from_utf8_lossy(bytes);
+        for token in tokens {
+            assert!(token.is_ascii());
+            for raw in [
+                token.as_bytes().to_vec(),
+                token.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                token.encode_utf16().flat_map(u16::to_le_bytes).collect(),
             ] {
-                assert!(
-                    !bytes.windows(value.len()).any(|part| part == value),
-                    "Dati residui: {token}"
-                );
+                let hex = raw.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                for value in [std::str::from_utf8(&raw)?, &hex, &hex.to_uppercase()] {
+                    assert!(!data.contains(value), "Dati residui: {token}");
+                }
             }
         }
     }
@@ -226,5 +225,165 @@ fn dati_strutturati_richiedono_appiattimento_esplicito() -> Result<()> {
         );
     }
     no_payload(&clean, &["TAG-SECRET-9847"])?;
+    Ok(())
+}
+
+fn revision_fixture(e: &Engine) -> Result<Snapshot> {
+    use studio_pdf::Element::Item;
+    let blank = e.page_op(&e.blank()?, 0, studio_pdf::PageOp::Size(260., 175.))?;
+    let first = e.insert_text(&blank, 0, [20., 130.], SECRET, Style::default())?;
+    let next = e.insert_text(&first, 0, [20., 85.], "Visibile", Style::default())?;
+    let mut doc = Document::load_mem(&next)?;
+    let info = doc.add_object(dictionary! {"Author" => Object::string_literal("INFO-9847")});
+    doc.trailer.set("Info", info);
+    doc.trailer.set(
+        "ID",
+        vec![
+            Object::string_literal("ID-9847"),
+            Object::string_literal("ID-9847"),
+        ],
+    );
+    let page = doc.get_pages()[&1];
+    let xmp = doc.add_object(Stream::new(
+        dictionary! {"Type"=>"Metadata", "Subtype"=>"XML"},
+        b"<secret>XMP-CATALOG-9847</secret>".to_vec(),
+    ));
+    doc.catalog_mut()?.set("Metadata", xmp);
+    let mut packet = Stream::new(
+        dictionary! {"Type"=>"Metadata", "Subtype"=>"XML"},
+        b"<secret>XMP-PAGE-9847</secret>".repeat(12),
+    );
+    packet.compress()?;
+    let packet = doc.add_object(packet);
+    let pg = doc.get_dictionary_mut(page)?;
+    pg.set("Metadata", packet);
+    pg.set(
+        "PieceInfo",
+        dictionary! {"Editor"=>dictionary!{"Private"=>Object::string_literal("REVISION-9847")}},
+    );
+    pg.set("LastModified", Object::string_literal("MODIFIED-9847"));
+    pg.set(
+        "PresSteps",
+        dictionary! {"Private"=>Object::string_literal("STEP-9847")},
+    );
+    // Il contrassegno può conservare la copia precedente delle istruzioni.
+    let mut mark = Stream::new(
+        dictionary! {"StudioMark"=>"Watermark","StudioOriginal"=>Object::string_literal("PREVIOUS-TEXT-9847")},
+        b"q 0 g 44 44 4 4 re f Q".to_vec(),
+    );
+    mark.compress()?;
+    let mark = doc.add_object(mark);
+    let mut streams = doc
+        .get_page_contents(page)
+        .into_iter()
+        .map(Object::Reference)
+        .collect::<Vec<_>>();
+    streams.push(Object::Reference(mark));
+    doc.get_dictionary_mut(page)?.set("Contents", streams);
+    let copy = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"OLD-CONTENTS-9847".to_vec(),
+    ));
+    doc.get_dictionary_mut(page)?.set("Thumb", copy);
+    doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"UNUSED-REVISION-9847".to_vec(),
+    ));
+    let grouped = e.group_elements(&serialized(doc)?, 0, &[Item(0), Item(1)], true)?;
+    assert_eq!(e.element_groups(&grouped, 0)?.len(), 1);
+    Ok(grouped)
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn rimuovi_metadati_elimina_anche_xmp_di_pagina_senza_toccare_il_testo() -> Result<()> {
+    let e = engine()?;
+    let source = revision_fixture(&e)?;
+    let cleaned = e.page_op(&source, 0, studio_pdf::PageOp::Metadata)?;
+    let d = Document::load_mem(&cleaned)?;
+    assert!(!d.trailer.has(b"Info"));
+    assert!(!d.catalog()?.has(b"Metadata"));
+    assert!(!d.get_dictionary(d.get_pages()[&1])?.has(b"Metadata"));
+    no_payload(
+        &cleaned,
+        &["INFO-9847", "XMP-CATALOG-9847", "XMP-PAGE-9847"],
+    )?;
+    assert_eq!(e.readable_text(&cleaned, 0)?, e.readable_text(&source, 0)?);
+    assert!(e.render_page(&source, 0, 500)? == e.render_page(&cleaned, 0, 500)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn sbianca_e_marcatura_sono_visive_redazione_e_sanificazione_eliminano_le_revisioni() -> Result<()>
+{
+    let e = engine()?;
+    let source = revision_fixture(&e)?;
+    let area = e.find(&source, SECRET)?[0].rect.unwrap();
+    let covered = e.cover(&source, 0, area)?;
+    assert!(e.readable_text(&covered, 0)?.contains(SECRET));
+    let marked = e.mark_redaction(&source, 0, area)?;
+    assert!(e.readable_text(&marked, 0)?.contains(SECRET));
+    let (sanitized, report) = e.sanitize(&source, false)?;
+    assert!(report.metadata >= 3 && report.private_data >= 2 && report.thumbnails >= 1);
+    assert!(e.readable_text(&sanitized, 0)?.contains(SECRET));
+    let vector = e.apply_redactions(&marked, RedactionMode::PreserveObjects)?;
+    assert!(e.readable_text(&vector, 0)?.contains("Visibile"));
+    let raster = e.apply_redactions(&marked, RedactionMode::RasterizePages)?;
+    for (out, redacted) in [(sanitized, false), (vector, true), (raster, true)] {
+        let doc = Document::load_mem(&out)?;
+        let pg = doc.get_dictionary(doc.get_pages()[&1])?;
+        assert!(!pg.has(b"StudioObjectGroups"));
+        assert!(!pg.has(b"PieceInfo"));
+        assert!(!doc.trailer.has(b"Prev") && !doc.trailer.has(b"Info"));
+        no_payload(
+            &out,
+            &[
+                "INFO-9847",
+                "XMP-CATALOG-9847",
+                "XMP-PAGE-9847",
+                "REVISION-9847",
+                "MODIFIED-9847",
+                "STEP-9847",
+                "PREVIOUS-TEXT-9847",
+                "OLD-CONTENTS-9847",
+                "UNUSED-REVISION-9847",
+                "ID-9847",
+            ],
+        )?;
+        if redacted {
+            no_payload(&out, &[SECRET])?;
+            assert!(!e.readable_text(&out, 0)?.contains(SECRET));
+            assert!(e.redactions(&out)?.is_empty());
+        }
+    }
+    assert!(e.readable_text(&source, 0)?.contains(SECRET));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn metadati_ancora_raggiungibili_o_marcatura_esterna_bloccano_la_conferma() -> Result<()> {
+    let e = engine()?;
+    let source = revision_fixture(&e)?;
+    let mut doc = Document::load_mem(&source)?;
+    let alias = doc.trailer.get(b"Info")?.clone();
+    doc.catalog_mut()?.set("ReviewerCopy", alias);
+    let linked = serialized(doc)?;
+    assert!(e.page_op(&linked, 0, studio_pdf::PageOp::Metadata).is_err());
+    assert!(e.sanitize(&linked, false).is_err());
+    let mut doc = Document::load_mem(&source)?;
+    let marker=doc.add_object(dictionary!{"Type"=>"Annot","Subtype"=>"Redact","Rect"=>vec![10.into(),10.into(),1100.into(),1150.into()]});
+    let id = doc.get_pages()[&1];
+    doc.get_dictionary_mut(id)?
+        .set("Annots", vec![Object::Reference(marker)]);
+    let invalid = serialized(doc)?;
+    for mode in [
+        RedactionMode::PreserveObjects,
+        RedactionMode::RasterizePages,
+    ] {
+        assert!(e.apply_redactions(&invalid, mode).is_err());
+    }
+    assert!(e.readable_text(&invalid, 0)?.contains(SECRET));
     Ok(())
 }
