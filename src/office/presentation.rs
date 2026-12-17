@@ -131,19 +131,7 @@ pub(super) fn editable(
     for caption in &captions {
         page.objects().get(caption.index)?.set_inactive()?;
     }
-    let bitmap = page.render_with_config(
-        &PdfRenderConfig::new()
-            .set_target_width(1680)
-            .set_maximum_height(5040)
-            .render_form_data(true),
-    )?;
-    let Some(background) = image::RgbaImage::from_raw(
-        bitmap.width() as u32,
-        bitmap.height() as u32,
-        bitmap.as_rgba_bytes(),
-    ) else {
-        return Ok(None);
-    };
+    let background = crate::pdf_pixels::render(page, 1680, 5040, true)?;
     if original.dimensions() != background.dimensions() {
         return Ok(None);
     }
