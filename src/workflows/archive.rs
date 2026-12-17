@@ -57,9 +57,9 @@ impl Job {
                     } else {
                         Validation::Unchecked(
                             if archive::validator().is_some() {
-                                "Verifica esterna deselezionata."
+                                crate::language::tr("Verifica esterna deselezionata.")
                             } else {
-                                "veraPDF non è installato."
+                                crate::language::tr("veraPDF non è installato.")
                             }
                             .into(),
                         )
@@ -72,7 +72,7 @@ impl Job {
             input,
             stop,
             events,
-            status: "Preparazione…".into(),
+            status: crate::language::tr("Preparazione…").into(),
             fraction: 0.,
             result: None,
             check_only,
@@ -84,15 +84,21 @@ impl Job {
                 Ok(Event::Progress(i, n)) => {
                     self.fraction = i as f32 / n as f32;
                     self.status = if i < n {
-                        format!("Pagina {} di {n}", i + 1)
+                        if crate::language::english() {
+                            format!("Page {} of {n}", i + 1)
+                        } else {
+                            format!("Pagina {} di {n}", i + 1)
+                        }
                     } else {
-                        "Controllo di pagine, pixel e profilo sRGB…".into()
+                        crate::language::tr("Controllo di pagine, pixel e profilo sRGB…").into()
                     };
                 }
-                Ok(Event::Verifying) => self.status = "Verifica locale con veraPDF…".into(),
+                Ok(Event::Verifying) => {
+                    self.status = crate::language::tr("Verifica locale con veraPDF…").into()
+                }
                 Ok(Event::Complete(out)) => self.result = Some(out),
                 Err(TryRecvError::Disconnected) => {
-                    self.result = Some(Err("Preparazione interrotta.".into()))
+                    self.result = Some(Err(crate::language::tr("Preparazione interrotta.").into()))
                 }
                 Err(TryRecvError::Empty) => break,
             }
@@ -108,26 +114,30 @@ impl Job {
                 }
                 Ok((_, validation)) => {
                     if !self.check_only {
-                        ui.label("Controllo interno superato per pagine, pixel, metadati e profilo sRGB.");
+                        ui.label(crate::language::tr("Controllo interno superato per pagine, pixel, metadati e profilo sRGB."));
                     }
                     match validation {
                         Validation::Passed => {
-                            ui.strong("Conformità PDF/A-2b verificata da veraPDF.");
+                            ui.strong(crate::language::tr(
+                                "Conformità PDF/A-2b verificata da veraPDF.",
+                            ));
                         }
                         Validation::Failed => {
                             ui.colored_label(
                                 ui.visuals().error_fg_color,
-                                "Il documento non ha superato la verifica PDF/A-2b di veraPDF.",
+                                crate::language::tr(
+                                    "Il documento non ha superato la verifica PDF/A-2b di veraPDF.",
+                                ),
                             );
                         }
                         Validation::Unchecked(message) => {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
-                                "Conformità PDF/A-2b non verificata.",
+                                crate::language::tr("Conformità PDF/A-2b non verificata."),
                             );
                             ui.label(message);
                             if !self.check_only {
-                                ui.small("Prima di consegnare questa copia come PDF/A, falla controllare con veraPDF.");
+                                ui.small(crate::language::tr("Prima di consegnare questa copia come PDF/A, falla controllare con veraPDF."));
                             }
                         }
                     }
@@ -158,20 +168,20 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog) {
         return;
     }
     let available = archive::validator().is_some();
-    section_title(ui, "Archiviazione PDF/A-2b");
+    section_title(ui, crate::language::tr("Archiviazione PDF/A-2b"));
     crate::preferences::radio(
         ui,
         &mut d.extra.flags[1],
         false,
-        "Prepara una copia per l’archivio",
+        crate::language::tr("Prepara una copia per l’archivio"),
     );
     ui.add_enabled_ui(!d.extra.flags[1],|ui|{
-        ui.label("Ogni pagina diventa un’immagine a colori. Testo, collegamenti e moduli non saranno interattivi o ricercabili. Il PDF aperto resta intatto.");
+        ui.label(crate::language::tr("Ogni pagina diventa un’immagine a colori. Testo, collegamenti e moduli non saranno interattivi o ricercabili. Il PDF aperto resta intatto."));
         ui.horizontal(|ui|{
-            ui.label("Risoluzione");
+            ui.label(crate::language::tr("Risoluzione"));
             for (i,dpi) in DPI.into_iter().enumerate(){crate::preferences::radio(ui,&mut d.extra.choice,i,format!("{dpi} dpi"));}
         });
-        if available{crate::preferences::check(ui,&mut d.extra.flags[0],"Verifica la copia con veraPDF sul Mac");}
+        if available{crate::preferences::check(ui,&mut d.extra.flags[0],crate::language::tr("Verifica la copia con veraPDF sul Mac"));}
     });
     ui.separator();
     ui.add_enabled_ui(available, |ui| {
@@ -179,15 +189,15 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog) {
             ui,
             &mut d.extra.flags[1],
             true,
-            "Verifica solo il PDF aperto con veraPDF",
+            crate::language::tr("Verifica solo il PDF aperto con veraPDF"),
         );
     });
     if !available {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            "veraPDF non trovato. La copia avrà conformità non verificata.",
+            crate::language::tr("veraPDF non trovato. La copia avrà conformità non verificata."),
         );
-        ui.small("Il controllo interno verifica la leggibilità e le immagini. Per la verifica completa serve veraPDF installato sul Mac.");
+        ui.small(crate::language::tr("Il controllo interno verifica la leggibilità e le immagini. Per la verifica completa serve veraPDF installato sul Mac."));
     }
 }
 
@@ -195,15 +205,15 @@ pub(super) fn footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bo
     let title = if let Some(job) = &d.extra.archive {
         job.output().map(|(_, verified)| {
             if verified {
-                "Salva copia…"
+                crate::language::tr("Salva copia…")
             } else {
-                "Salva copia non verificata…"
+                crate::language::tr("Salva copia non verificata…")
             }
         })
     } else if d.extra.flags[1] {
-        Some("Verifica")
+        Some(crate::language::tr("Verifica"))
     } else {
-        Some("Prepara")
+        Some(crate::language::tr("Prepara"))
     };
     if let Some(title) = title {
         if ui
@@ -224,7 +234,11 @@ pub(super) fn footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bo
         .is_some_and(|job| job.result.is_some());
     ui.add_sized(
         [75., 26.],
-        Button::new(if complete { "Chiudi" } else { "Annulla" }),
+        Button::new(if complete {
+            crate::language::tr("Chiudi")
+        } else {
+            crate::language::tr("Annulla")
+        }),
     )
     .clicked()
 }
@@ -232,21 +246,27 @@ pub(super) fn footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>) -> bo
 pub(super) fn submit(studio: &mut Studio) -> Result<()> {
     let input = studio.current().history.current().clone();
     let name = studio.current().name.clone();
-    let d = studio.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+    let d = studio
+        .ui
+        .dialog
+        .as_mut()
+        .ok_or(crate::language::tr("Finestra assente."))?;
     if let Some(job) = &d.extra.archive {
         let Some((data, verified)) = job.output() else {
             return Ok(());
         };
         if !Arc::ptr_eq(&input, &job.input) {
-            return Err("Il documento è cambiato. Prepara una nuova copia.".into());
+            return Err(
+                crate::language::tr("Il documento è cambiato. Prepara una nuova copia.").into(),
+            );
         }
         let suffix = if verified {
             "PDF-A-2b"
         } else {
-            "archivio - conformità non verificata"
+            crate::language::tr("archivio - conformità non verificata")
         };
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Salva copia per l’archivio")
+            .set_title(crate::language::tr("Salva copia per l’archivio"))
             .set_file_name(format!("{name} - {suffix}.pdf"))
             .add_filter("PDF", &["pdf"])
             .save_file()
@@ -254,14 +274,16 @@ pub(super) fn submit(studio: &mut Studio) -> Result<()> {
             saving::write_copy(&path, data)?;
             studio.ui.dialog = None;
             studio.status = if verified {
-                "Copia PDF/A-2b verificata e salvata."
+                crate::language::tr("Copia PDF/A-2b verificata e salvata.")
             } else {
-                "Copia salvata con conformità PDF/A-2b non verificata."
+                crate::language::tr("Copia salvata con conformità PDF/A-2b non verificata.")
             }
             .into();
         }
     } else {
-        let dpi = *DPI.get(d.extra.choice).ok_or("Risoluzione non valida.")?;
+        let dpi = *DPI
+            .get(d.extra.choice)
+            .ok_or(crate::language::tr("Risoluzione non valida."))?;
         d.extra.archive = Some(Job::start(input, dpi, d.extra.flags[0], d.extra.flags[1])?);
     }
     Ok(())
@@ -318,7 +340,7 @@ fn archivio_pannello_firma_conferma_password_e_lavoro_su_copia() -> Result<()> {
         std::thread::sleep(Duration::from_millis(10));
         job.poll();
     }
-    let (out, verified) = job.output().ok_or("Copia mancante.")?;
+    let (out, verified) = job.output().ok_or(crate::language::tr("Copia mancante."))?;
     assert!(!verified);
     assert!(!Arc::ptr_eq(out, &sample));
     let out = out.clone();
