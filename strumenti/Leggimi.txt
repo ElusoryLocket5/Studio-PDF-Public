@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.8.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.1   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.1
+
+In Impostazioni → Aspetto scegli Italiano o English. La preferenza resta sul Mac e non modifica il testo dei PDF. I menu principali, le categorie e i pannelli più usati sono bilingui. Alcuni messaggi tecnici restano in italiano.
+
+Aggiunto il cask per Homebrew nel repository del progetto. Il DMG conserva la firma locale e non è notarizzato da Apple.
 
 NOVITÀ DELLA VERSIONE 2.8.0
 
