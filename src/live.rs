@@ -118,7 +118,7 @@ impl Edit {
         if let Some(options) = &saved.paragraph {
             if !options.width.is_finite()
                 || !(4.0..=100_000.).contains(&options.width)
-                || !(1.0..=3.).contains(&options.spacing)
+                || !options.valid_spacing()
                 || !options.valid_runs(saved.new.chars().count())
                 || options.following.len() > 127
             {
@@ -358,7 +358,7 @@ impl Edit {
     /// L'anteprima e Invio, anche nello stesso fotogramma, provano gli
     /// stessi byte. La selezione e lo stile salvato nella bozza restano
     /// quelli del PDF finché l'utente non conferma la modifica.
-    fn revision_with_font(
+    pub(super) fn revision_with_font(
         &self,
         engine: &Engine,
         doc: &Document,
@@ -1222,5 +1222,23 @@ fn paragraph_controls(ui: &mut Ui, options: &mut Paragraph, limit: f32) {
             }
         });
         ui.small("Invio inizia una voce. Il testo va a capo automaticamente.");
+    });
+    ui.collapsing("Spaziatura tra paragrafi", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (name, value) in [
+                ("Prima", &mut options.space_before),
+                ("Dopo", &mut options.space_after),
+            ] {
+                ui.label(name);
+                ui.add(
+                    DragValue::new(value)
+                        .speed(0.5)
+                        .max_decimals(1)
+                        .range(0.0..=144.)
+                        .suffix(" pt"),
+                );
+            }
+        });
+        ui.small("Invio separa i paragrafi. Le righe a capo automatico conservano l’interlinea.");
     });
 }

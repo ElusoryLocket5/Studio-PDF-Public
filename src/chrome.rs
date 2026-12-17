@@ -2009,6 +2009,12 @@ impl Studio {
                                 *act = Some(Action::ScrollHit(1));
                             }
                         });
+                        if ui.add_enabled(
+                            self.modify && self.view.as_ref().is_some_and(|v| !v.read_only),
+                            Button::new("Trova e sostituisci…"),
+                        ).on_disabled_hover_text("Attiva Modifica su un PDF modificabile.").clicked() {
+                            *act = Some(Action::Cmd("find-replace"));
+                        }
                         ui.label(format!("{} risultati", self.ui.hits.len()));
                         let result_height = if self.ui.properties {
                             (ui.available_height() - 260.).clamp(35., 380.)
@@ -2537,6 +2543,7 @@ impl Studio {
                 ScrollArea::vertical().id_salt(("contenuto-dialogo",d.cmd)).auto_shrink([false,true]).max_height((ctx.content_rect().height()-190.).max(210.)).show(ui, |ui| {
                     ui.set_min_width(width-50.);
                     match d.cmd {
+                        "find-replace"=>if let Some(panel)=d.extra.replace.as_mut(){panel.show(ui,act);},
                         "review_compare"=>if let Some(panel)=d.extra.comparison.as_mut(){panel.show(ui,&self.engine,act);},
                         "review_comments"=>if let Some(panel)=d.extra.comments.as_mut(){panel.show(ui,act);},
                         _ if workflows::is_dialog(d.cmd) => workflows::draw_dialog(ui, d, act),

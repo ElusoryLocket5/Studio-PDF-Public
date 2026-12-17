@@ -29,6 +29,7 @@ pub(super) struct Extra {
     pub file: Option<PathBuf>,
     pub choice: usize,
     pub versions: Vec<versions::Entry>,
+    pub replace: Option<Box<find_replace::Panel>>,
     pub comparison: Option<Box<review_ui::ComparePanel>>,
     pub comments: Option<Box<review_ui::CommentPanel>>,
     pub store: esign::Store,
@@ -345,7 +346,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
     let mut cancel = false;
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if matches!(d.cmd, "review_compare" | "review_comments") {
+            if matches!(d.cmd, "review_compare" | "review_comments" | "find-replace") {
                 let dirty = d.extra.comments.as_ref().is_some_and(|c| c.dirty());
                 cancel = ui
                     .add_enabled(!dirty, Button::new("Chiudi").min_size(vec2(70., 26.)))

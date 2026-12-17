@@ -27,6 +27,7 @@ mod continuity;
 mod continuous;
 mod diagnostics;
 mod fill_sign;
+mod find_replace;
 mod font_picker;
 mod formatting;
 mod gestures;

@@ -93,6 +93,11 @@ impl TextSpan {
 pub struct Paragraph {
     pub width: f32,
     pub spacing: f32,
+    /// Spazi aggiuntivi in punti, solo per paragrafi separati da Invio.
+    #[serde(default)]
+    pub space_before: f32,
+    #[serde(default)]
+    pub space_after: f32,
     pub alignment: Alignment,
     #[serde(default)]
     pub indent: f32,
@@ -123,6 +128,8 @@ impl Paragraph {
         Self {
             width,
             spacing: 1.25,
+            space_before: 0.,
+            space_after: 0.,
             alignment: Alignment::Left,
             indent: 0.,
             first_indent: 0.,
@@ -131,6 +138,11 @@ impl Paragraph {
             spans: vec![],
             following: vec![],
         }
+    }
+    pub fn valid_spacing(&self) -> bool {
+        (1.0..=3.).contains(&self.spacing)
+            && (0.0..=144.).contains(&self.space_before)
+            && (0.0..=144.).contains(&self.space_after)
     }
     // Conserva gli stili nei tratti invariati, sostituisce solo il testo modificato.
     pub fn rebase(&mut self, old: &str, new: &str, base: InlineStyle) {
@@ -346,6 +358,11 @@ fn wrap(
     let mut number = 0;
     let mut previous_size = 0.0_f32;
     while start < chars.len() {
+        // La spaziatura non va ripetuta durante il ritorno automatico a capo.
+        y -= opts.space_before;
+        if start > 0 {
+            y -= opts.space_after;
+        }
         let end = chars[start..]
             .iter()
             .position(|&c| c == '\n')
@@ -560,7 +577,7 @@ impl Engine {
             || x < 0.
             || y <= 0.
             || !(4.0..=180.).contains(&style.size)
-            || !(1.0..=3.).contains(&options.spacing)
+            || !options.valid_spacing()
             || !(4.0..=100_000.).contains(&options.width)
             || options.following.len() > 127
             || (edit.original.is_none() && !options.following.is_empty())

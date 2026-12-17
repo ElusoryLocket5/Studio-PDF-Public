@@ -662,6 +662,8 @@ impl Studio {
                 )?;
                 self.open_generated(ctx, "Appunti", result)?;
             }
+            "find-replace" => self.start_replace()?,
+            "find-commit" => self.commit_replace(ctx)?,
             "search" => {
                 self.ui.focus_search = true;
                 self.ui.search_open = true;

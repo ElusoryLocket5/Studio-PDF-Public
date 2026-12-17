@@ -65,7 +65,7 @@ impl State {
             }
             "paste" => self.text_input || (self.editable && self.clipboard),
             "selectall" => self.text_input || self.has_document,
-            "character" => self.editable,
+            "character" | "find-replace" => self.editable,
             "spread" => self.can_spread,
             _ => self.has_document,
         }
@@ -556,6 +556,14 @@ impl Controller {
         controller.add(mtm, &edit, "Carattere…", "character", "d", cmd);
         separator(mtm, &edit);
         controller.add(mtm, &edit, "Trova…", "search", "f", cmd);
+        controller.add(
+            mtm,
+            &edit,
+            "Trova e sostituisci…",
+            "find-replace",
+            "f",
+            option,
+        );
 
         let view = submenu(mtm, &controller.menu, "Vista");
         controller.add(mtm, &view, "Ingrandisci", "zoom-in", "+", cmd);
