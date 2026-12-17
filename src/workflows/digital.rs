@@ -166,9 +166,20 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
     {
         *action = Some(Action::Cmd("identity_info"));
     }
-    if !d.extra.certificate.is_empty() {
-        ui.small(&d.extra.certificate);
-        ui.small("La lettura del certificato non ne verifica l’attendibilità.");
+    if let Some(report) = &d.extra.certificate {
+        ui.add(Label::new(&report.description).wrap().selectable(true));
+        ui.small(crypto::CERTIFICATE_LIMITS);
+        if ui
+            .button("Copia rapporto del certificato")
+            .on_hover_text("Copia i dati pubblici del certificato negli appunti")
+            .clicked()
+        {
+            ui.ctx().copy_text(format!(
+                "{}\n{}",
+                report.description,
+                crypto::CERTIFICATE_LIMITS
+            ));
+        }
     }
     ui.separator();
     section_title(ui, "Dati della firma");
@@ -194,7 +205,10 @@ pub(super) fn draw(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Action>) {
         &mut d.extra.flags[1],
         "Salva una copia firmata e lascia aperto l’originale",
     );
-    ui.small("La verifica riguarda l’integrità del documento. Attendibilità, revoca e marca temporale richiedono controlli separati.");
+    ui.small("Prima della firma controlliamo le date del certificato e la catena locale. Un certificato scaduto o non ancora valido blocca la firma. Puoi usare un’identità autofirmata.");
+    if d.extra.certificate.is_none() {
+        ui.small(crypto::CERTIFICATE_LIMITS);
+    }
 }
 
 pub(super) fn verification(ui: &mut Ui, d: &Dialog) {
@@ -206,14 +220,7 @@ pub(super) fn verification(ui: &mut Ui, d: &Dialog) {
         if i > 0 {
             ui.separator();
         }
-        let status = if !report.integrity_valid {
-            "Integrità non verificata"
-        } else if !report.covers_entire_document {
-            "Documento modificato dopo la firma"
-        } else {
-            "Integrità valida su tutto il documento"
-        };
-        ui.strong(format!("Firma {} · {status}", i + 1));
+        ui.strong(format!("Firma {} · {}", i + 1, report.status()));
         ui.label(&report.detail);
         if report.integrity_valid {
             ui.small(format!("Revisione firmata di {} byte", report.signed_bytes));
@@ -221,6 +228,15 @@ pub(super) fn verification(ui: &mut Ui, d: &Dialog) {
                 ui.strong("Certificato del firmatario");
                 ui.add(Label::new(&report.signer).wrap().selectable(true));
             }
+        }
+        ui.small(crypto::CERTIFICATE_LIMITS);
+        if ui
+            .button("Copia rapporto di verifica")
+            .on_hover_text("Copia gli esiti e i dati pubblici del certificato negli appunti")
+            .clicked()
+        {
+            ui.ctx()
+                .copy_text(format!("Firma {}\n{}", i + 1, report.summary()));
         }
         let fields = [
             ("Nome dichiarato", &report.name),
