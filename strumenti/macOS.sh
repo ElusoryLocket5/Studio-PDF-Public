@@ -70,6 +70,14 @@ if [[ "$universal" == si ]]; then
 fi
 lipo "$PDFIUM_LIB" -verify_arch "${architectures[@]}"
 export CARGO_TARGET_DIR="$base/target"
+# Keep the visual baseline mandatory for local and distribution builds.
+# A renamed or accidentally filtered test must not turn a release green.
+visual_log="$(mktemp -t studio-pdf-visual)"
+cargo test --locked --target "$host" --features desktop --test testo_grafica visual_ -- --include-ignored --format pretty | tee "$visual_log"
+for check in visual_reflow_preserves_grid_shared_stream_and_alpha visual_table_edits_preserve_all_cell_boundaries_and_neighbours; do
+    grep -Fqx "test $check ... ok" "$visual_log" || { echo "Test visivo mancante o fallito: $check" >&2; exit 1; }
+done
+rm -f "$visual_log"
 cargo test --locked --target "$host" --features desktop -- --include-ignored
 # Keep developer paths out of Rust panic messages, including dependencies.
 # Cargo's encoded form preserves paths with spaces as a single compiler flag.

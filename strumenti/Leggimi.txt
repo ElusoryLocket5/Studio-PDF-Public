@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.7.1   /   macOS 13 o successivo
+STUDIO PDF   /   2.7.2   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.7.2
+
+Nuovi test visivi prima della distribuzione controllano come cambia un paragrafo quando va a capo e come vengono modificate più celle di una tabella.
+
+A due risoluzioni vengono confrontati i pixel fuori dalla zona modificata e sulla pagina che condivide gli stessi contenuti, inclusi sfondi, maschere e trasparenze. Restano invariati i comandi e l’editor della 2.7.1.
 
 NOVITÀ DELLA VERSIONE 2.7.1
 
