@@ -1,6 +1,6 @@
 cask "studio-pdf" do
-  version "2.8.5"
-  sha256 "95a2e3d520e7bd942aa79be6ea9f7c294175c9e2839839f71232836f43a4d236"
+  version "2.8.6"
+  sha256 "544cc51f575ff61443a1534c7dfde0c7bec89f3ddca88b50660a6a3f2197a838"
 
   url "https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v#{version}/Studio-PDF-#{version}-universale.dmg"
   name "Studio PDF"

@@ -1112,10 +1112,19 @@ impl Studio {
         self.pause_update_installation();
         let doc = &mut self.docs[self.active];
         // Non aggiornare la cronologia finché la nuova pagina non si può visualizzare.
-        let reader = studio_pdf::worker::PageReader::default();
-        let (preview, page) = reader.navigation(&self.engine, &data, requested)?;
+        let compact = self.ui.page_cache.reader.movement_pending();
+        let (reader, preview, page) = self.ui.page_cache.reader.after_edit(
+            &self.engine,
+            doc.history.current(),
+            &data,
+            requested,
+        )?;
         let view = View::from_preview(ctx, &self.engine, &data, page, preview);
-        doc.history.apply(data);
+        if compact {
+            doc.history.apply_move(data, &doc.saved);
+        } else {
+            doc.history.apply(data);
+        }
         // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
         // Le trasformazioni, che mantengono gli indici, conservano la cache sotto.
         self.ui.image_editors.retain(|(id, _, _), _| *id != doc.id);
@@ -1137,7 +1146,19 @@ impl Studio {
             .get(self.active)
             .map(|d| d.history.current().clone())
         {
-            studio_pdf::with_snapshot(&data, || self.apply_action(ctx, action))
+            let page = matches!(
+                action,
+                Action::Transform(..)
+                    | Action::GraphicMove(..)
+                    | Action::MoveTogether(..)
+                    | Action::Nudge(..)
+            )
+            .then(|| self.current().page);
+            self.ui
+                .page_cache
+                .reader
+                .clone()
+                .edit_scope(&data, page, || self.apply_action(ctx, action))
         } else {
             self.apply_action(ctx, action)
         }
@@ -1424,16 +1445,12 @@ impl Studio {
                 self.set_document_zoom(z, None);
             }
             Undo | Redo => {
-                let history = &mut self.docs[i].history;
+                let doc = &mut self.docs[i];
                 let undo = matches!(action, Undo);
-                if if undo { history.undo() } else { history.redo() } {
+                if doc.history.navigate(undo, &doc.saved) {
                     if let Err(e) = self.refresh(ctx, i, page) {
-                        let h = &mut self.docs[i].history;
-                        if undo {
-                            h.redo();
-                        } else {
-                            h.undo();
-                        }
+                        let doc = &mut self.docs[i];
+                        doc.history.navigate(!undo, &doc.saved);
                         return Err(e);
                     }
                     self.status = if undo {

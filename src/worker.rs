@@ -3,7 +3,9 @@
 use crate::{
     pdf_pixels, Element, Engine, Field, Graphic, Office, PageOp, Preview, Result, Snapshot,
 };
+mod revision;
 use image::RgbaImage;
+pub(super) use revision::stage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
@@ -183,6 +185,7 @@ pub fn packaged() -> Result<bool> {
 
 #[derive(Serialize, Deserialize)]
 enum Request {
+    Revision,
     Find(String),
     Preview(i32, bool),
     Render(i32, i32),
@@ -530,7 +533,11 @@ impl<'a> Session<'a> {
         answer.result(&req)
     }
     pub(crate) fn preview(&mut self, page: i32, clamp: bool) -> Result<(Preview, i32)> {
-        let Reply::Preview(mut p) = self.request(Request::Preview(page, clamp))? else {
+        let reply = self.request(Request::Preview(page, clamp))?;
+        self.read_preview(reply, page, clamp)
+    }
+    fn read_preview(&mut self, reply: Reply, page: i32, clamp: bool) -> Result<(Preview, i32)> {
+        let Reply::Preview(mut p) = reply else {
             return Err(BAD.into());
         };
         if !valid(&p) || !clamp && !(0..p.pages).contains(&page) {
@@ -614,7 +621,7 @@ impl<'a> Session<'a> {
 // rendering, process termination or a wait on the UI. A foreground action
 // need not wait for a speculative render already in flight.
 #[derive(Clone, Default)]
-pub struct PageReader(Arc<Mutex<Pool>>);
+pub struct PageReader(Arc<Mutex<Pool>>, crate::pdf_depth::Checks);
 
 #[derive(Default)]
 struct Pool {
@@ -639,6 +646,34 @@ impl Idle {
 }
 
 impl PageReader {
+    /// Warm the host's own bounded structural checks only after the isolated
+    /// reader accepted a large editable PDF. Never block a foreground edit.
+    pub fn prepare_edits(&self, bytes: &Snapshot) {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        if bytes.len() < 16 << 20 || BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let source = Arc::downgrade(bytes);
+        let checks = self.1.clone();
+        let launch = std::thread::Builder::new()
+            .name("PDF preflight".into())
+            .spawn(move || {
+                struct Reset;
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        BUSY.store(false, Ordering::Release);
+                    }
+                }
+                let _reset = Reset;
+                if let Some(data) = source.upgrade() {
+                    checks.prepare(&data);
+                }
+            });
+        if launch.is_err() {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+
     fn take(&self, bytes: &Snapshot) -> Option<Session<'static>> {
         let mut idle = self.0.lock().ok()?.idle.take()?;
         (idle.source.ptr_eq(&Arc::downgrade(bytes)) && idle.healthy()).then_some(Session {
@@ -857,6 +892,7 @@ fn process<'a>(
         *strip = Some(e.open(bytes)?);
     }
     match job {
+        Request::Revision => Err(BAD.into()),
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp) => {
             let doc = strip.as_ref().ok_or(BAD)?;
@@ -954,15 +990,42 @@ pub fn serve() -> Result<()> {
     let mut io = unsafe { UnixStream::from_raw_fd(0) };
     io.peer_addr()?;
     let password = String::from_utf8(read_frame(&mut io, 4096)?)?;
-    let bytes = read_frame(&mut io, MAX_INPUT)?;
     let e = Engine::load(&lib)?;
-    if !password.is_empty() {
-        e.1.borrow_mut()
-            .insert(Sha256::digest(&bytes).into(), password);
+    let checks = crate::pdf_depth::Checks::default();
+    let mut pass = Some(password);
+    loop {
+        let mut size = [0; 4];
+        io.read_exact(&mut size)?;
+        let len = u32::from_le_bytes(size) as usize;
+        if !(1..=MAX_INPUT).contains(&len) {
+            return Err(BAD.into());
+        }
+        let mut bytes: Snapshot = std::iter::repeat_n(0u8, len).collect();
+        io.read_exact(Arc::get_mut(&mut bytes).ok_or(BAD)?)?;
+        if let Some(password) = pass.take().filter(|s| !s.is_empty()) {
+            e.1.borrow_mut()
+                .insert(Sha256::digest(&bytes).into(), password);
+        }
+        // All PDFium handles and index offsets die before the next input.
+        // Only this worker's own checks on identical streams can be reused.
+        let again = checks
+            .scope(|| crate::with_snapshot(&bytes, || serve_revision(&e, &bytes, &mut io)))?;
+        if !again {
+            return Ok(());
+        }
     }
+}
+
+fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool> {
     let mut strip = None;
-    let info = PageInfo::new(&bytes);
-    while let Some(req) = next_request(&mut io)? {
+    let info = PageInfo::new(bytes);
+    while let Some(req) = next_request(io)? {
+        if matches!(req, Request::Revision) {
+            if strip.is_none() || !e.1.borrow().is_empty() {
+                return Err(BAD.into());
+            }
+            return Ok(true);
+        }
         let keep = req.reusable();
         if !keep {
             strip = None;
@@ -972,7 +1035,7 @@ pub fn serve() -> Result<()> {
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
-        let (mut reply, payload) = match process(&e, req, &mut strip, &info) {
+        let (mut reply, payload) = match process(e, req, &mut strip, &info) {
             Ok(ok) => ok,
             Err(error) => (Reply::failure(opening, preview, error.as_ref()), Vec::new()),
         };
@@ -991,21 +1054,21 @@ pub fn serve() -> Result<()> {
         if json.len() > META {
             return Err(BAD.into());
         }
-        write_frame(&mut io, &json)?;
+        write_frame(io, &json)?;
         if let Some(data) = contours {
-            write_frame(&mut io, &data)?;
+            write_frame(io, &data)?;
         }
         if matches!(reply, Reply::Image(..) | Reply::Preview(..) | Reply::Output) {
-            write_frame(&mut io, &payload)?;
+            write_frame(io, &payload)?;
         }
         if !keep {
             // Wait for acknowledgement or caller teardown.
             let mut end = [0u8];
             let _ = io.read(&mut end);
-            return Ok(());
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]

@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.8.5   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.6   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.6
+
+Spostare testi, foto e grafiche nei PDF pesanti è più veloce. Studio PDF prepara la nuova anteprima mentre controlla la modifica.
+
+Per gli spostamenti successivi, Studio PDF riutilizza le verifiche sui dati rimasti identici e controlla la pagina prima di mostrare il risultato.
+
+Puoi annullare più spostamenti consecutivi nei file grandi. Quando possibile, la cronologia conserva solo i blocchi modificati, con lo stesso limite di memoria.
 
 NOVITÀ DELLA VERSIONE 2.8.5
 

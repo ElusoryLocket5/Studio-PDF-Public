@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.6
+
+**English**
+
+- Move text, photos and graphics faster in large PDFs. Studio PDF prepares the new preview while it checks the edit.
+- The next move can reuse checks on unchanged data. Studio PDF still verifies the page before showing the result.
+- Undo more consecutive moves in large files. Where possible, the history keeps only the blocks that changed, within the same memory budget.
+
+**Italiano**
+
+- Spostare testi, foto e grafiche nei PDF pesanti è più veloce. Studio PDF prepara la nuova anteprima mentre controlla la modifica.
+- Per gli spostamenti successivi, Studio PDF riutilizza le verifiche sui dati rimasti identici e controlla la pagina prima di mostrare il risultato.
+- Puoi annullare più spostamenti consecutivi nei file grandi. Quando possibile, la cronologia conserva solo i blocchi modificati, con lo stesso limite di memoria.
+
 ## 2.8.5
 
 **English**

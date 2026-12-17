@@ -256,13 +256,17 @@ impl Engine {
         Ok(())
     }
     pub(super) fn checked(&self, bytes: Vec<u8>, expected: i32) -> Result<Snapshot> {
-        let bytes = crate::font_resources::restore(bytes)?;
+        let mut bytes: Snapshot = bytes.into();
+        worker::stage(self, &bytes)?;
+        if let Some(restored) = crate::font_resources::restored(&bytes)? {
+            bytes = restored.into();
+        }
         let saved = self.open(&bytes)?;
         if saved.pages().len() != expected || expected < 1 {
             return Err("Numero di pagine inatteso.".into());
         }
         drop(saved);
-        Ok(bytes.into())
+        Ok(bytes)
     }
     pub fn user_unit(&self, bytes: &[u8], page: i32) -> f32 {
         units(bytes).get(page as usize).copied().unwrap_or(1.)

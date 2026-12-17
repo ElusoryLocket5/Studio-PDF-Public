@@ -12,6 +12,8 @@ mod pdf_pixels;
 pub mod worker;
 pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
+mod history_step;
+use history_step::Step as HistoryStep;
 pub mod fonts;
 mod form_text;
 mod graphic_detect;
@@ -1007,8 +1009,8 @@ impl Engine {
 /// Cronologia separata per documento. Una modifica fallita non crea una revisione.
 pub struct History {
     current: Snapshot,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
 }
 
 impl History {
@@ -1031,10 +1033,23 @@ impl History {
     }
 
     pub fn apply(&mut self, next: Snapshot) {
+        self.push(next, false)
+    }
+
+    pub fn apply_move(&mut self, next: Snapshot, saved: &Snapshot) {
+        self.push(next, !Arc::ptr_eq(&self.current, saved))
+    }
+
+    fn push(&mut self, next: Snapshot, compact: bool) {
         if Arc::ptr_eq(&next, &self.current) {
             return;
         }
-        self.undo.push(std::mem::replace(&mut self.current, next));
+        let previous = std::mem::replace(&mut self.current, next);
+        self.undo.push(if compact {
+            HistoryStep::between(previous, &self.current)
+        } else {
+            HistoryStep::Whole(previous)
+        });
         self.redo.clear();
         self.trim(256 * 1024 * 1024, 64);
     }
@@ -1044,7 +1059,7 @@ impl History {
         let mut bytes = 0usize;
         let mut keep = 0;
         for version in self.undo.iter().rev().take(steps) {
-            bytes = bytes.saturating_add(version.len());
+            bytes = bytes.saturating_add(version.cost());
             if keep > 0 && bytes > budget {
                 break;
             }
@@ -1057,8 +1072,7 @@ impl History {
         let Some(previous) = self.undo.pop() else {
             return false;
         };
-        self.redo
-            .push(std::mem::replace(&mut self.current, previous));
+        self.redo.push(previous.swap(&mut self.current));
         true
     }
 
@@ -1066,8 +1080,18 @@ impl History {
         let Some(next) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(&mut self.current, next));
+        self.undo.push(next.swap(&mut self.current));
         true
+    }
+
+    /// Saving between two moves can turn a reconstructed revision into
+    /// the clean savepoint. Reuse its exact allocation for the dirty flag.
+    pub fn navigate(&mut self, undo: bool, saved: &Snapshot) -> bool {
+        let changed = if undo { self.undo() } else { self.redo() };
+        if changed && !Arc::ptr_eq(&self.current, saved) && self.current == *saved {
+            self.current = saved.clone();
+        }
+        changed
     }
 
     pub fn save_copy(&self, path: &Path) -> Result<()> {

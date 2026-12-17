@@ -2,7 +2,8 @@
 //! I grafi di esecuzione non includono i rimandi inversi /Parent e /P.
 use crate::Result;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
-use sha2::{Digest, Sha256};
+mod revision;
+pub(super) use revision::Checks;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -69,14 +70,17 @@ fn key(bytes: &[u8]) -> Result<([u8; 32], bool)> {
     if bytes.len() > 256 * 1024 * 1024 {
         return Err(LIMIT.into());
     }
-    let digest = || Sha256::digest(bytes).into();
+    let digest = || revision::digest(bytes);
     let id = INPUT.with_borrow(
         |state| match state.as_ref().filter(|s| identical(s, bytes)) {
             Some(s) => *s.digest.get_or_init(digest),
             None => digest(),
         },
     );
-    Ok((id, CHECKED.with(|cache| cache.borrow().contains(&id))))
+    Ok((
+        id,
+        CHECKED.with(|cache| cache.borrow().contains(&id)) || revision::checked(id),
+    ))
 }
 fn remember(id: [u8; 32]) {
     CHECKED.with(|cache| {
@@ -563,26 +567,28 @@ fn commands(s: &Stream, payload: &[u8], budget: &mut Budget) -> Result<Vec<Vec<u
     if payload.len() > STREAM {
         return Err(LIMIT.into());
     }
-    if filters.is_empty() {
-        budget.remaining = budget.remaining.checked_sub(payload.len()).ok_or(LIMIT)?;
-        return syntax(payload, false, budget);
-    }
-    let mut data = std::borrow::Cow::Borrowed(payload);
-    for filter in filters {
-        let decoded = match filter {
-            b"FlateDecode" | b"Fl" => budget.decoded(&data, true)?,
-            b"ASCII85Decode" | b"A85" if data.len() <= STREAM / 4 => {
-                let mut ascii = Stream::new(Dictionary::new(), data.into_owned());
-                ascii.dict.set("Filter", "ASCII85Decode");
-                let out = ascii.decompressed_content().map_err(|_| UNSAFE)?;
-                budget.remaining = budget.remaining.checked_sub(out.len()).ok_or(LIMIT)?;
-                out
-            }
-            _ => return Err(UNSAFE.into()),
-        };
-        data = std::borrow::Cow::Owned(decoded);
-    }
-    syntax(&data, false, budget)
+    revision::inspect(payload, &filters, budget, |budget| {
+        if filters.is_empty() {
+            budget.remaining = budget.remaining.checked_sub(payload.len()).ok_or(LIMIT)?;
+            return syntax(payload, false, budget);
+        }
+        let mut data = std::borrow::Cow::Borrowed(payload);
+        for &filter in &filters {
+            let decoded = match filter {
+                b"FlateDecode" | b"Fl" => budget.decoded(&data, true)?,
+                b"ASCII85Decode" | b"A85" if data.len() <= STREAM / 4 => {
+                    let mut ascii = Stream::new(Dictionary::new(), data.into_owned());
+                    ascii.dict.set("Filter", "ASCII85Decode");
+                    let out = ascii.decompressed_content().map_err(|_| UNSAFE)?;
+                    budget.remaining = budget.remaining.checked_sub(out.len()).ok_or(LIMIT)?;
+                    out
+                }
+                _ => return Err(UNSAFE.into()),
+            };
+            data = std::borrow::Cow::Owned(decoded);
+        }
+        syntax(&data, false, budget)
+    })
 }
 
 fn inspect(doc: &Document, budget: &mut Budget) -> Result<()> {
@@ -729,7 +735,7 @@ mod tests {
     use lopdf::dictionary;
     use std::io::Write;
 
-    fn pdf(body: &[u8], own: bool) -> Vec<u8> {
+    pub(super) fn pdf(body: &[u8], own: bool) -> Vec<u8> {
         let mut doc = Document::with_version("1.7");
         let parent = doc.new_object_id();
         let form = doc.new_object_id();

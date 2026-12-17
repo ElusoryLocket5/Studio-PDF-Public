@@ -94,6 +94,7 @@ impl Engine {
     pub(super) fn write_structured(&self, mut d: Document, count: i32) -> Result<Snapshot> {
         let mut data = vec![];
         d.save_to(&mut data)?;
+        drop(d);
         self.checked(data, count)
     }
     /// I nomi dei campi sono condivisi fra tutte le pagine del documento.

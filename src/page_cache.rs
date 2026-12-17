@@ -188,8 +188,21 @@ impl Cache {
             saved
         } else {
             let bytes = doc.history.current();
+            let prior = self
+                .source
+                .as_ref()
+                .filter(|(id, _)| *id == doc.id && !same && bytes.len() >= 16 << 20)
+                .and_then(|(_, source)| source.upgrade());
             let (preview, page) = if same {
                 (self.reader.preview(engine, bytes, page)?, page)
+            } else if let Some(previous) = prior {
+                // Undo/Redo within one tab. Keep the warm reader, but drop
+                // all indices and textures before adopting the new snapshot.
+                let (reader, preview, page) =
+                    self.reader.after_edit(engine, &previous, bytes, page)?;
+                self.bind(Some(doc));
+                self.reader = reader;
+                (preview, page)
             } else {
                 self.reader.navigation(engine, bytes, page)?
             };

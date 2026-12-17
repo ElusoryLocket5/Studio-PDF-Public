@@ -111,7 +111,11 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 }
 
 pub(crate) fn restore(bytes: Vec<u8>) -> Result<Vec<u8>> {
-    let mut doc = crate::pdf_index::exact(&bytes)?;
+    Ok(restored(&bytes)?.unwrap_or(bytes))
+}
+
+pub(crate) fn restored(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut doc = crate::pdf_index::exact(bytes)?;
     let mut names = std::collections::BTreeMap::new();
     let mut temporary = false;
     for object in doc.objects.values_mut() {
@@ -137,7 +141,7 @@ pub(crate) fn restore(bytes: Vec<u8>) -> Result<Vec<u8>> {
         if temporary {
             return Err("Identità del font temporaneo non verificabile.".into());
         }
-        return Ok(bytes);
+        return Ok(None);
     }
     for object in doc.objects.values_mut() {
         walk(object, &mut |dict| {
@@ -154,5 +158,5 @@ pub(crate) fn restore(bytes: Vec<u8>) -> Result<Vec<u8>> {
     }
     let mut out = Vec::new();
     doc.save_to(&mut out)?;
-    Ok(out)
+    Ok(Some(out))
 }
