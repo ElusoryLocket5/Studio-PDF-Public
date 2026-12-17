@@ -458,7 +458,7 @@ impl Studio {
         if !matches!(item.kind, Kind::Image) {
             return;
         }
-        let page = self.view.as_ref().unwrap().points;
+        let page = self.view.as_ref().unwrap().logical_points();
         let background = self.view.as_ref().and_then(|v| v.background_for(object));
         let target = (self.current().id, self.current().page, object);
         let editable = self.modify && self.view.as_ref().is_some_and(|v| !v.read_only);

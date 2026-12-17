@@ -8,12 +8,12 @@ impl Studio {
             .sheet_rect
             .zip(self.view.as_ref())
             .map_or(self.zoom.max(0.125), |(rect, view)| {
-                let width = if self.ui.angle.is_multiple_of(2) {
+                let width = if view.turn(self.ui.upright, self.ui.angle).is_multiple_of(2) {
                     view.points.x
                 } else {
                     view.points.y
                 };
-                rect.width() / width * 0.75
+                rect.width() / (width * view.user_unit) * 0.75
             })
     }
 

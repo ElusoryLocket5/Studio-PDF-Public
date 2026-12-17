@@ -1,7 +1,7 @@
 //! Redazioni e rimozione dei dati nascosti su una nuova revisione completa.
 //! Il percorso vettoriale rimuove oggetti interi; la rasterizzazione è sempre esplicita.
 use super::*;
-use lopdf::{content::Content, dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -156,7 +156,7 @@ fn content_names(bytes: &[u8]) -> Result<BTreeSet<Vec<u8>>> {
             _ => {}
         }
     }
-    let content = Content::decode(bytes)?;
+    let content = crate::pdf_depth::content(bytes)?;
     let mut result = BTreeSet::new();
     for operation in content.operations {
         for operand in operation.operands {
@@ -305,14 +305,255 @@ fn prune_fields(d: &mut Document, report: &mut SanitizationReport) -> Result<()>
     Ok(())
 }
 
-fn structural_cleanup(d: &mut Document, remove_comments: bool) -> Result<SanitizationReport> {
-    let mut report = SanitizationReport::default();
-    if d.trailer.remove(b"Info").is_some() {
-        report.metadata += 1;
+/// Only canonical, explicit external destinations can be encoded in new annotations.
+pub(crate) fn external_url(raw: &str) -> Result<String> {
+    let bad = "Usa un indirizzo http://, https:// o mailto: valido.";
+    if raw.len() > 4096
+        || raw.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c,'\\'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+    {
+        return Err(bad.into());
     }
-    d.trailer.remove(b"ID");
+    for (i, b) in raw.bytes().enumerate() {
+        if b == b'%' {
+            let code = raw
+                .get(i + 1..i + 3)
+                .and_then(|v| u8::from_str_radix(v, 16).ok())
+                .ok_or(bad)?;
+            if code.is_ascii_control() || code == b'\\' {
+                return Err(bad.into());
+            }
+        }
+    }
+    let url = url::Url::parse(raw).map_err(|_| bad)?;
+    let (_, tail) = raw.split_once(':').ok_or(bad)?;
+    match url.scheme() {
+        "http" | "https"
+            if url.host().is_some()
+                && tail.strip_prefix("//").is_some_and(|s| {
+                    !s.starts_with('/')
+                        && !s.split(['/', '?', '#']).next().unwrap_or("").contains('@')
+                })
+                && url.username().is_empty()
+                && url.password().is_none() => {}
+        "mailto"
+            if tail.split_once('@').is_some_and(|(user, domain)| {
+                !user.is_empty()
+                    && !domain.is_empty()
+                    && user
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+                    && domain.split('.').all(|label| {
+                        !label.is_empty()
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+            }) => {}
+        _ => return Err(bad.into()),
+    }
+    Ok(url.into())
+}
+
+// Strip action dictionaries by type, not by their position. Indirect names,
+// nested /Next arrays and cycles in indirect references do not require walking
+// the graph recursively. /Next on outline siblings remains untouched.
+fn disable_actions(doc: &mut Document) -> usize {
+    fn is_action(n: &[u8]) -> bool {
+        matches!(
+            n,
+            b"GoTo"
+                | b"GoToR"
+                | b"GoToE"
+                | b"Launch"
+                | b"Thread"
+                | b"URI"
+                | b"Sound"
+                | b"Movie"
+                | b"Hide"
+                | b"Named"
+                | b"SubmitForm"
+                | b"ResetForm"
+                | b"ImportData"
+                | b"JavaScript"
+                | b"SetOCGState"
+                | b"Rendition"
+                | b"Trans"
+                | b"GoTo3DView"
+                | b"RichMediaExecute"
+                | b"SetState"
+                | b"NOP"
+        )
+    }
+    let names: BTreeMap<ObjectId, bool> = doc
+        .objects
+        .iter()
+        .filter_map(|(&id, o)| {
+            let n = doc.dereference(o).ok()?.1.as_name().ok()?;
+            (is_action(n) || n == b"Action").then_some((id, n == b"Action"))
+        })
+        .collect();
+    fn dictionary(d: &mut Dictionary, names: &BTreeMap<ObjectId, bool>) -> usize {
+        let matches = |key: &[u8], kind: bool| match d.get(key) {
+            Ok(Object::Reference(id)) => names.get(id) == Some(&kind),
+            Ok(Object::Name(n)) => {
+                if kind {
+                    n == b"Action"
+                } else {
+                    is_action(n)
+                }
+            }
+            _ => false,
+        };
+        if matches(b"Type", true) || matches(b"S", false) {
+            *d = Dictionary::new();
+            return 1;
+        }
+        let mut count = 0;
+        for key in [
+            b"OpenAction".as_slice(),
+            b"AA",
+            b"JavaScript",
+            b"JS",
+            b"XFA",
+            b"RichMediaContent",
+            b"RichMediaSettings",
+            b"EmbeddedFiles",
+            b"AF",
+            b"EF",
+        ] {
+            count += usize::from(d.remove(key).is_some());
+        }
+        count + d.iter_mut().map(|(_, o)| strip(o, names)).sum::<usize>()
+    }
+    fn strip(o: &mut Object, names: &BTreeMap<ObjectId, bool>) -> usize {
+        match o {
+            Object::Dictionary(d) => dictionary(d, names),
+            Object::Stream(s) => dictionary(&mut s.dict, names),
+            Object::Array(a) => a.iter_mut().map(|o| strip(o, names)).sum(),
+            _ => 0,
+        }
+    }
+    dictionary(&mut doc.trailer, &names)
+        + doc
+            .objects
+            .values_mut()
+            .map(|o| strip(o, &names))
+            .sum::<usize>()
+}
+
+fn verify_actions(bytes: &[u8]) -> Result<()> {
+    if disable_actions(&mut crate::pdf_index::load(bytes)?) != 0 {
+        return Err("Il PDF contiene ancora azioni attive.".into());
+    }
+    Ok(())
+}
+
+/// Give interactive PDFKit views only a temporary, inert copy, never editing the source.
+pub fn passive_pdfkit_copy(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut doc = crate::pdf_index::load(bytes)?;
+    if doc.is_encrypted() {
+        return Err("La finestra PDFKit non è disponibile per PDF cifrati.".into());
+    }
+    for page in doc.get_pages().into_values() {
+        let mut keep = Vec::new();
+        for entry in annotations(&doc, page)? {
+            let a = doc.dereference(&entry)?.1.as_dict()?;
+            if let Ok(value) = a.get(b"Subtype") {
+                if matches!(
+                    doc.dereference(value)?.1.as_name()?,
+                    b"FileAttachment" | b"RichMedia" | b"Screen" | b"Movie" | b"Sound" | b"3D"
+                ) {
+                    continue;
+                }
+            }
+            keep.push(entry);
+        }
+        doc.get_dictionary_mut(page)?.set("Annots", keep);
+    }
+    disable_actions(&mut doc);
+    doc.prune_objects();
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    verify_actions(&out)?;
+    Ok(out)
+}
+
+// A PDF can have a separate XMP packet on each page, font, annotation or
+// image. Identify metadata by the stream type, so a resource simply named
+// /Metadata (for example a Type 3 glyph) is not removed by accident.
+pub(crate) fn remove_metadata(d: &mut Document) -> Result<(usize, usize)> {
+    let mut packets = BTreeSet::new();
+    let mut protected = BTreeSet::new();
+    for (&id, object) in &d.objects {
+        if let Object::Stream(stream) = object {
+            let name = |key| {
+                stream
+                    .dict
+                    .get(key)
+                    .ok()
+                    .and_then(|v| d.dereference(v).ok()?.1.as_name().ok())
+            };
+            if name(b"Type") == Some(b"Metadata") {
+                protected.insert(id);
+                packets.insert(id);
+            } else if name(b"Subtype") == Some(b"XML") {
+                packets.insert(id);
+            }
+        }
+    }
+    fn strip(o: &mut Object, packets: &BTreeSet<ObjectId>) -> usize {
+        match o {
+            Object::Dictionary(d) => strip_dict(d, packets),
+            Object::Stream(s) => strip_dict(&mut s.dict, packets),
+            Object::Array(a) => a.iter_mut().map(|o| strip(o, packets)).sum(),
+            _ => 0,
+        }
+    }
+    fn strip_dict(d: &mut Dictionary, packets: &BTreeSet<ObjectId>) -> usize {
+        let remove = d
+            .get(b"Metadata")
+            .and_then(Object::as_reference)
+            .is_ok_and(|id| packets.contains(&id));
+        if remove {
+            d.remove(b"Metadata");
+        }
+        usize::from(remove) + d.iter_mut().map(|(_, o)| strip(o, packets)).sum::<usize>()
+    }
+    let mut removed = 0;
+    for value in [
+        d.trailer.remove(b"Info"),
+        d.catalog_mut()?.remove(b"Metadata"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        removed += 1;
+        if let Object::Reference(id) = value {
+            protected.insert(id);
+        }
+    }
     d.trailer.remove(b"Prev");
     d.trailer.remove(b"XRefStm");
+    for object in d.objects.values_mut() {
+        removed += strip(object, &packets);
+    }
+    removed += strip_dict(&mut d.trailer, &packets);
+    let unused = d.prune_objects().len();
+    if protected.iter().any(|id| d.objects.contains_key(id)) {
+        return Err(
+            "Metadati condivisi con altre strutture del PDF. Nessuna modifica applicata.".into(),
+        );
+    }
+    Ok((removed, unused))
+}
+
+fn structural_cleanup(d: &mut Document, remove_comments: bool) -> Result<SanitizationReport> {
+    let mut report = SanitizationReport::default();
+    d.trailer.remove(b"ID");
     for (_, id) in d.get_pages() {
         let mut keep = Vec::new();
         for item in annotations(d, id)? {
@@ -353,10 +594,8 @@ fn structural_cleanup(d: &mut Document, remove_comments: bool) -> Result<Sanitiz
         }
     }
     fn strip_dict(d: &mut Dictionary, r: &mut SanitizationReport, action_ids: &BTreeSet<ObjectId>) {
-        for key in [b"Metadata".as_slice(), b"LastModified"] {
-            if d.remove(key).is_some() {
-                r.metadata += 1;
-            }
+        if d.remove(b"LastModified").is_some() {
+            r.metadata += 1;
         }
         for key in [b"EmbeddedFiles".as_slice(), b"AF", b"EF", b"Collection"] {
             if d.remove(key).is_some() {
@@ -381,7 +620,16 @@ fn structural_cleanup(d: &mut Document, remove_comments: bool) -> Result<Sanitiz
         if d.remove(b"Thumb").is_some() {
             r.thumbnails += 1;
         }
-        for key in [b"PieceInfo".as_slice(), b"SpiderInfo", b"PresSteps"] {
+        // App-side selection indices and reversible marks may refer to a
+        // previous revision. Keep their visible drawing instructions only.
+        for key in [
+            b"PieceInfo".as_slice(),
+            b"SpiderInfo",
+            b"PresSteps",
+            b"StudioObjectGroups",
+            b"StudioMark",
+            b"StudioOriginal",
+        ] {
             if d.remove(key).is_some() {
                 r.private_data += 1;
             }
@@ -397,7 +645,9 @@ fn structural_cleanup(d: &mut Document, remove_comments: bool) -> Result<Sanitiz
     strip_dict(&mut d.trailer, &mut report, &action_ids);
     prune_fields(d, &mut report)?;
     clean_resources(d)?;
-    report.unused_objects = d.prune_objects().len();
+    let (metadata, unused) = remove_metadata(d)?;
+    report.metadata += metadata;
+    report.unused_objects = unused;
     Ok(report)
 }
 
@@ -428,7 +678,7 @@ impl Engine {
 
     pub fn redactions(&self, bytes: &[u8]) -> Result<Vec<Redaction>> {
         self.editable(bytes)?;
-        markers(&Document::load_mem(bytes)?)
+        markers(&crate::pdf_index::exact(bytes)?)
     }
 
     pub fn mark_redaction(&self, bytes: &[u8], page: i32, rect: [f32; 4]) -> Result<Snapshot> {
@@ -441,7 +691,7 @@ impl Engine {
         {
             return Err("Traccia la redazione dentro il foglio.".into());
         }
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::exact(bytes)?;
         let id = page_id(&d, page)?;
         let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
         let appearance = d.add_object(Stream::new(dictionary! {"Type"=>"XObject", "Subtype"=>"Form", "BBox"=>rect_object([0.,0.,rw,rh]), "Resources"=>Dictionary::new()},
@@ -502,7 +752,7 @@ impl Engine {
 
     /// PreserveObjects rimuove oggetti interi. Nessun fallback raster automatico.
     pub fn apply_redactions(&self, bytes: &[u8], mode: RedactionMode) -> Result<Snapshot> {
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::exact(bytes)?;
         let marked = markers(&d)?;
         if marked.is_empty() {
             return Err("Non ci sono marcature da applicare.".into());
@@ -511,8 +761,14 @@ impl Engine {
         for mark in marked {
             pages.entry(mark.page).or_default().push(mark.rect);
         }
-        for page in pages.keys() {
-            self.redaction_page_size(bytes, *page)?;
+        for (page, rects) in &pages {
+            let [w, h] = self.redaction_page_size(bytes, *page)?;
+            if rects
+                .iter()
+                .any(|r| r[0] < 0. || r[1] < 0. || r[2] > w || r[3] > h)
+            {
+                return Err("Una marcatura di redazione esce dalla pagina. Controlla le aree prima di applicare.".into());
+            }
         }
         remove_redact_annotations(&mut d)?;
         if mode == RedactionMode::RasterizePages {
@@ -530,7 +786,7 @@ impl Engine {
             // Le annotazioni intersecanti possono contenere dati indipendenti dall'aspetto.
             for (page, rects) in &pages {
                 let id = page_id(&d, *page)?;
-                if Content::decode(&d.get_page_content(id)?)?
+                if crate::pdf_depth::content(&d.get_page_content(id)?)?
                     .operations
                     .iter()
                     .any(|op| matches!(op.operator.as_str(), "BDC" | "DP"))
@@ -571,7 +827,7 @@ impl Engine {
                 }
                 p.regenerate_content()?;
             }
-            d = Document::load_mem(&crate::font_resources::restore(pdf.save_to_bytes()?)?)?;
+            d = crate::pdf_index::exact(&crate::font_resources::restore(pdf.save_to_bytes()?)?)?;
             remove_redact_annotations(&mut d)?;
             for (page, rects) in &pages {
                 let mut content = String::from("\n");
@@ -593,8 +849,33 @@ impl Engine {
         }
         // Elimina copie applicative e metadati che possono conservare revisioni precedenti.
         structural_cleanup(&mut d, false)?;
+        disable_actions(&mut d);
+        d.prune_objects();
         let n = d.get_pages().len() as i32;
-        self.write_structured(d, n)
+        let output = self.write_structured(d, n)?;
+        verify_actions(&output)?;
+        // Re-open the actual serialized revision. A stale text stream must
+        // never be accepted just because a black rectangle conceals it.
+        let reopened = self.open(&output)?;
+        for (page, rects) in &pages {
+            let page = reopened.pages().get(*page)?;
+            for item in page.objects().iter() {
+                if item.object_type() == PdfPageObjectType::Text {
+                    let r = item.bounds()?.to_rect();
+                    let bounds = [
+                        r.left().value,
+                        r.bottom().value,
+                        r.right().value,
+                        r.top().value,
+                    ];
+                    if rects.iter().any(|area| overlap(bounds, *area)) {
+                        return Err("La redazione lascerebbe testo recuperabile nell’area. Nessuna modifica applicata.".into());
+                    }
+                }
+            }
+        }
+        drop(reopened);
+        Ok(output)
     }
 
     fn flatten_page(
@@ -614,11 +895,10 @@ impl Engine {
         if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. {
             return Err("Dimensioni della pagina non valide.".into());
         }
-        let width = (w * 300. / 72.).ceil().clamp(16., 5000.) as i32;
+        let width = (w * 300. / 72.)
+            .ceil()
+            .clamp(16., crate::pdf_pixels::SIDE as f32) as i32;
         let mut bitmap = self.render_page(source, page, width)?;
-        if u64::from(bitmap.width()) * u64::from(bitmap.height()) > 30_000_000 {
-            return Err("Pagina troppo grande per l’appiattimento sicuro in memoria.".into());
-        }
         for &[l, b, r, t] in regions {
             let x0 = (l / w * bitmap.width() as f32).floor().max(0.) as u32;
             let x1 = (r / w * bitmap.width() as f32)
@@ -662,7 +942,7 @@ impl Engine {
     /// Rimuove categorie note di dati nascosti; livelli/XFA richiedono appiattimento esplicito.
     pub fn sanitize(&self, bytes: &[u8], flatten: bool) -> Result<(Snapshot, SanitizationReport)> {
         self.editable(bytes)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::exact(bytes)?;
         let n = d.get_pages().len() as i32;
         let mut flattened = 0;
         if flatten {
@@ -682,6 +962,52 @@ impl Engine {
         }
         let mut report = structural_cleanup(&mut d, true)?;
         report.flattened_pages = flattened;
-        Ok((self.write_structured(d, n)?, report))
+        report.actions += disable_actions(&mut d);
+        report.unused_objects += d.prune_objects().len();
+        let bytes = self.write_structured(d, n)?;
+        verify_actions(&bytes)?;
+        Ok((bytes, report))
+    }
+}
+
+#[cfg(test)]
+mod action_policy_tests {
+    use super::*;
+    #[test]
+    fn policy_addresses() {
+        for s in [
+            "https://example.invalid",
+            "http://example.invalid/a%20b",
+            "mailto:test@example.invalid",
+        ] {
+            assert!(external_url(s).is_ok(), "{s}");
+        }
+        for s in [
+            "file:///tmp/x",
+            "javascript:",
+            "https:///x",
+            "https://",
+            "https://a@b",
+            "https://example.invalid/%0d",
+            "mailto:a@b?attach=file:///x",
+            "https://x\n",
+            "https:\\x",
+            "data:,",
+        ] {
+            assert!(external_url(s).is_err(), "{s}");
+        }
+    }
+    #[test]
+    fn policy_nested_actions() -> Result<()> {
+        let mut doc = Document::new();
+        let kind = doc.add_object(Object::Name(b"GoToR".to_vec()));
+        let action=doc.add_object(dictionary!{"S"=>kind,"Next"=>vec![Object::Dictionary(dictionary!{"S"=>"SubmitForm"})]});
+        let root=doc.add_object(dictionary!{"Type"=>"Catalog","Next"=>3,"Nested"=>vec![Object::Reference(action),Object::Dictionary(dictionary!{"S"=>"Launch"}),Object::Dictionary(dictionary!{"S"=>"JavaScript"})]});
+        doc.trailer.set("Root", root);
+        assert_eq!(disable_actions(&mut doc), 3);
+        assert_eq!(disable_actions(&mut doc), 0);
+        assert_eq!(doc.catalog()?.get(b"Next")?.as_i64()?, 3);
+        assert!(!doc.get_dictionary(action)?.has(b"Next"));
+        Ok(())
     }
 }

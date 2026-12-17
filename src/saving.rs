@@ -110,6 +110,14 @@ pub(super) fn write_copy(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
+    write_prepared(path, data, original, |_| Ok(()))
+}
+pub(super) fn write_prepared(
+    path: &Path,
+    data: &[u8],
+    original: Option<&[u8]>,
+    prepare: impl FnOnce(&fs::File) -> Result<()>,
+) -> Result<()> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let parent = path
         .parent()
@@ -131,6 +139,7 @@ fn write_pdf(path: &Path, data: &[u8], original: Option<&[u8]>) -> Result<()> {
     }
     let mut file = opts.create_new(true).write(true).open(&tmp)?;
     let guard = Temporary(tmp);
+    prepare(&file)?;
     file.write_all(data)?;
     file.sync_all()?;
     if let Some(baseline) = original {

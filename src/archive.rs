@@ -92,6 +92,7 @@ impl Engine {
             )
             .with_compression(false),
         );
+        let physical_sizes = self.page_sizes(bytes)?;
         let mut kids = vec![];
         let mut checks = vec![];
         let mut total = 0usize;
@@ -102,37 +103,27 @@ impl Engine {
                 return Err("Creazione copia interrotta.".into());
             }
             let page = input.pages().get(i)?;
-            let [w, h] = [page.width().value, page.height().value];
+            let [w, h] = *physical_sizes
+                .get(i as usize)
+                .ok_or("Dimensioni pagina mancanti.")?;
             if ![w, h].into_iter().all(|n| (3.0..=14400.).contains(&n)) {
                 return Err(format!("Dimensioni non supportate a pagina {}.", i + 1).into());
             }
             let scale = dpi as f32 / 72.;
             let width = (w * scale).round() as i32;
             let height = (h * scale).round() as i32;
-            if i64::from(width) * i64::from(height) > 26_000_000 {
-                return Err(format!(
+            let bytes = crate::pdf_pixels::checked(width, height).map_err(|_| {
+                format!(
                     "Pagina {} troppo grande. Prova a ridurre la risoluzione.",
                     i + 1
                 )
-                .into());
-            }
+            })?;
             let pixels = {
-                let bitmap = page.render_with_config(
-                    &PdfRenderConfig::new()
-                        .set_target_width(width)
-                        .set_target_height(height)
-                        .render_form_data(true),
-                )?;
-                if bitmap.width() != width || bitmap.height() != height {
-                    return Err("Dimensioni di rendering inattese.".into());
-                }
-                let rgba = bitmap.as_rgba_bytes();
-                if rgba.len() != width as usize * height as usize * 4
-                    || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
-                {
+                let rgba = crate::pdf_pixels::exact(&page, width, height, true)?.into_raw();
+                if rgba.len() != bytes || rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
                     return Err("Impossibile creare uno sfondo opaco per la pagina.".into());
                 }
-                let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+                let mut rgb = Vec::with_capacity(bytes / 4 * 3);
                 for pixel in rgba.as_chunks::<4>().0 {
                     rgb.extend_from_slice(&pixel[..3]);
                 }
@@ -197,7 +188,7 @@ impl Engine {
 
 // Controlli di integrità propri del generatore, non un validatore ISO.
 fn inspect(bytes: &[u8], checks: &[PageCheck], icc: &[u8]) -> Result<()> {
-    let d = Document::load_mem(bytes)?;
+    let d = crate::pdf_index::exact(bytes)?;
     let catalog = d.catalog()?;
     let metadata = d
         .get_object(catalog.get(b"Metadata")?.as_reference()?)?
@@ -453,7 +444,7 @@ mod tests {
         let pages = engine.import_pages(&source, &turned, 1, false)?;
         let result = engine.archive_copy(&pages, 144, |_, _| true)?;
         assert_eq!(engine.page_count(&result)?, 2);
-        let d = Document::load_mem(&result)?;
+        let d = crate::pdf_index::exact(&result)?;
         assert_eq!(d.version, "1.7");
         assert!(!d.catalog()?.has(b"AcroForm"));
         assert!(!d.catalog()?.has(b"OpenAction"));

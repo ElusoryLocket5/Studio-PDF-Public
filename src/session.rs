@@ -86,6 +86,8 @@ pub(super) enum SavedAt {
 #[serde(deny_unknown_fields)]
 pub(super) struct SavedEdit {
     pub(super) at: SavedAt,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) fragments: Vec<usize>,
     pub(super) old: String,
     pub(super) new: String,
     pub(super) original_style: SavedStyle,
@@ -341,12 +343,34 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
+// Do not use Path::exists or create_dir_all through an unverified ancestor.
+// A dangling link is an unsafe entry, not an absent file.
+pub(super) fn private_exists(path: &Path) -> Result<bool> {
+    use std::path::Component;
+    let mut prefix = PathBuf::new();
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Percorso di recupero non valido.".into());
+    }
+    for part in path.components() {
+        prefix.push(part);
+        match fs::symlink_metadata(&prefix) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err("Collegamento simbolico nella cartella privata.".into());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(true)
+}
+
+fn owned_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
+    if !private_exists(path)? {
+        return Err("File privato mancante.".into());
+    }
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink()
-        || (directory && !metadata.is_dir())
-        || (!directory && !metadata.is_file())
-    {
+    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
         return Err("Il percorso della sessione non è un file/cartella privato regolare.".into());
     }
     #[cfg(unix)]
@@ -357,18 +381,91 @@ pub(super) fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metad
         }
         // SAFETY: geteuid has no arguments or side effects.
         let owner = unsafe { geteuid() };
+        if metadata.uid() != owner || (!directory && metadata.nlink() != 1) {
+            return Err("Proprietario o collegamenti del file privato non validi.".into());
+        }
+    }
+    Ok(metadata)
+}
+
+pub(super) fn private_metadata(path: &Path, directory: bool) -> Result<fs::Metadata> {
+    let metadata = owned_metadata(path, directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
         let expected = if directory { 0o700 } else { 0o600 };
-        if metadata.uid() != owner
-            || metadata.mode() & 0o777 != expected
-            || (!directory && metadata.nlink() != 1)
-        {
+        if metadata.mode() & 0o7777 != expected {
             return Err("Permessi della sessione non sicuri: richiesti cartella 0700 e file 0600 del proprio utente.".into());
         }
     }
     Ok(metadata)
 }
 
+fn private_options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+        #[cfg(target_os = "macos")]
+        options.custom_flags(0x20000000); // O_NOFOLLOW_ANY, Darwin.
+        #[cfg(target_os = "linux")]
+        options.custom_flags(0x20000); // O_NOFOLLOW, Linux.
+    }
+    options
+}
+
+fn verify_opened(file: &fs::File, metadata: &fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        if opened.ino() != metadata.ino()
+            || opened.dev() != metadata.dev()
+            || opened.uid() != metadata.uid()
+            || opened.mode() != metadata.mode()
+            || (opened.is_file() && opened.nlink() != 1)
+        {
+            return Err("Il file della sessione è cambiato durante l’apertura.".into());
+        }
+    }
+    Ok(())
+}
+
+// Migration at startup only. Restrict legacy read/list permissions on owned,
+// recognized files. Never trust contents previously writable by other users,
+// grant permissions, or chmod a path (it could have been replaced by a link).
+pub(super) fn secure_existing(path: &Path, directory: bool) -> Result<()> {
+    if !private_exists(path)? {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = owned_metadata(path, directory)?;
+        let expected = if directory { 0o700 } else { 0o600 };
+        let mode = metadata.mode() & 0o7777;
+        if mode == expected {
+            return Ok(());
+        }
+        if mode & 0o7022 != 0 || mode & expected != expected {
+            return Err("Permessi della cartella o del file privato non affidabili.".into());
+        }
+        let file = private_options().open(path)?;
+        verify_opened(&file, &metadata)?;
+        file.set_permissions(fs::Permissions::from_mode(expected))?;
+        verify_opened(&file, &private_metadata(path, directory)?)?;
+    }
+    #[cfg(not(unix))]
+    private_metadata(path, directory)?;
+    Ok(())
+}
+
 pub(super) fn create_private_directory(path: &Path) -> Result<()> {
+    if private_exists(path)? {
+        return secure_existing(path, true);
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -382,64 +479,35 @@ pub(super) fn create_private_directory(path: &Path) -> Result<()> {
 }
 
 pub(super) fn open_private(path: &Path, new: bool) -> Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).read(true);
-    if new {
-        options.create_new(true);
-    } else {
-        options.create(true);
+    private_metadata(path.parent().ok_or("Percorso non valido.")?, true)?;
+    if !new && private_exists(path)? {
+        private_metadata(path, false)?;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-        #[cfg(target_os = "macos")]
-        options.custom_flags(0x100); // O_NOFOLLOW, Darwin.
-        #[cfg(target_os = "linux")]
-        options.custom_flags(0x20000); // O_NOFOLLOW, Linux.
-    }
-    let file = options.open(path)?;
-    let metadata = private_metadata(path, false)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let opened = file.metadata()?;
-        if opened.ino() != metadata.ino() || opened.dev() != metadata.dev() {
-            return Err("Il file della sessione è cambiato durante l’apertura.".into());
-        }
-    }
+    let file = private_options()
+        .write(true)
+        .create_new(new)
+        .create(!new)
+        .open(path)?;
+    verify_opened(&file, &private_metadata(path, false)?)?;
     Ok(file)
 }
 
 fn sync_directory(path: &Path) -> Result<()> {
-    fs::File::open(path)?.sync_all()?;
+    let metadata = private_metadata(path, true)?;
+    let dir = private_options().open(path)?;
+    verify_opened(&dir, &metadata)?;
+    dir.sync_all()?;
     Ok(())
 }
 
 fn private_reader(path: &Path, maximum: u64) -> Result<(fs::File, usize)> {
+    private_metadata(path.parent().ok_or("Percorso non valido.")?, true)?;
     let metadata = private_metadata(path, false)?;
     if metadata.len() > maximum {
         return Err("La sessione conservata supera il limite di sicurezza.".into());
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(target_os = "macos")]
-        options.custom_flags(0x100);
-        #[cfg(target_os = "linux")]
-        options.custom_flags(0x20000);
-    }
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let opened = file.metadata()?;
-        if opened.ino() != metadata.ino() || opened.dev() != metadata.dev() {
-            return Err("La sessione è cambiata durante la lettura.".into());
-        }
-    }
+    let file = private_options().open(path)?;
+    verify_opened(&file, &metadata)?;
     Ok((file, usize::try_from(metadata.len())?))
 }
 
@@ -482,6 +550,18 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+fn snapshot_file(name: &str) -> bool {
+    name == "manifest.json"
+        || name
+            .strip_prefix("document-")
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(index, suffix)| {
+                index.len() == 3
+                    && index.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(suffix, "current.pdf" | "saved.pdf")
+            })
 }
 
 fn valid_generation(name: &str) -> bool {
@@ -535,7 +615,9 @@ pub(super) fn directory() -> Result<PathBuf> {
 impl Store {
     pub(super) fn open(directory: PathBuf) -> Result<Self> {
         create_private_directory(&directory)?;
-        let lock = open_private(&directory.join("session.lock"), false)?;
+        let lock_path = directory.join("session.lock");
+        secure_existing(&lock_path, false)?;
+        let lock = open_private(&lock_path, false)?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
@@ -562,6 +644,25 @@ impl Store {
             armed: None,
             adoption_painted: Arc::new(AtomicBool::new(false)),
         };
+        for name in ["resume.json", "prepared.json", "interval"] {
+            secure_existing(&store.directory.join(name), false)?;
+        }
+        for name in ["resume.json", "prepared.json"] {
+            // An unrelated or corrupt marker must never be used to pick files
+            // for migration. Restore still handles its own integrity errors.
+            if let Ok(Some(marker)) = store.marker(name) {
+                let folder = store.directory.join(marker.generation);
+                if private_exists(&folder)? {
+                    secure_existing(&folder, true)?;
+                    for child in fs::read_dir(&folder)? {
+                        let child = child?;
+                        if child.file_name().to_str().is_some_and(snapshot_file) {
+                            secure_existing(&child.path(), false)?;
+                        }
+                    }
+                }
+            }
+        }
         // The lock excludes other writers. An interrupted publish may have left
         // a private staging directory or an unreferenced completed generation.
         let _ = store.prune_orphans();
@@ -596,15 +697,7 @@ impl Store {
                 let Some(name) = name.to_str() else {
                     return false;
                 };
-                let recognized = name == "manifest.json"
-                    || name
-                        .strip_prefix("document-")
-                        .and_then(|s| s.split_once('-'))
-                        .is_some_and(|(index, suffix)| {
-                            index.len() == 3
-                                && index.bytes().all(|b| b.is_ascii_digit())
-                                && matches!(suffix, "current.pdf" | "saved.pdf")
-                        });
+                let recognized = snapshot_file(name);
                 recognized && private_metadata(&child.path(), false).is_ok()
             });
             if owned {
@@ -641,7 +734,8 @@ impl Store {
 
     fn marker(&self, name: &str) -> Result<Option<Marker>> {
         let path = self.directory.join(name);
-        if !path.try_exists()? {
+        private_metadata(&self.directory, true)?;
+        if !private_exists(&path)? {
             return Ok(None);
         }
         let marker: Marker = serde_json::from_slice(&read_private(&path, 4096)?)?;
@@ -811,12 +905,9 @@ impl Store {
                 write_private(&current, &pair[0])?;
                 doc.current.sha256 = digest(&pair[0]);
                 if Arc::ptr_eq(&pair[0], &pair[1]) {
-                    // On APFS std::fs::copy can clone the newly created file.
-                    // Never hard-link snapshots: each file must remain private.
-                    if fs::copy(current, &saved)? != doc.saved.bytes {
-                        return Err("Copia incompleta del documento di recupero.".into());
-                    }
-                    open_private(&saved, false)?.sync_all()?;
+                    // Never let fs::copy overwrite a link. Use exclusive
+                    // creation with the same verified bytes already in memory.
+                    write_private(&saved, &pair[1])?;
                     doc.saved.sha256 = doc.current.sha256.clone();
                 } else {
                     write_private(&saved, &pair[1])?;
@@ -939,8 +1030,10 @@ impl Store {
                     return Err("Conteggio pagine della sessione diverso dallo snapshot.".into())
                 }
                 Err(error) => {
-                    let pdf = lopdf::Document::load_mem(&current)?;
-                    if !pdf.is_encrypted() {
+                    if !error.is::<studio_pdf::worker::Locked>()
+                        && (studio_pdf::worker::packaged()?
+                            || !studio_pdf::crypto::encrypted(&current)?)
+                    {
                         return Err(error);
                     }
                     // AES-encrypted object streams can hide the page tree from
@@ -954,11 +1047,15 @@ impl Store {
             }
             // The baseline is also checked; password-protected originals remain
             // encrypted and will require authentication again after relaunch.
-            if !identical
-                && engine.page_count(&baseline).is_err()
-                && !lopdf::Document::load_mem(&baseline)?.is_encrypted()
-            {
-                return Err("Baseline PDF della sessione non valida.".into());
+            if !identical {
+                if let Err(error) = engine.page_count(&baseline) {
+                    if !error.is::<studio_pdf::worker::Locked>()
+                        && (studio_pdf::worker::packaged()?
+                            || !studio_pdf::crypto::encrypted(&baseline)?)
+                    {
+                        return Err("Baseline PDF della sessione non valida.".into());
+                    }
+                }
             }
             if !saved.dirty && (!identical || saved.needs_save) {
                 return Err("Stato salvato della sessione incoerente.".into());
@@ -1372,6 +1469,94 @@ mod tests {
 
     fn app() -> Result<Studio> {
         Ok(Studio::new(Engine::load(&library()?)?, false, None))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_checkpoint_is_restricted_before_restore() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TestDirectory::new("migration")?;
+        let root = temp.session();
+        let studio = app()?;
+        let mut store = Store::open(root.clone())?;
+        store.checkpoint(&studio, true)?;
+        let dir = root.join(store.marker("resume.json")?.unwrap().generation);
+        write_private(&root.join("interval"), b"10")?;
+        drop(store);
+        let files = [
+            root.join("session.lock"),
+            root.join("interval"),
+            root.join("resume.json"),
+            root.join("prepared.json"),
+            dir.join("manifest.json"),
+            dir.join("document-000-current.pdf"),
+            dir.join("document-000-saved.pdf"),
+        ];
+        for file in &files {
+            private_metadata(file, false)?;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+        }
+        for folder in [&root, &dir] {
+            private_metadata(folder, true)?;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o755))?;
+        }
+        let unknown = root.join("unrelated");
+        fs::write(&unknown, b"external")?;
+        fs::set_permissions(&unknown, fs::Permissions::from_mode(0o644))?;
+        let mut reopened = Store::open(root.clone())?;
+        for file in &files {
+            private_metadata(file, false)?;
+        }
+        for folder in [&root, &dir] {
+            private_metadata(folder, true)?;
+        }
+        assert_eq!(fs::metadata(&unknown)?.permissions().mode() & 0o777, 0o644);
+        assert!(reopened
+            .restore(&Context::default(), &studio.engine)?
+            .is_some());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_or_untrusted_session_paths_without_touching_targets() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = TestDirectory::new("links")?;
+        let root = temp.session();
+        let other = temp.0.join("other");
+        fs::create_dir(&other)?;
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o755))?;
+        symlink(&other, &root)?;
+        assert!(Store::open(root.clone()).is_err());
+        assert!(Store::open(root.join("child")).is_err());
+        assert_eq!(fs::metadata(&other)?.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(&other)?.count(), 0);
+        fs::remove_file(&root)?;
+        create_private_directory(&root)?;
+        let external = other.join("external");
+        fs::write(&external, b"do not touch")?;
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o644))?;
+        let lock = root.join("session.lock");
+        symlink(&external, &lock)?;
+        assert!(Store::open(root.clone()).is_err());
+        fs::remove_file(&lock)?;
+        fs::hard_link(&external, &lock)?;
+        assert!(Store::open(root.clone()).is_err());
+        fs::remove_file(&lock)?;
+        let marker = root.join("resume.json");
+        symlink(&external, &marker)?;
+        assert!(Store::open(root.clone()).is_err());
+        fs::remove_file(&marker)?;
+        symlink(other.join("missing"), &marker)?;
+        assert!(Store::open(root.clone()).is_err());
+        fs::remove_file(&marker)?;
+        fs::write(&marker, b"untrusted")?;
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o666))?;
+        assert!(Store::open(root).is_err());
+        assert_eq!(fs::metadata(&external)?.permissions().mode() & 0o777, 0o644);
+        assert_eq!(fs::read(&external)?, b"do not touch");
+        assert!(!other.join("missing").exists());
+        Ok(())
     }
 
     #[test]

@@ -47,7 +47,7 @@ pub enum SignatureFieldEdit<'a> {
     Remove,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     pub id: (u32, u16),
     pub name: String,
@@ -70,7 +70,7 @@ impl Field {
         self.empty_signature || self.ink_signature
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     pub page: i32,
     pub text: String,
@@ -152,10 +152,10 @@ fn pp(n: f32) -> PdfPoints {
 // graphics state. Never replace an existing stream or array shared by pages.
 #[cfg(test)]
 pub(super) fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option<Vec<u8>>> {
-    use lopdf::{Dictionary, Document, Object, Stream};
+    use lopdf::{Dictionary, Object, Stream};
     use std::borrow::Cow;
 
-    let mut pdf = Document::load_mem(bytes)?;
+    let mut pdf = crate::pdf_index::load(bytes)?;
     let id = structure::page_id(&pdf, page)?;
     let entries = match pdf.get_dictionary(id)?.get_deref(b"Contents", &pdf)? {
         Object::Stream(_) => return Ok(None),
@@ -213,6 +213,31 @@ fn transform_matrix(from: [f32; 4], to: [f32; 4]) -> Result<PdfMatrix> {
     ))
 }
 
+// PDFium espone coordinate non scalate. UserUnit si applica al foglio
+// fisico e alle misure, mai alle coordinate salvate nei contenuti PDF.
+pub(crate) fn page_unit(doc: &lopdf::Document, id: lopdf::ObjectId) -> f32 {
+    doc.get_dictionary(id)
+        .and_then(|d| d.get(b"UserUnit"))
+        .and_then(|v| doc.dereference(v))
+        .and_then(|(_, v)| v.as_float())
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0. && *v <= 75000.)
+        .unwrap_or(1.)
+}
+
+fn units(bytes: &[u8]) -> Vec<f32> {
+    if !bytes
+        .split(|&b| b == b'/')
+        .any(|s| s.starts_with(b"UserUnit") || s.starts_with(b"ObjStm"))
+    {
+        return vec![];
+    }
+    let Ok(doc) = crate::pdf_index::load(bytes) else {
+        return vec![];
+    };
+    doc.page_iter().map(|id| page_unit(&doc, id)).collect()
+}
+
 impl Engine {
     pub fn check_extraction(&self, bytes: &[u8]) -> Result<()> {
         if !self
@@ -233,7 +258,50 @@ impl Engine {
         drop(saved);
         Ok(bytes.into())
     }
+    pub fn user_unit(&self, bytes: &[u8], page: i32) -> f32 {
+        units(bytes).get(page as usize).copied().unwrap_or(1.)
+    }
+
+    /// Physical page sizes in points for the scroll layout, without rasterization.
+    pub fn page_sizes(&self, bytes: &[u8]) -> Result<Vec<[f32; 2]>> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.sizes();
+        }
+        let units = units(bytes);
+        let doc = self.open(bytes)?;
+        Ok(doc
+            .pages()
+            .page_sizes()?
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let u = units.get(i).copied().unwrap_or(1.);
+                [p.width().value * u, p.height().value * u]
+            })
+            .collect())
+    }
+
+    pub fn page_rotations(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.rotations();
+        }
+        let doc = self.open(bytes)?;
+        let mut turns = Vec::new();
+        for index in 0..doc.pages().len() {
+            turns.push(match doc.pages().get(index)?.rotation()? {
+                PdfPageRenderRotation::None => 0,
+                PdfPageRenderRotation::Degrees90 => 1,
+                PdfPageRenderRotation::Degrees180 => 2,
+                PdfPageRenderRotation::Degrees270 => 3,
+            })
+        }
+        Ok(turns)
+    }
+
     pub fn page_count(&self, bytes: &[u8]) -> Result<i32> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.count();
+        }
         Ok(self.open(bytes)?.pages().len())
     }
 
@@ -277,6 +345,9 @@ impl Engine {
         self.checked(dest.save_to_bytes()?, last - first + 1)
     }
     pub fn render_page(&self, bytes: &[u8], page: i32, width: i32) -> Result<RgbaImage> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.render(page, width);
+        }
         let d = self.open(bytes)?;
         Self::render_open_page(&d, page, width)
     }
@@ -289,6 +360,15 @@ impl Engine {
         pages: &[i32],
         mut deliver: impl FnMut(i32, Option<RgbaImage>) -> bool,
     ) -> Result<()> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            for &page in pages {
+                let image = worker.render(page, 174)?;
+                if !deliver(page, Some(image)) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         let d = self.open(bytes)?;
         for &page in pages {
             let image = Self::render_open_page(&d, page, 174).ok();
@@ -300,20 +380,17 @@ impl Engine {
     }
 
     fn render_open_page(d: &PdfDocument<'_>, page: i32, width: i32) -> Result<RgbaImage> {
-        if !(0..d.pages().len()).contains(&page) || !(16..=5000).contains(&width) {
+        if !(0..d.pages().len()).contains(&page) || !(16..=crate::pdf_pixels::SIDE).contains(&width)
+        {
             return Err("Pagina o dimensioni non valide.".into());
         }
         let p = d.pages().get(page)?;
-        let b = p.render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(width)
-                .set_maximum_height(width * 3)
-                .render_form_data(true),
-        )?;
-        RgbaImage::from_raw(b.width() as u32, b.height() as u32, b.as_rgba_bytes())
-            .ok_or_else(|| "Immagine non valida.".into())
+        crate::pdf_pixels::render(&p, width, width * 3, true)
     }
     pub fn find(&self, bytes: &[u8], query: &str) -> Result<Vec<Found>> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.find(query);
+        }
         let d = self.open(bytes)?;
         if !d.permissions().can_extract_text_and_graphics()? {
             return Err("Estrazione non consentita.".into());
@@ -324,8 +401,8 @@ impl Engine {
             return Ok(hits);
         }
         for page in 0..d.pages().len() {
+            worker::page_checkpoint()?;
             let p = d.pages().get(page)?;
-            let rotated = p.rotation()? != PdfPageRenderRotation::None;
             let before = hits.len();
             let page_text = p.text()?;
             let spacing = text_stream::Spacing::default();
@@ -341,7 +418,7 @@ impl Engine {
                         hits.push(Found {
                             page,
                             text,
-                            rect: (!rotated).then_some([
+                            rect: Some([
                                 r.left().value,
                                 r.bottom().value,
                                 r.right().value,
@@ -416,7 +493,7 @@ impl Engine {
         if !obj.as_text_object().is_some_and(|t| {
             let observed = t.text();
             observed == text
-                || (text.contains("  ")
+                || ((text.contains("  ") || observed.ends_with(' '))
                     && text_stream::Spacing::default().restore(&result, page, &saved, n, observed)
                         == text)
         }) {
@@ -450,6 +527,7 @@ impl Engine {
         let d = self.editable(bytes)?;
         let mut p = d.pages().get(page)?;
         let [l, b, r, t] = rect;
+        crate::pdf_pixels::input(image.width(), image.height())?;
         p.objects_mut().create_image_object(
             pp(l),
             pp(b),
@@ -468,9 +546,13 @@ impl Engine {
         }
         let p = d.pages().get(page)?;
         let mut out = vec![];
+        let mut budget = 256usize * 1024 * 1024;
         for o in p.objects().iter() {
             if let Some(i) = o.as_image_object() {
-                out.push(i.get_raw_image()?);
+                budget = budget
+                    .checked_sub(crate::pdf_pixels::checked(i.width()?, i.height()?)?)
+                    .ok_or("Troppe immagini da estrarre contemporaneamente.")?;
+                out.push(crate::pdf_pixels::raw(i)?);
             }
         }
         Ok(out)
@@ -489,7 +571,7 @@ impl Engine {
             let next = lines.removed(self, removed, sel.page)?;
             return self.groups_after_removal(bytes, next, sel);
         }
-        let mut pdf = lopdf::Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, sel.page)?;
         let removed_form = match sel.indices[..] {
             [i] if form_text::block(&p, &p.objects().get(i)?).is_some() => {
@@ -620,7 +702,7 @@ impl Engine {
         // Percorso condiviso dai tracciati grezzi e dai gruppi. La rigenerazione
         // PDFium dell'intera pagina può perdere colori CMYK e maschere altrui.
         let kinds = text_stream::kinds(&p);
-        let mut pdf = lopdf::Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, sel.page)?;
         graphics::edit_streams(&mut pdf, id, |data| {
             graphic_stream::transform(data, &kinds, &sel.indices, from, to)
@@ -823,7 +905,9 @@ impl Engine {
             let row = object.as_text_object().ok_or("Seleziona un testo.")?;
             let source = p.text()?;
             let observed = source.for_object(row);
-            if observed.contains(' ') && text_stream::Spacing::possible(&row.chars(&source)?) {
+            if observed.ends_with(' ')
+                || observed.contains(' ') && text_stream::Spacing::possible(&row.chars(&source)?)
+            {
                 text_stream::Spacing::default().restore(bytes, page, &p, index, observed)
             } else {
                 observed
@@ -852,6 +936,7 @@ impl Engine {
         let (result, result_index, reused_glyphs) = if let Some(token) = new_font {
             let matrix = t.matrix()?;
             let actual = t.unscaled_font_size().value * style.size / old.size.max(0.01);
+            let opacity = t.fill_color()?.alpha();
             drop(o);
             // Il testo originale resta in posizione durante la generazione
             // del nuovo flusso. Il suo singolo Tj/TJ verrà tolto dopo.
@@ -860,7 +945,7 @@ impl Engine {
                 .create_text_object(pp(0.), pp(0.), text, token, pp(actual))?;
             o.apply_matrix(matrix)?;
             let [r, g, b] = style.rgb;
-            o.set_fill_color(PdfColor::new(r, g, b, 255))?;
+            o.set_fill_color(PdfColor::new(r, g, b, opacity))?;
             drop(o);
             p.regenerate_content()?;
             drop(p);
@@ -977,6 +1062,53 @@ impl LineGeometry {
 }
 
 impl Engine {
+    pub fn fragment_lines(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        items: &[Item],
+    ) -> Result<Vec<text_fragments::FragmentLine>> {
+        let mut lines = text_fragments::lines(items);
+        if lines.is_empty() {
+            return Ok(lines);
+        }
+        let doc = self.open(bytes)?;
+        let p = doc.pages().get(page)?;
+        if p.objects().len() != items.len() {
+            return Ok(vec![]);
+        }
+        // Verifica anche le proprietà che non si possono dedurre dai riquadri.
+        let validate = |line: &text_fragments::FragmentLine| -> Result<bool> {
+            let mut reference = None;
+            for &i in &line.indices {
+                let object = p.objects().get(i)?;
+                let Some(t) = object.as_text_object() else {
+                    return Ok(false);
+                };
+                let m = t.matrix()?;
+                if !t.is_visible()
+                    || m.a() <= 0.
+                    || m.d() <= 0.
+                    || m.b().abs() > 0.001
+                    || m.c().abs() > 0.001
+                {
+                    return Ok(false);
+                }
+                let color = object.fill_color()?;
+                let rgba = [color.red(), color.green(), color.blue(), color.alpha()];
+                let (y, first) = *reference.get_or_insert((m.f(), rgba));
+                if first != rgba || rgba[3] != 255 || (y - m.f()).abs() > 0.4 {
+                    return Ok(false);
+                }
+            }
+            let mut indices = line.indices.clone();
+            indices.sort_unstable();
+            Lines::capture(&p, &indices)?.same_decoration(bytes, page)
+        };
+        lines.retain(|line| validate(line).unwrap_or(false));
+        Ok(lines)
+    }
+
     pub fn line_geometry(&self, bytes: &[u8], page: i32, index: usize) -> Result<LineGeometry> {
         let doc = self.open(bytes)?;
         let p = doc.pages().get(page)?;
@@ -1002,7 +1134,9 @@ impl Engine {
         let mut end = bounds[2];
         if let Ok(text) = p.text() {
             if let Ok(chars) = row.chars(&text) {
-                if value.contains(' ') && text_stream::Spacing::possible(&chars) {
+                if value.ends_with(' ')
+                    || value.contains(' ') && text_stream::Spacing::possible(&chars)
+                {
                     value = text_stream::Spacing::default().restore(bytes, page, &p, index, value);
                     length = value.chars().count();
                 }

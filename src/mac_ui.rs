@@ -54,6 +54,12 @@ impl Studio {
                 && self.modify
                 && self.view.as_ref().is_some_and(|v| !v.read_only),
             selected: self.selected.is_some(),
+            selected_text: self.ui.draw == "select"
+                && self
+                    .ui
+                    .selected_text
+                    .as_ref()
+                    .is_some_and(|s| s.has_selection()),
             signature_field: self.ui.signature_widget.is_some(),
             clipboard: self.clip.is_some(),
             can_undo: self.current().history.can_undo(),
@@ -67,6 +73,9 @@ impl Studio {
             grid: self.ui.grid,
             rulers: self.ui.rulers,
             facing: self.ui.facing,
+            upright: self.ui.upright,
+            can_spread: self.view.as_ref().is_some_and(|v| v.pages > 1),
+            continuous: self.ui.continuous.flow,
             fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
         });
         let title = if has_document {
@@ -149,9 +158,15 @@ impl Studio {
                 return None;
             }
             "actual" => Zoom(1.),
+            "selectall" if self.ui.draw == "select" => Cmd("select-all-text"),
             "selectall" => {
                 let view = self.view.as_ref()?;
-                Box([0., 0., view.points.x, view.points.y])
+                Box([
+                    view.origin.x,
+                    view.origin.y,
+                    view.logical_max().x,
+                    view.logical_max().y,
+                ])
             }
             "complete-measure" => Paint(self.ui.draw, [0.; 4]),
             "cancel" => Clear,
@@ -160,12 +175,6 @@ impl Studio {
             "next-page" => Page(self.current().page + 1),
             "previous-page" => Page(self.current().page - 1),
             "thumbnail-go" => Page(self.ui.native_thumbnail.take()?),
-            "single" => {
-                self.ui.facing = false;
-                self.ui.compare = false;
-                self.ui.partner = None;
-                Cmd("fit")
-            }
             "about" => {
                 native_menu::about();
                 return None;

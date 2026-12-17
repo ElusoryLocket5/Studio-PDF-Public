@@ -177,6 +177,7 @@ impl Engine {
         let mut page = d
             .pages_mut()
             .create_page_at_end(PdfPagePaperSize::Custom(width, height))?;
+        crate::pdf_pixels::input(image.width(), image.height())?;
         page.objects_mut().create_image_object(
             PdfPoints::ZERO,
             PdfPoints::ZERO,
@@ -206,23 +207,14 @@ impl Engine {
             return Err("Estrazione non consentita.".into());
         }
         let p = d.pages().get(page)?;
-        let b = p.render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(if fine { 3000 } else { 2050 })
-                .set_maximum_height(if fine {
-                    4500
-                } else if widgets {
-                    6150
-                } else {
-                    3200
-                })
-                .render_annotations(widgets)
-                .render_form_data(widgets),
-        )?;
-        Ok(DynamicImage::ImageRgba8(
-            image::RgbaImage::from_raw(b.width() as u32, b.height() as u32, b.as_rgba_bytes())
-                .ok_or("Scansione non leggibile.")?,
-        ))
+        let (w, h) = if fine {
+            (3000, 4500)
+        } else {
+            (2050, if widgets { 6150 } else { 3200 })
+        };
+        Ok(DynamicImage::ImageRgba8(crate::pdf_pixels::render(
+            &p, w, h, widgets,
+        )?))
     }
 
     pub fn searchable_pdf(
@@ -242,7 +234,7 @@ impl Engine {
     ) -> Result<(Snapshot, usize)> {
         let count = self.check_ocr(bytes, true)?;
         let original = self.open(bytes)?;
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let pages = pdf.get_pages();
         if count <= 0 || observations.len() != count as usize || pages.len() != observations.len() {
             return Err(

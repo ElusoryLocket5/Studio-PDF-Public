@@ -217,7 +217,7 @@ impl Block {
 // Il comando Do è l'unità di modifica. Anche quando due pagine condividono
 // risorse e Contents, soltanto l'invocazione selezionata deve cambiare.
 fn call_name(call: &[u8]) -> Result<Vec<u8>> {
-    let c = lopdf::content::Content::decode(call)?;
+    let c = crate::pdf_depth::content(call)?;
     let [op] = c.operations.as_slice() else {
         return Err(BLOCKED.into());
     };
@@ -377,7 +377,7 @@ impl Engine {
         if !operations::inside(bounds) {
             return Err(BLOCKED.into());
         }
-        let mut temp = Document::load_mem(&scratch.save_to_bytes()?)?;
+        let mut temp = crate::pdf_index::exact(&scratch.save_to_bytes()?)?;
         let start = pdf.max_id.checked_add(1).ok_or(BLOCKED)?;
         start.checked_add(temp.max_id).ok_or(BLOCKED)?;
         temp.renumber_objects_with(start);
@@ -429,7 +429,7 @@ impl Engine {
             return Ok(bytes.into());
         }
         let lines = Lines::capture(&p, &[index])?;
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, page)?;
         let (ordinal, count) = draw_index(&p, index);
         let mut target = PageDraw::locate(&pdf, id, ordinal, count)?;

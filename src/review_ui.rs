@@ -451,6 +451,81 @@ impl ComparePanel {
     }
 }
 
+struct AnnotationDraft {
+    text: String,
+    placement: [f32; 4],
+}
+impl AnnotationDraft {
+    fn new(t: &Thread) -> Option<Self> {
+        let [l, b, r, top] = t.bounds?;
+        Some(Self {
+            text: t.text.clone(),
+            placement: [l, b, r - l, top - b],
+        })
+    }
+
+    fn rect(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.placement;
+        [x, y, x + w, y + h]
+    }
+
+    fn changed(&self, t: &Thread) -> bool {
+        t.text != self.text
+            || t.bounds.is_some_and(|r| {
+                r.iter()
+                    .zip(self.rect())
+                    .any(|(a, b)| (*a - b).abs() > 0.001)
+            })
+    }
+
+    fn show(&mut self, ui: &mut Ui, t: &Thread, action: &mut Option<Action>) -> bool {
+        ui.separator();
+        ui.label(RichText::new("Modifica annotazione").strong());
+        ui.add(
+            TextEdit::multiline(&mut self.text)
+                .id_salt(("modifica-annotazione", t.id))
+                .hint_text("Testo dell’annotazione")
+                .char_limit(4000)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        ui.small("Coordinate PDF in punti, dalla sinistra e dal basso della pagina prima della rotazione.");
+        Grid::new(("posizione-annotazione", t.id))
+            .num_columns(4)
+            .spacing(vec2(12., 8.))
+            .show(ui, |ui| {
+                for (i, (value, label)) in self
+                    .placement
+                    .iter_mut()
+                    .zip(["X", "Y", "Larghezza", "Altezza"])
+                    .enumerate()
+                {
+                    ui.label(label);
+                    ui.add(
+                        DragValue::new(value)
+                            .speed(0.5)
+                            .max_decimals(2)
+                            .suffix(" pt"),
+                    );
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.changed(t), Button::new("Applica al PDF"))
+                .clicked()
+            {
+                *action = Some(Action::Cmd("review_apply"));
+            }
+            cancel = ui.button("Scarta modifiche").clicked();
+        });
+        cancel
+    }
+}
+
 pub(super) struct CommentPanel {
     source: DocumentRef,
     threads: Vec<Thread>,
@@ -460,6 +535,7 @@ pub(super) struct CommentPanel {
     search: String,
     author: String,
     reply: String,
+    annotation: Option<AnnotationDraft>,
 }
 impl CommentPanel {
     fn new(studio: &Studio) -> Result<Self> {
@@ -479,12 +555,18 @@ impl CommentPanel {
             search: String::new(),
             author: String::new(),
             reply: String::new(),
+            annotation: None,
         })
     }
     pub(super) fn dirty(&self) -> bool {
-        self.threads
-            .get(self.selected)
-            .is_some_and(|t| t.state != self.state || !self.reply.trim().is_empty())
+        self.annotation
+            .as_ref()
+            .zip(self.threads.get(self.selected))
+            .is_some_and(|(draft, t)| draft.changed(t))
+            || self
+                .threads
+                .get(self.selected)
+                .is_some_and(|t| t.state != self.state || !self.reply.trim().is_empty())
     }
     fn matches(&self, t: &Thread, search: &str) -> bool {
         if self.filter.is_some_and(|state| t.state != state) {
@@ -501,6 +583,7 @@ impl CommentPanel {
     fn select(&mut self, n: usize) {
         self.selected = n;
         self.state = self.threads[n].state;
+        self.annotation = None;
         self.reply.clear();
     }
     pub(super) fn show(&mut self, ui: &mut Ui, action: &mut Option<Action>) {
@@ -618,7 +701,21 @@ impl CommentPanel {
             {
                 *action = Some(Action::Cmd("review_goto"));
             }
+            if t.bounds.is_some()
+                && self.annotation.is_none()
+                && ui
+                    .add_enabled(!dirty, Button::new("Modifica annotazione…"))
+                    .clicked()
+            {
+                self.annotation = AnnotationDraft::new(t);
+            }
         });
+        if let Some(draft) = &mut self.annotation {
+            if draft.show(ui, t, action) {
+                self.annotation = None;
+            }
+            return;
+        }
         ScrollArea::vertical()
             .id_salt(("conversazione", t.id, t.events.len()))
             .max_height(130.)
@@ -794,13 +891,22 @@ impl Studio {
                     return Ok(());
                 }
                 let id = t.id;
-                let out = self.engine.review_comment(
-                    &panel.source.bytes,
-                    id,
-                    &panel.author,
-                    &panel.reply,
-                    panel.state,
-                )?;
+                let out = if let Some(draft) = &panel.annotation {
+                    self.engine.edit_annotation(
+                        &panel.source.bytes,
+                        id,
+                        &draft.text,
+                        draft.rect(),
+                    )?
+                } else {
+                    self.engine.review_comment(
+                        &panel.source.bytes,
+                        id,
+                        &panel.author,
+                        &panel.reply,
+                        panel.state,
+                    )?
+                };
                 let threads = self.engine.review_threads(&out)?;
                 self.change(
                     ctx,
@@ -817,6 +923,7 @@ impl Studio {
                     panel.source = source;
                     panel.threads = threads;
                     panel.filter = None;
+                    panel.search.clear();
                     let selected = panel.threads.iter().position(|t| t.id == id).unwrap_or(0);
                     panel.select(selected);
                 }
@@ -930,6 +1037,77 @@ mod tests {
         assert!(s.review_action(&ctx, "review_open").is_err());
         s.ui.dialog = None;
         assert!(s.current().dirty());
+        Ok(())
+    }
+
+    #[test]
+    fn edit_annotation_in_place_is_isolated_and_undoable() -> Result<()> {
+        let (mut app, ctx) = create()?;
+        let original = app.current().history.current().clone();
+        let note = app.engine.annotate(
+            &original,
+            0,
+            Mark::Note,
+            [22., 72., 42., 92.],
+            "Nota iniziale",
+            &[],
+        )?;
+        let two = app.engine.annotate(
+            &note,
+            0,
+            Mark::FreeText,
+            [30., 200., 300., 258.],
+            "Commento iniziale",
+            &[],
+        )?;
+        app.change(&ctx, two.clone(), "")?;
+        for index in 0..2 {
+            app.action(&ctx, Action::Cmd("review_comments"))?;
+            let panel = app
+                .ui
+                .dialog
+                .as_mut()
+                .unwrap()
+                .extra
+                .comments
+                .as_mut()
+                .unwrap();
+            panel.select(index);
+            panel.annotation = AnnotationDraft::new(&panel.threads[index]);
+            assert!(!panel.dirty());
+            let draft = panel.annotation.as_mut().unwrap();
+            draft.text = "Modifica  più righe\nRiga successiva".into();
+            draft.placement[0] += 10.;
+            draft.placement[2] += 20.;
+            let rect = draft.rect();
+            let text = draft.text.clone();
+            assert!(panel.dirty());
+            for _ in 0..3 {
+                frame(&mut app, &ctx);
+            }
+            assert!(Arc::ptr_eq(&two, app.current().history.current()));
+            app.action(&ctx, Action::Cmd("review_apply"))?;
+            let panel = app
+                .ui
+                .dialog
+                .as_ref()
+                .unwrap()
+                .extra
+                .comments
+                .as_ref()
+                .unwrap();
+            assert!(!panel.dirty());
+            let edited = &panel.threads[index];
+            assert_eq!(edited.text, text);
+            assert_eq!(edited.bounds, Some(rect));
+            assert!(edited.events.is_empty());
+            let others = app.engine.review_threads(&two)?;
+            assert_eq!(others[1 - index].text, panel.threads[1 - index].text);
+            assert_eq!(others[1 - index].bounds, panel.threads[1 - index].bounds);
+            app.action(&ctx, Action::Cmd("review_goto"))?;
+            app.action(&ctx, Action::Undo)?;
+            assert!(Arc::ptr_eq(&two, app.current().history.current()));
+        }
         Ok(())
     }
 

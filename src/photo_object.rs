@@ -30,7 +30,7 @@ pub(super) fn xobject(
     resources: &Dictionary,
     call: &[u8],
 ) -> Result<(Vec<u8>, ObjectId)> {
-    let c = lopdf::content::Content::decode(call)?;
+    let c = crate::pdf_depth::content(call)?;
     let [op] = c.operations.as_slice() else {
         return Err(UNSAFE.into());
     };
@@ -47,7 +47,7 @@ pub(super) fn xobject(
 
 impl Target {
     fn locate(sel: &Selection, page: &PdfPage<'_>, obj: &PdfPageObject<'_>) -> Result<Self> {
-        let pdf = Document::load_mem(&sel.snapshot)?;
+        let pdf = crate::pdf_index::load(&sel.snapshot)?;
         let (ordinal, count) = draw_index(page, sel.indices[0]);
         let page = structure::page_id(&pdf, sel.page)?;
         let resources = overlays::resources(&pdf, page)?;
@@ -250,7 +250,7 @@ impl Engine {
         obj: &PdfPageObject<'_>,
     ) -> Result<RgbaImage> {
         let pixels = photo_size(obj)?;
-        photo::validate_pixels(pixels)?;
+        crate::pdf_pixels::input(pixels[0], pixels[1])?;
         let bytes = Target::locate(sel, page, obj)?.isolated(pixels)?;
         let doc = self.open(&bytes)?;
         let p = doc.pages().get(sel.page)?;

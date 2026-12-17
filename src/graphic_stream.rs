@@ -292,6 +292,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         rise: 0.,
     };
     let mut moving_scope = None;
+    let mut mask_stroke = None;
     let mut text: Option<Text> = None;
     let mut path = None;
     let mut clip = false;
@@ -382,6 +383,9 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
             b"Q" if text.is_none() => {
                 if moving_scope == Some(stack.len()) {
                     moving_scope = None;
+                }
+                if mask_stroke == Some(stack.len()) {
+                    mask_stroke = None;
                 }
                 state = stack.pop().ok_or(UNSAFE)?.0;
                 if deferred && stack.is_empty() {
@@ -489,6 +493,11 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
         if kinds.get(index) != Some(&kind) {
             return Err(UNSAFE.into());
         }
+        // Il bordo W S modifica anche il ritaglio. Lasciare la tinta nel q
+        // corrente è sicuro solo se fino a Q seguono unicamente riempimenti.
+        if mask_stroke.is_some() && !matches!(op, b"f" | b"F" | b"f*") {
+            return Err(UNSAFE.into());
+        }
         let begin = path.take().unwrap_or(start);
         let clipped = std::mem::take(&mut clip);
         state.clipped |= clipped;
@@ -583,6 +592,11 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 replace(begin..begin, format!("\nq {fill} rg\n").as_bytes())?;
                 replace(i..i, b"\nQ\n")?;
             }
+            Edit::Stroke(rgb) if clipped && matches!(op, b"S" | b"s") && !stack.is_empty() => {
+                let color = rgb.map(|c| format!("{:.8}", f64::from(c) / 255.)).join(" ");
+                replace(begin..begin, format!("\n{color} RG\n").as_bytes())?;
+                mask_stroke = Some(stack.len());
+            }
             Edit::Stroke(rgb)
                 if kind == b'p'
                     && matches!(op, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*")
@@ -636,7 +650,7 @@ fn edit(data: &[u8], kinds: &[u8], selected: &[usize], mode: Edit<'_>) -> Result
                 replace(start..i, &bytes)?;
             }
             Edit::Move(_) if kind == b't' => {}
-            Edit::Move(m) if kind == b'd' && state.clipped => {
+            Edit::Move(m) if (kind == b'd' && state.clipped) || (kind == b'p' && clipped) => {
                 // Spostare solo il Do lascerebbe sul posto la sua maschera.
                 // Includere il q più interno che precede tutti i ritagli,
                 // verificando fino al Q che ogni oggetto sia selezionato.
@@ -871,6 +885,28 @@ mod tests {
         }
         let inline = b"BT 1 0 0 1 20 40 Tm (A) Tj (B) Tj ET";
         assert!(translate(inline, b"tt", &[1], [1., 2.]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn move_and_recolor_a_mask_with_its_fills_but_not_its_neighbours() -> Result<()> {
+        let data = b"q 0 0 15 15 re W* S 0 0 4 25 re f 8 0 4 25 re f* Q 35 0 10 5 re S";
+        let kinds = b"pppp";
+        let colored = stroke(data, kinds, &[0], [255, 0, 0])?;
+        let moved = translate(&colored, kinds, &[0, 1, 2], [4., 7.])?;
+        let result = std::str::from_utf8(&moved)?;
+        assert_eq!(result.matches(" cm").count(), 1);
+        assert!(result.contains(" RG\n0 0 15 15 re W* S"));
+        assert!(result.ends_with("Q 35 0 10 5 re S"));
+        assert!(translate(data, kinds, &[0, 1], [4., 7.]).is_err());
+        assert!(stroke(
+            b"q 0 0 10 10 re W S 0 0 3 3 re S Q",
+            b"pp",
+            &[0],
+            [255, 0, 0]
+        )
+        .is_err());
+        assert!(stroke(b"0 0 10 10 re W S", b"p", &[0], [255, 0, 0]).is_err());
         Ok(())
     }
 

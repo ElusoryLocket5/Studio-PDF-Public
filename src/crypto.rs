@@ -36,8 +36,12 @@ pub struct Restrictions {
     pub revision: i64,
 }
 
+pub fn encrypted(bytes: &[u8]) -> Result<bool> {
+    Ok(crate::pdf_index::exact(bytes)?.is_encrypted())
+}
+
 pub fn restrictions(bytes: &[u8]) -> Result<Option<Restrictions>> {
-    let doc = Document::load_mem(bytes)?;
+    let doc = crate::pdf_index::exact(bytes)?;
     let Ok(value) = doc.trailer.get(b"Encrypt") else {
         return Ok(None);
     };
@@ -131,7 +135,7 @@ pub fn protect(bytes: &[u8], options: &Protection) -> Result<Snapshot> {
     let mut output = Vec::new();
     doc.save_to(&mut output)?;
     // Verifica entrambi gli accessi e i bit dei permessi prima di consegnare la copia.
-    let check = Document::load_mem(&output)?;
+    let check = crate::pdf_index::exact(&output)?;
     check.authenticate_owner_password(&options.owner_password)?;
     check.authenticate_user_password(&options.opening_password)?;
     if check
@@ -472,7 +476,7 @@ pub fn sign_pdf(
 
 /// Verifica CMS e ByteRange. Non certifica la fiducia nella catena o la revoca.
 pub fn verify_signatures(bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
-    let doc = Document::load_mem(bytes)?;
+    let doc = crate::pdf_index::exact(bytes)?;
     let mut result = Vec::new();
     for (&id, object) in &doc.objects {
         let Ok(dict) = object.as_dict() else { continue };
@@ -653,7 +657,7 @@ fn certificate_output(signer: &std::path::Path) -> Result<String> {
 }
 
 pub(crate) fn unsigned_document(bytes: &[u8]) -> Result<Document> {
-    let doc = Document::load_mem(bytes)?;
+    let doc = crate::pdf_index::exact(bytes)?;
     if doc.is_encrypted() || doc.encryption_state.is_some() {
         return Err("Apri una copia non protetta prima di applicare questa operazione.".into());
     }
@@ -872,4 +876,107 @@ fn der_length(bytes: &[u8]) -> Result<usize> {
         return Err("Busta CMS troncata.".into());
     }
     Ok(total)
+}
+
+/// A password used for reading or kept for a session is never sufficient
+/// authorization. Authenticate the owner against the original encrypted bytes.
+impl crate::Engine {
+    pub fn authorized_edit_copy(&self, bytes: &[u8], password: &str) -> Result<Snapshot> {
+        if password.trim().is_empty() || password.contains('\0') {
+            return Err("Inserisci la password del proprietario.".into());
+        }
+        let mut document = crate::pdf_index::exact(bytes)?;
+        if !document.is_encrypted() {
+            return Err("Il PDF non è cifrato.".into());
+        }
+        document
+            .authenticate_owner_password(password)
+            .map_err(|_| "Password del proprietario non valida o protezione non supportata.")?;
+        // lopdf has already decoded readable encrypted streams during
+        // parsing. Only after explicit owner authentication may that view
+        // be exported. A second decryption corrupts the page streams.
+        if document.encryption_state.is_some() {
+            let id = document.trailer.get(b"Encrypt")?.as_reference()?;
+            document.trailer.remove(b"Encrypt");
+            document.objects.remove(&id);
+        } else {
+            // With a separate opening password the loader retains the xref
+            // and the encryption dictionary only. Resolve the encrypted objects
+            // before decrypting and expanding any compressed object streams.
+            let mut reader = lopdf::Reader {
+                buffer: bytes,
+                document,
+                encryption_state: None,
+                raw_objects: Default::default(),
+            };
+            for (&number, entry) in &reader.document.reference_table.entries {
+                let lopdf::xref::XrefEntry::Normal { generation, .. } = entry else {
+                    continue;
+                };
+                let id = (number, *generation);
+                if !reader.document.objects.contains_key(&id) {
+                    let obj = reader.get_object(id, &mut Default::default())?;
+                    reader.document.objects.insert(id, obj);
+                }
+            }
+            document = reader.document;
+            let info = document
+                .dereference(document.trailer.get(b"Encrypt")?)?
+                .1
+                .as_dict()?;
+            let result = if info.get(b"R")?.as_i64()? <= 4 {
+                use sha2::{Digest, Sha256};
+                let key: [u8; 32] = Sha256::digest(bytes).into();
+                let cache = self.1.borrow();
+                let reader = cache
+                    .get(&key)
+                    .ok_or("Riapri il PDF con la password di lettura.")?;
+                document
+                    .authenticate_user_password(reader)
+                    .map_err(|_| "Riapri il PDF con la password di lettura.")?;
+                document.decrypt(reader)
+            } else {
+                document.decrypt(password)
+            };
+            result.map_err(|_| "Impossibile decifrare il PDF. L’originale è invariato.")?;
+        }
+        crate::pdf_depth::decrypted(&document)?;
+        // Never rewrite a signed PDF, even if the signer used an inline
+        // signature dictionary or the signature is not recognized by PDFium.
+        fn signed(value: &Object) -> bool {
+            match value {
+                Object::Array(a) => a.iter().any(signed),
+                Object::Dictionary(d) => {
+                    d.has(b"ByteRange")
+                        || d.has(b"DocMDP")
+                        || d.get(b"Type")
+                            .and_then(Object::as_name)
+                            .is_ok_and(|t| matches!(t, b"Sig" | b"DocTimeStamp"))
+                        || (d
+                            .get(b"FT")
+                            .and_then(Object::as_name)
+                            .is_ok_and(|t| t == b"Sig")
+                            && d.get(b"V").is_ok_and(|v| !matches!(v, Object::Null)))
+                        || d.iter().any(|(_, v)| signed(v))
+                }
+                _ => false,
+            }
+        }
+        if document.objects.values().any(signed) {
+            return Err("Il PDF contiene una firma digitale. Per modificarlo serve l’originale non firmato.".into());
+        }
+        let pages = document.get_pages().len();
+        document.encryption_state = None;
+        let mut data = Vec::new();
+        document.save_to(&mut data)?;
+        let check = unsigned_document(&data)?;
+        if pages == 0
+            || check.get_pages().len() != pages
+            || self.page_count(&data)? as usize != pages
+            || !self.allows_replacement(&data)?
+        {
+            return Err("La verifica della copia non è riuscita. L’originale è invariato.".into());
+        }
+        Ok(data.into())
+    }
 }

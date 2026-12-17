@@ -517,6 +517,40 @@ impl Engine {
         page: i32,
         edit: ParagraphEdit<'_>,
     ) -> Result<(Snapshot, LineGeometry)> {
+        self.write_rows(bytes, page, edit, false)
+    }
+
+    /// Sostituisce un insieme verificato di glifi con una sola riga PDF.
+    /// Anche gli spazi iniziali e finali appartengono alla riga.
+    pub fn edit_fragment_line(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        edit: ParagraphEdit<'_>,
+    ) -> Result<(Snapshot, LineGeometry)> {
+        if edit.original.is_none()
+            || edit.options.following.is_empty()
+            || !edit.options.spans.is_empty()
+            || edit.text.contains('\n')
+        {
+            return Err("Riga di testo non valida.".into());
+        }
+        let (saved, _) = self.write_rows(bytes, page, edit, true)?;
+        let index = self
+            .object_count(&saved, page)?
+            .checked_sub(1)
+            .ok_or("Riga assente.")?;
+        let geometry = self.line_geometry(&saved, page, index)?;
+        Ok((saved, geometry))
+    }
+
+    fn write_rows(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        edit: ParagraphEdit<'_>,
+        single: bool,
+    ) -> Result<(Snapshot, LineGeometry)> {
         let options = edit.options;
         let style = edit.style;
         let [x, y] = edit.anchor;
@@ -543,13 +577,15 @@ impl Engine {
         let chars = edit.text.chars().collect::<Vec<_>>();
         let plan = Plan::build(&mut doc, &edit, &chars)?;
         let mut p = doc.pages().get(page)?;
-        if p.rotation()? != PdfPageRenderRotation::None
-            || x + options.width > p.width().value + 0.01
-            || y > p.height().value
-        {
-            return Err("Posiziona la colonna entro una pagina non ruotata.".into());
+        let [left, bottom, width, height] =
+            crate::visible_box(&p).ok_or("Limiti della pagina non riconosciuti.")?;
+        if x < left || y < bottom || x + options.width > width + 0.01 || y > height {
+            return Err("Posiziona la colonna entro la pagina.".into());
         }
         let mut indices = vec![];
+        // Una sola pagina di testo per tutte le letture, anche quando il PDF
+        // contiene migliaia di oggetti da un solo glifo.
+        let source = p.text()?;
         let spacing = text_stream::Spacing::default();
         for (i, s) in edit
             .original
@@ -561,7 +597,8 @@ impl Engine {
                 .as_text_object()
                 .ok_or("La selezione del paragrafo è cambiata.")?;
             let m = t.matrix()?;
-            if spacing.restore(bytes, page, &p, i, t.text()) != s
+            let observed = source.for_object(t);
+            if (observed != s && spacing.restore(bytes, page, &p, i, observed) != s)
                 || indices.contains(&i)
                 || !t.is_visible()
                 || m.a() <= 0.
@@ -582,12 +619,24 @@ impl Engine {
             .map(|(_, object)| {
                 (
                     object.object_type(),
-                    object.as_text_object().map(|t| t.text()),
+                    object
+                        .as_text_object()
+                        .filter(|_| !single)
+                        .map(|t| source.for_object(t)),
                 )
             })
             .collect();
+        drop(source);
         let old_marks = Lines::capture(&p, &indices)?;
-        let rows = {
+        let rows = if single {
+            vec![Piece {
+                gap_after: false,
+                text: edit.text.to_owned(),
+                x,
+                y,
+                paint: 0,
+            }]
+        } else {
             let mut meters = Vec::new();
             for (paint, font) in plan.paints.iter().zip(&plan.fonts) {
                 let ruler = PdfPageTextObject::new(&doc, "M", *font, pp(paint.style.size))?;
@@ -649,8 +698,12 @@ impl Engine {
         if p.objects().len() != start + rows.len() {
             return Err("Il numero di oggetti PDF è cambiato. Bozza mantenuta.".into());
         }
+        let source = p.text()?;
         for (obj, expected) in p.objects().iter().zip(other) {
-            let actual = obj.as_text_object().map(|t| t.text());
+            let actual = obj
+                .as_text_object()
+                .filter(|_| !single)
+                .map(|t| source.for_object(t));
             // Se la riga inizia con un simbolo separato, PDFium può
             // aggiungere uno spazio sintetico al simbolo solo finché il
             // testo gli è adiacente. I byte originali e i pixel del simbolo
@@ -661,6 +714,7 @@ impl Engine {
                 return Err("Un oggetto esterno al paragrafo è cambiato. Bozza mantenuta.".into());
             }
         }
+        drop(source);
         let mut frame = LineGeometry::blank(edit.anchor, style.size);
         frame.marks = edit.marks;
         frame.highlight_rgb = edit.highlight_rgb;
@@ -684,7 +738,7 @@ impl Engine {
             // PDFium può includere uno spazio sintetico fra oggetti separati sulla stessa riga.
             // Solo una spaziatura intenzionale ammette questa differenza.
             let mut actual = text.text();
-            if actual != row.text && row.text.contains("  ") {
+            if actual != row.text && (row.text.contains("  ") || actual.ends_with(' ')) {
                 actual = spacing.restore(&result, page, &p, start + i, actual);
             }
             let matches = actual == row.text
@@ -698,10 +752,10 @@ impl Engine {
                 return Err("Il PDF non riproduce il testo richiesto. Scegli un altro carattere. La bozza è conservata.".into());
             }
             if !inside(bbox)
-                || bbox[0] < -0.01
-                || bbox[1] < -0.01
-                || bbox[2] > p.width().value + 0.01
-                || bbox[3] > p.height().value + 0.01
+                || bbox[0] < left - 0.01
+                || bbox[1] < bottom - 0.01
+                || bbox[2] > width + 0.01
+                || bbox[3] > height + 0.01
             {
                 return Err(
                     "Il testo uscirebbe dalla pagina. Riduci il corpo, l’interlinea o il testo."

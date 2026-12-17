@@ -316,7 +316,7 @@ impl Engine {
             return Err("Seleziona di nuovo la grafica.".into());
         }
         let mut target = g.clone();
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, page)?;
         let ids = pdf.get_page_contents(id);
         if ids.is_empty()
@@ -326,11 +326,12 @@ impl Engine {
             return Err(BLOCKED.into());
         }
         if let GraphicEdit::Transform(to) = edit {
+            let [l, b, r, t] = view.visible_bounds();
             if !operations::inside(to)
-                || to[0] < -0.01
-                || to[1] < -0.01
-                || to[2] > view.points[0] + 0.01
-                || to[3] > view.points[1] + 0.01
+                || to[0] < l - 0.01
+                || to[1] < b - 0.01
+                || to[2] > r + 0.01
+                || to[3] > t + 0.01
             {
                 return Err("Mantieni la grafica all’interno del foglio.".into());
             }
@@ -509,11 +510,12 @@ impl Engine {
         for element in elements {
             let from = element_bounds(&view, element).ok_or(ERROR)?;
             let to = shifted(from, delta);
+            let [l, b, r, t] = view.visible_bounds();
             if !operations::inside(to)
-                || to[0] < -0.02
-                || to[1] < -0.02
-                || to[2] > view.points[0] + 0.02
-                || to[3] > view.points[1] + 0.02
+                || to[0] < l - 0.02
+                || to[1] < b - 0.02
+                || to[2] > r + 0.02
+                || to[3] > t + 0.02
             {
                 return Err("Mantieni la selezione all’interno della pagina.".into());
             }
@@ -552,7 +554,7 @@ impl Engine {
         }
         let ids = top.into_iter().collect::<Vec<_>>();
         let lines = Lines::capture(&p, &ids)?;
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, page)?;
         for (graphic, to) in &nested {
             modify_form(

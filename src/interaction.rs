@@ -197,7 +197,13 @@ fn selected_image_bounds(t: &Pilot) -> [f32; 4] {
 fn selected_image_screen(t: &Pilot) -> Rect {
     let rect = t.studio.ui.sheet_rect.unwrap();
     let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
-    Canvas { rect, scale }.screen(selected_image_bounds(t))
+    Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
+        rect,
+        scale,
+    }
+    .screen(selected_image_bounds(t))
 }
 
 #[test]
@@ -1156,6 +1162,8 @@ fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
             .bounds;
         let sheet = studio.ui.sheet_rect.unwrap();
         let canvas = Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
             rect: sheet,
             scale: sheet.width() / v.points.x,
         };
@@ -1197,6 +1205,8 @@ fn trascina_testo_con_sottolineatura_e_barratura() -> Result<()> {
     let view = t.studio.view.as_ref().unwrap();
     let sheet = t.studio.ui.sheet_rect.unwrap();
     let canvas = Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
         rect: sheet,
         scale: sheet.width() / view.points.x,
     };
@@ -2872,7 +2882,15 @@ fn photo_drag_page(t: &mut Pilot) -> Result<(Snapshot, Canvas)> {
     t.frame(vec![]);
     let rect = t.studio.ui.sheet_rect.unwrap();
     let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
-    Ok((page, Canvas { rect, scale }))
+    Ok((
+        page,
+        Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
+            rect,
+            scale,
+        },
+    ))
 }
 
 #[test]
@@ -2903,6 +2921,8 @@ fn trascinamento_foto_isola_quella_in_primo_piano_anche_dopo_un_riquadro() -> Re
             _ => {}
         }
         let canvas = Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
             rect: t.studio.ui.sheet_rect.unwrap(),
             ..canvas
         };
@@ -3101,6 +3121,8 @@ fn guide_dinamiche_allineano_un_solo_asse_e_opzione_lascia_libero_il_trascinamen
         let rect = t.studio.ui.sheet_rect.unwrap();
         let view = t.studio.view.as_ref().unwrap();
         let canvas = Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
             rect,
             scale: rect.width() / view.points.x,
         };
@@ -3176,6 +3198,8 @@ fn trascinamento_della_foto_con_didascalia_lascia_fermo_il_testo() -> Result<()>
     let rect = t.studio.ui.sheet_rect.unwrap();
     let view = t.studio.view.as_ref().unwrap();
     let canvas = Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
         rect,
         scale: rect.width() / view.points.x,
     };
@@ -3205,9 +3229,14 @@ fn selezione_con_modificatori_trascina_in_blocco_e_separa() -> Result<()> {
     let spot = |t: &Pilot, x: f32| {
         let rect = t.studio.ui.sheet_rect.unwrap();
         let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
-        Canvas { rect, scale }
-            .screen([x, 401., x + 1., 402.])
-            .center()
+        Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
+            rect,
+            scale,
+        }
+        .screen([x, 401., x + 1., 402.])
+        .center()
     };
     let click = |t: &mut Pilot, x, modifiers| {
         let pos = spot(t, x);
@@ -3327,7 +3356,12 @@ fn campo_firma_vuoto_si_sposta_si_rinomina_e_si_elimina_senza_perdere_altri_camp
     assert_eq!(t.studio.ui.signature_widget, Some(1));
     let rect = t.studio.ui.sheet_rect.unwrap();
     let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
-    let canvas = Canvas { rect, scale };
+    let canvas = Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
+        rect,
+        scale,
+    };
     let fields = |t: &Pilot| t.studio.view.as_ref().unwrap().fields.clone();
     let check = |t: &Pilot, expected: [f32; 4]| {
         t.ok();
@@ -3407,6 +3441,8 @@ fn doppio_clic_su_blocco_testo_condiviso_e_annulla() -> Result<()> {
     let v = t.studio.view.as_ref().unwrap();
     let rect = t.studio.ui.sheet_rect.unwrap();
     let canvas = Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
         rect,
         scale: rect.width() / v.points.x,
     };
@@ -3517,6 +3553,8 @@ fn firma_trackpad_riaperta_si_sposta_si_ridimensiona_e_si_elimina() -> Result<()
     let canvas = |t: &Pilot| {
         let rect = t.studio.ui.sheet_rect.unwrap();
         Canvas {
+            origin: Vec2::ZERO,
+            rotation: 0,
             rect,
             scale: rect.width() / t.studio.view.as_ref().unwrap().points.x,
         }
@@ -3692,9 +3730,14 @@ fn pannello_immagine_passo_unita_e_clic_su_altra_foto() -> Result<()> {
     t.frame(vec![Event::Text("2,54".into())]);
     let sheet = t.studio.ui.sheet_rect.unwrap();
     let scale = sheet.width() / t.studio.view.as_ref().unwrap().points.x;
-    let at = Canvas { rect: sheet, scale }
-        .screen([290., 150., 410., 210.])
-        .center();
+    let at = Canvas {
+        origin: Vec2::ZERO,
+        rotation: 0,
+        rect: sheet,
+        scale,
+    }
+    .screen([290., 150., 410., 210.])
+    .center();
     t.click(at.x, at.y);
     t.ok();
     assert_eq!(selected_image_bounds(&t), [290., 150., 410., 210.]);
@@ -3828,5 +3871,633 @@ fn inserimenti_ripetuti_spazi_consecutivi_senza_errore() -> Result<()> {
     t.ok();
     word_text_index(&t, "13    2")?;
     assert!(t.studio.ui.draw.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn font_pdf_sconosciuto_sostituito_solo_alla_scrittura() -> Result<()> {
+    use lopdf::{dictionary, Stream};
+    let mut t = image_test_pilot()?;
+    let mut pdf = lopdf::Document::load_mem(t.studio.current().history.current())?;
+    let page = pdf.get_pages()[&1];
+    let font = pdf.add_object(dictionary! {
+        "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"StudioProvaInesistente-Bold",
+        "Encoding"=>"WinAnsiEncoding"
+    });
+    let content = pdf.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F 14 Tf 50 640 Td (Prima) Tj ET BT /F 14 Tf 50 580 Td (Intatto) Tj ET".to_vec(),
+    ));
+    let p = pdf.get_dictionary_mut(page)?;
+    p.set("Resources", dictionary! {"Font"=>dictionary!{"F"=>font}});
+    p.set("Contents", content);
+    let mut data = vec![];
+    pdf.save_to(&mut data)?;
+    let source: Snapshot = data.into();
+    t.studio.open_doc(&t.ctx, "Font di prova", source.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(0, true))?;
+    let style = t.studio.ui.style;
+    assert!(
+        matches!(style.face, Typeface::Original(_)),
+        "{:?}",
+        style.face
+    );
+    t.frame(vec![]);
+    assert!(t.studio.edit.as_ref().unwrap().substitute().is_none());
+    t.studio.action(&t.ctx, Action::Replace)?;
+    assert_eq!(t.studio.current().history.current(), &source);
+    t.studio.action(&t.ctx, Action::Pick(0, true))?;
+    t.studio.edit.as_mut().unwrap().new = "Corretto".into();
+    t.frame(vec![]);
+    let edit = t.studio.edit.as_ref().unwrap();
+    let face = edit.substitute().ok_or("Manca la sostituzione del font")?;
+    if studio_pdf::fonts::installed()
+        .iter()
+        .any(|f| f.family == "Arial" && f.bold && !f.italic && f.unavailable.is_none())
+    {
+        assert_eq!(font_picker::family_name(face), "Arial");
+        assert!(face.bold());
+    }
+    assert!(edit.problem().is_none());
+    assert_eq!(t.studio.current().history.current(), &source);
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert_eq!(t.studio.current().history.current(), &source);
+    t.studio.action(&t.ctx, Action::Pick(0, true))?;
+    t.studio.edit.as_mut().unwrap().new = "Corretto".into();
+    t.studio.action(&t.ctx, Action::Replace)?;
+    let changed = t.studio.current().history.current();
+    let index = word_text_index(&t, "Corretto")?;
+    let other = word_text_index(&t, "Intatto")?;
+    assert_eq!(
+        t.studio.engine.style_at(changed, 0, index)?.face.label(),
+        face.label()
+    );
+    assert_eq!(
+        t.studio.engine.style_at(changed, 0, other)?.face,
+        style.face
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &source);
+    t.studio.action(&t.ctx, Action::Pick(0, true))?;
+    t.studio.edit.as_mut().unwrap().new = "Esplicito".into();
+    t.studio.ui.style.face = Typeface::Courier;
+    t.frame(vec![]);
+    assert!(t.studio.edit.as_ref().unwrap().substitute().is_none());
+    t.studio.action(&t.ctx, Action::Replace)?;
+    let changed = t.studio.current().history.current();
+    let index = word_text_index(&t, "Esplicito")?;
+    assert_eq!(
+        t.studio.engine.style_at(changed, 0, index)?.face,
+        Typeface::Courier
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn selezione_testo_non_copia_al_rilascio_e_rispetta_la_pagina() -> Result<()> {
+    fn frame(t: &mut Pilot, events: Vec<Event>) -> Vec<String> {
+        t.time += 0.035;
+        let output = t.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 930.))),
+                time: Some(t.time),
+                events,
+                ..Default::default()
+            },
+            |ctx| t.studio.draw(ctx),
+        );
+        output
+            .platform_output
+            .commands
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(value) => Some(value),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut t = image_test_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    let line = t.studio.engine.insert_text(
+        &original,
+        0,
+        [100., 580.],
+        "Uno due tre",
+        TextStylePdf {
+            size: 22.,
+            ..Default::default()
+        },
+    )?;
+    let doc = t.studio.engine.insert_text(
+        &line,
+        0,
+        [100., 510.],
+        "Altra riga",
+        TextStylePdf::default(),
+    )?;
+    t.studio.open_doc(&t.ctx, "Selezione", doc.clone())?;
+    t.studio.action(&t.ctx, Action::Zoom(0.6))?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let button = appearance::layout(&t.ctx)
+        .into_iter()
+        .find(|(name, _)| name == "Seleziona testo")
+        .unwrap()
+        .1
+        .center();
+    t.click(button.x, button.y);
+    t.ok();
+    assert_eq!(t.studio.ui.draw, "select");
+    let r = t.studio.ui.sheet_rect.unwrap();
+    let scale = r.width() / t.studio.view.as_ref().unwrap().points.x;
+    let layout = t.studio.engine.line_geometry(&doc, 0, 0)?;
+    let xy = |i: usize| {
+        r.left_bottom() + vec2((layout.stops[i] + layout.stops[i + 1]) * 0.5, -585.) * scale
+    };
+    let start = xy(4);
+    let end = xy(6);
+    let click = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for (a, b) in [(start, end), (end, start)] {
+        assert!(frame(&mut t, vec![Event::PointerMoved(a), click(a, true)]).is_empty());
+        assert!(frame(&mut t, vec![Event::PointerMoved(b)]).is_empty());
+        assert!(frame(&mut t, vec![click(b, false)]).is_empty());
+        assert!(frame(&mut t, vec![]).is_empty());
+        assert!(t.studio.selected.is_none() && t.studio.clip.is_none());
+        let selection = t.studio.ui.selected_text.as_ref().unwrap();
+        assert_eq!(selection.spans().len(), 1);
+        assert_eq!(selection.selected_text().as_deref(), Some("due"));
+        assert_eq!(frame(&mut t, vec![Event::Copy]), vec!["due"]);
+        t.ok();
+        assert!(t.studio.ui.selected_text.as_ref().unwrap().has_selection());
+    }
+    t.click(start.x, start.y);
+    t.click(start.x, start.y);
+    assert_eq!(
+        t.studio
+            .ui
+            .selected_text
+            .as_ref()
+            .unwrap()
+            .selected_text()
+            .as_deref(),
+        Some("due")
+    );
+    assert_eq!(frame(&mut t, vec![Event::Copy]), vec!["due"]);
+    t.studio.action(&t.ctx, Action::Cmd("select-all-text"))?;
+    assert_eq!(
+        frame(&mut t, vec![Event::Copy]),
+        vec!["Uno due tre\nAltra riga"]
+    );
+    assert_eq!(t.studio.ui.selected_text.as_ref().unwrap().spans().len(), 2);
+    t.studio.action(&t.ctx, Action::Zoom(1.0))?;
+    assert!(t.studio.ui.selected_text.as_ref().unwrap().has_selection());
+    t.shortcut(Key::Escape, Modifiers::NONE);
+    assert!(t.studio.ui.selected_text.is_none() && t.studio.ui.draw.is_empty());
+    assert!(Arc::ptr_eq(t.studio.current().history.current(), &doc));
+    assert!(!t.studio.current().dirty());
+    t.studio.action(&t.ctx, Action::Tab(0))?;
+    t.studio.action(&t.ctx, Action::Cmd("select"))?;
+    t.studio.action(&t.ctx, Action::Cmd("select-all-text"))?;
+    assert!(!t.studio.modify);
+    assert_eq!(
+        frame(&mut t, vec![Event::Copy]),
+        vec!["Uno due tre\nAltra riga"]
+    );
+    t.studio.action(&t.ctx, Action::Switch(0))?;
+    assert!(t.studio.ui.selected_text.is_none() && t.studio.ui.draw.is_empty());
+    assert!(Arc::ptr_eq(t.studio.current().history.current(), &original));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn selezione_testo_azzera_i_dati_tra_pagine_e_rispetta_i_permessi() -> Result<()> {
+    use studio_pdf::crypto::{protect, Protection};
+    let mut t = image_test_pilot()?;
+    let engine = &t.studio.engine;
+    let blank = engine.page_op(
+        t.studio.current().history.current(),
+        0,
+        studio_pdf::PageOp::Blank,
+    )?;
+    let first = engine.insert_text(
+        &blank,
+        0,
+        [100., 580.],
+        "Prima pagina",
+        TextStylePdf::default(),
+    )?;
+    let doc = engine.insert_text(
+        &first,
+        1,
+        [100., 580.],
+        "Seconda pagina",
+        TextStylePdf::default(),
+    )?;
+    let locked = protect(
+        &doc,
+        &Protection {
+            owner_password: "permessi-test".into(),
+            allow_copying: false,
+            ..Default::default()
+        },
+    )?;
+    assert!(engine.selectable_text(&locked, 0).is_err());
+    t.studio.open_doc(&t.ctx, "Pagine", doc)?;
+    t.studio.action(&t.ctx, Action::Cmd("select"))?;
+    t.studio.action(&t.ctx, Action::Cmd("select-all-text"))?;
+    assert_eq!(
+        t.studio
+            .ui
+            .selected_text
+            .as_ref()
+            .unwrap()
+            .selected_text()
+            .as_deref(),
+        Some("Prima pagina")
+    );
+    t.studio.action(&t.ctx, Action::Page(1))?;
+    assert!(t
+        .studio
+        .ui
+        .selected_text
+        .as_ref()
+        .unwrap()
+        .selected_text()
+        .is_none());
+    assert!(t.studio.action(&t.ctx, Action::Copy).is_err());
+    t.studio.action(&t.ctx, Action::Cmd("select-all-text"))?;
+    assert_eq!(
+        t.studio
+            .ui
+            .selected_text
+            .as_ref()
+            .unwrap()
+            .selected_text()
+            .as_deref(),
+        Some("Seconda pagina")
+    );
+    t.studio.action(&t.ctx, Action::Cmd("select"))?;
+    assert!(t.studio.ui.selected_text.is_none() && t.studio.ui.draw.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn riga_ricomposta_modifica_ripresa_e_annulla() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let engine = &t.studio.engine;
+    let mut bytes = engine.blank()?;
+    let style = TextStylePdf {
+        face: Typeface::Courier,
+        size: 10.,
+        ..Default::default()
+    };
+    for (n, c) in "C'è vento".chars().enumerate() {
+        if c != ' ' {
+            bytes = engine.insert_text(
+                &bytes,
+                0,
+                [60. + 6. * n as f32, 500.],
+                &c.to_string(),
+                style,
+            )?;
+        }
+    }
+    bytes = engine.insert_text(&bytes, 0, [220., 500.], "Riga separata", style)?;
+    bytes = engine.annotate(
+        &bytes,
+        0,
+        Mark::Check,
+        [30., 497., 42., 509.],
+        "Spunta",
+        &[],
+    )?;
+    t.studio.open_doc(&t.ctx, "Prova", bytes.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(2, false))?;
+    assert_eq!(t.studio.selected.as_ref().unwrap().count(), 8);
+    t.studio.action(&t.ctx, Action::Pick(2, true))?;
+    assert_eq!(t.studio.edit.as_ref().unwrap().new.trim(), "C'è vento");
+    t.studio.action(&t.ctx, Action::Replace)?;
+    assert_eq!(t.studio.current().history.current(), &bytes);
+    t.studio.action(&t.ctx, Action::Pick(2, true))?;
+    t.studio.edit.as_mut().unwrap().new = "C'è  il sole".into();
+    let saved = t.studio.edit.as_ref().unwrap().persisted(t.studio.ui.style);
+    let edit = Edit::resume(&saved, &t.studio.engine, t.studio.current())?;
+    assert_eq!(edit.new, "C'è  il sole");
+    t.studio.edit = Some(edit);
+    t.studio.action(&t.ctx, Action::Replace)?;
+    word_text_index(&t, "C'è  il sole")?;
+    word_text_index(&t, "Riga separata")?;
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &bytes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pagina_ruotata_coordinate_cursore_modifica_e_selezione() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let e = &t.studio.engine;
+    let mut bytes = e.insert_text(
+        &e.blank()?,
+        0,
+        [75., 521.],
+        "Vento",
+        TextStylePdf::default(),
+    )?;
+    for turn in 1..=4 {
+        let engine = &t.studio.engine;
+        bytes = engine.page_op(&bytes, 0, studio_pdf::PageOp::Rotate)?;
+        let p = engine.preview(&bytes, 0)?;
+        assert_eq!(p.rotation, turn % 4);
+        assert!(!p.read_only);
+        let c = Canvas {
+            origin: p.origin.into(),
+            rotation: p.rotation,
+            rect: Rect::from_min_size(pos2(7., 23.), Vec2::from(p.points) * 1.5),
+            scale: 1.5,
+        };
+        let ink = p.items[0].bounds;
+        let display = c.screen(ink);
+        for (u, v) in ink.into_iter().zip(c.pdf(display)) {
+            assert!((u - v).abs() < 0.001);
+        }
+        let mut selected = engine.selectable_text(&bytes, 0)?;
+        selected.word(c.unproject(display.center()));
+        assert_eq!(selected.selected_text().as_deref(), Some("Vento"));
+        let [w, h] = p.size;
+        let hit = c.screen(ink).translate(-c.rect.min.to_vec2());
+        assert!(p
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .any(|(i, pixel)| {
+                let at = pos2(
+                    (i % w) as f32 * c.rect.width() / w as f32,
+                    (i / w) as f32 * c.rect.height() / h as f32,
+                );
+                pixel[0] < 100 && hit.contains(at)
+            }));
+        let mark = c.pdf(Rect::from_center_size(
+            display.center() + vec2(80., 16.),
+            vec2(25., 26.),
+        ));
+        let marked = engine.annotate(&bytes, 0, Mark::Highlight, mark, "", &[])?;
+        assert_eq!(engine.preview(&marked, 0)?.rotation, p.rotation);
+        t.studio.open_doc(&t.ctx, "Ruotato", bytes.clone())?;
+        t.studio.action(&t.ctx, Action::Tab(3))?;
+        t.studio.action(&t.ctx, Action::Pick(0, true))?;
+        t.frame(vec![]);
+        t.frame(vec![Event::Text("Sole  calmo".into())]);
+        t.shortcut(Key::Enter, Modifiers::NONE);
+        t.ok();
+        word_text_index(&t, "Sole  calmo")?;
+        assert_eq!(t.studio.view.as_ref().unwrap().rotation, turn % 4);
+        t.studio.action(&t.ctx, Action::Undo)?;
+        assert_eq!(&**t.studio.current().history.current(), &*bytes);
+        t.studio.action(&t.ctx, Action::Cmd("upright"))?;
+        let view = t.studio.view.as_ref().unwrap();
+        assert_eq!((view.turn(t.studio.ui.upright, 0) + view.rotation) % 4, 0);
+        t.frame(vec![]);
+        t.studio.action(&t.ctx, Action::Cmd("upright"))?;
+        assert_eq!(&**t.studio.current().history.current(), &*bytes);
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn clic_rapidi_su_due_forme_distinte_non_aprono_editor_foto() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let mut pdf = lopdf::Document::load_mem(t.studio.current().history.current())?;
+    let page = pdf.get_pages()[&1];
+    let body = b"q 0 0 1 rg 50 430 84 32 re f 1 0 0 rg 136 430 84 32 re f Q";
+    let stream = pdf.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), body.to_vec()));
+    pdf.get_dictionary_mut(page)?.set("Contents", stream);
+    let mut data = vec![];
+    pdf.save_to(&mut data)?;
+    t.studio.open_doc(&t.ctx, "Forme vicine", data.into())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let click = |t: &mut Pilot, x: f32| {
+        let rect = t.studio.ui.sheet_rect.unwrap();
+        let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+        let pos = rect.left_bottom() + vec2(x, -446.) * scale;
+        t.click(pos.x, pos.y);
+    };
+    click(&mut t, 132.);
+    t.ok();
+    assert_eq!(t.studio.ui.graphic.as_ref().unwrap().index, 0);
+    click(&mut t, 138.);
+    t.ok();
+    assert_eq!(t.studio.ui.graphic.as_ref().unwrap().index, 1);
+    assert!(t.studio.ui.photo_editor.is_none());
+    t.time += 0.7;
+    click(&mut t, 138.);
+    click(&mut t, 138.);
+    t.ok();
+    assert!(t.studio.ui.photo_editor.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn pagina_ritagliata_modifica_oggetti_con_rotazione_e_vista_raddrizzata() -> Result<()> {
+    use studio_pdf::PageOp;
+    let mut t = image_test_pilot()?;
+    let e = &t.studio.engine;
+    let source = e.insert_text(
+        &e.blank()?,
+        0,
+        [148., 210.],
+        "Invariato",
+        TextStylePdf::default(),
+    )?;
+    let source = e.insert_text(&source, 0, [454., 694.], "Vento", TextStylePdf::default())?;
+    let mut bytes = e.page_op(&source, 0, PageOp::Crop([60., 100., 535., 740.]))?;
+    for turn in 0..4 {
+        if turn != 0 {
+            bytes = t.studio.engine.page_op(&bytes, 0, PageOp::Rotate)?;
+        }
+        t.studio.open_doc(&t.ctx, "Ritaglio", bytes.clone())?;
+        t.studio.action(&t.ctx, Action::Tab(3))?;
+        t.studio.action(&t.ctx, Action::Zoom(0.65))?;
+        for upright in [false, true] {
+            if t.studio.ui.upright != upright {
+                t.studio.action(&t.ctx, Action::Cmd("upright"))?;
+            }
+            t.time += 0.7;
+            t.frame(vec![]);
+            t.frame(vec![]);
+            let view = t.studio.view.as_ref().unwrap();
+            assert!(!view.read_only);
+            assert_eq!(view.origin, vec2(60., 100.));
+            assert_eq!(view.logical_points(), vec2(475., 640.));
+            assert_eq!(view.rotation, turn);
+            let rot = (view.turn(upright, 0) + view.rotation) % 4;
+            assert_eq!(rot, if upright { 0 } else { turn });
+            let rect = t.studio.ui.sheet_rect.unwrap();
+            let scale = rect.width() / if rot % 2 == 1 { 640. } else { 475. };
+            let canvas = Canvas {
+                origin: view.origin,
+                rotation: rot,
+                rect,
+                scale,
+            };
+            let bounds = view.items[1].bounds;
+            for (p, q) in canvas.pdf(rect).into_iter().zip([60., 100., 535., 740.]) {
+                assert!((p - q).abs() < 0.001);
+            }
+            let at = canvas.screen(bounds).center();
+            assert!(rect.contains(at));
+            let mut selected = t.studio.engine.selectable_text(&bytes, 0)?;
+            selected.word(canvas.unproject(at));
+            assert_eq!(selected.selected_text().as_deref(), Some("Vento"));
+            t.click(at.x, at.y);
+            t.click(at.x, at.y);
+            t.ok();
+            assert_eq!(t.studio.edit.as_ref().unwrap().new, "Vento");
+            t.shortcut(Key::A, Modifiers::COMMAND);
+            t.frame(vec![Event::Text("Sole".into())]);
+            t.shortcut(Key::Enter, Modifiers::NONE);
+            t.ok();
+            word_text_index(&t, "Sole")?;
+            word_text_index(&t, "Invariato")?;
+            let view = t.studio.view.as_ref().unwrap();
+            assert_eq!(view.origin, vec2(60., 100.));
+            assert_eq!(view.rotation, turn);
+            t.studio.action(&t.ctx, Action::Undo)?;
+            assert_eq!(&**t.studio.current().history.current(), &*bytes);
+        }
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn gruppo_di_tracciati_ritagliati_riselezionabile_solo_sulla_parte_visibile() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let mut pdf = lopdf::Document::load_mem(t.studio.current().history.current())?;
+    let page = pdf.get_pages()[&1];
+    // Due bande, una delle quali supera il ritaglio, e una cornice vuota.
+    let content = b"q 120 350 m 320 350 l 320 520 l 300 530 l 120 530 l h W* n 135 430 170 80 re S
+         0 0 1 rg 75 360 270 18 re f*
+         1 0 0 rg 145 398 160 18 re f* Q";
+    let stream = pdf.add_object(lopdf::Stream::new(
+        lopdf::Dictionary::new(),
+        content.to_vec(),
+    ));
+    pdf.get_dictionary_mut(page)?.set("Contents", stream);
+    let mut data = vec![];
+    pdf.save_to(&mut data)?;
+    t.studio.open_doc(&t.ctx, "Ritagli", data.into())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Zoom(0.6))?;
+    t.frame(vec![]);
+    t.frame(vec![]);
+    let rect = t.studio.ui.sheet_rect.unwrap();
+    let scale = rect.width() / t.studio.view.as_ref().unwrap().points.x;
+    let at = |x: f32, y: f32| rect.left_bottom() + vec2(x, -y) * scale;
+    t.drag(at(60., 550.), at(365., 330.));
+    t.ok();
+    assert_eq!(t.studio.elements().len(), 3);
+    t.shortcut(Key::G, Modifiers::COMMAND);
+    t.ok();
+    assert!(t.studio.group_selected());
+    for (x, y, visible) in [
+        (95., 369., false),
+        (170., 460., false),
+        (170., 369., true),
+        (190., 407., true),
+        (135., 470., true),
+    ] {
+        t.shortcut(Key::Escape, Modifiers::NONE);
+        assert!(t.studio.elements().is_empty());
+        let p = at(x, y);
+        t.click(p.x, p.y);
+        t.ok();
+        assert_eq!(t.studio.group_selected(), visible, "({x}, {y})");
+        assert_eq!(t.studio.elements().len(), if visible { 3 } else { 0 });
+    }
+    t.shortcut(Key::G, Modifiers::COMMAND | Modifiers::SHIFT);
+    t.ok();
+    assert!(t.studio.view.as_ref().unwrap().group_targets.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn unita_fisiche_conservano_coordinate_zoom_e_calibrazione() -> Result<()> {
+    use studio_pdf::measure::{Calibration, MeasureKind};
+    let mut t = image_test_pilot()?;
+    let e = &t.studio.engine;
+    let blank = e.page_op(&e.blank()?, 0, studio_pdf::PageOp::Blank)?;
+    let mut pdf = lopdf::Document::load_mem(&blank)?;
+    let id = pdf.get_pages()[&1];
+    let stream = pdf.add_object(lopdf::Stream::new(
+        lopdf::Dictionary::new(),
+        b"0 0 1 rg 20 30 40 50 re f".to_vec(),
+    ));
+    pdf.get_dictionary_mut(id)?.set("Contents", stream);
+    pdf.get_dictionary_mut(id)?
+        .set("UserUnit", lopdf::Object::Real(2.5));
+    let mut buffer = vec![];
+    pdf.save_to(&mut buffer)?;
+    let data: Snapshot = buffer.into();
+    let preview = e.preview(&data, 0)?;
+    assert_eq!(preview.items[0].bounds, [20., 30., 60., 80.]);
+    let sizes = e.page_sizes(&data)?;
+    assert_eq!(sizes[0], preview.points.map(|x| x * 2.5));
+    assert_eq!(sizes[1], preview.points);
+    let measure = e.measure_annotation(
+        &data,
+        0,
+        MeasureKind::Distance,
+        &[[20., 30.], [92., 30.]],
+        Calibration::default(),
+    )?;
+    let saved = lopdf::Document::load_mem(&measure)?;
+    let contents = saved
+        .get_page_annotations(saved.get_pages()[&1])?
+        .last()
+        .unwrap()
+        .get(b"Contents")?
+        .as_str()?;
+    assert_eq!(
+        lopdf::decode_text_string(&lopdf::Object::string_literal(contents.to_vec()))?,
+        "63.50 mm"
+    );
+    assert!((e.measurement_calibration(&measure, 0)?.scale - 1.).abs() < 1e-5);
+    t.studio.open_doc(&t.ctx, "Unità", data)?;
+    for mode in ["spread", "continuous-vertical", "continuous-horizontal"] {
+        t.studio.action(&t.ctx, Action::Cmd(mode))?;
+        t.studio.action(&t.ctx, Action::Zoom(0.25))?;
+        t.frame(vec![]);
+        t.frame(vec![]);
+        let rect = t.studio.ui.sheet_rect.unwrap();
+        assert!(
+            (rect.width() - sizes[0][0] / 3.).abs() < 0.01,
+            "{mode}: {rect:?}"
+        );
+        assert!((t.studio.document_zoom() - 0.25).abs() < 0.0001);
+        if mode == "spread" {
+            assert_eq!(
+                t.studio.ui.partner.as_ref().unwrap().1,
+                Vec2::from(sizes[1])
+            );
+        }
+    }
     Ok(())
 }

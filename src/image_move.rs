@@ -18,7 +18,7 @@ fn clip_insertion(data: &[u8], draw: &Draw) -> Result<usize> {
     const SHARED: &str =
         "Il ritaglio della foto non è isolato dagli altri elementi. Documento invariato.";
     let block = draw.scope.as_ref().ok_or(SHARED)?;
-    let operations = lopdf::content::Content::decode(&data[block.clone()])?.operations;
+    let operations = crate::pdf_depth::content(&data[block.clone()])?.operations;
     let mut mask = false;
     let mut painted = false;
     let mut depth = 0;
@@ -301,7 +301,7 @@ impl Engine {
 
         // Clone only the affected stream. Other pages can use the very same
         // image, content stream or indirect /Contents array.
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let page = structure::page_id(&pdf, sel.page)?;
         let mut target = PageDraw::locate(&pdf, page, ordinal, count)?;
         if clipped {

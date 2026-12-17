@@ -1095,6 +1095,9 @@ impl Studio {
                         "width" => self.ui.width_fit,
                         "fit" => self.zoom == 0. && !self.ui.width_fit,
                         "spread" => self.ui.facing,
+                        "single" => {
+                            !self.ui.facing && !self.ui.compare && self.ui.continuous.flow.is_none()
+                        }
                         _ => false,
                     });
             #[cfg(test)]
@@ -1220,7 +1223,16 @@ impl Studio {
             self.ui
                 .sheet_rect
                 .zip(self.view.as_ref())
-                .map_or(1., |(r, v)| r.width() / v.points.x * 0.75)
+                .map_or(1., |(r, v)| {
+                    r.width()
+                        / (if v.turn(self.ui.upright, self.ui.angle) % 2 == 1 {
+                            v.points.y
+                        } else {
+                            v.points.x
+                        })
+                        * 0.75
+                        / v.user_unit
+                })
         } else {
             self.zoom
         };
@@ -1671,6 +1683,9 @@ impl Studio {
         self.prepare_text_dimensions();
         let Some(v) = &self.view else { return };
         let (page, n) = (self.current().page, v.pages);
+        if v.encrypted {
+            workflows::encrypted_banner(ctx, act);
+        }
         let left_reveal = appearance::transition(
             ctx,
             "pages",
@@ -1730,6 +1745,8 @@ impl Studio {
                             *act = Some(Action::Cmd("bookmark-add"));
                         }
                         ui.separator();
+                        let files=self.ui.attachments.get_or_insert_with(||self.engine.attachments(&bytes).map_err(|e|e.to_string()));
+                        let bookmark_height=if files.as_ref().is_ok_and(|list|list.is_empty()) {(ui.available_height()-56.).max(40.)}else{(ui.available_height()*0.52).max(40.)};
                         let rows = self.ui.bookmarks.get_or_insert_with(|| {
                             self.engine.bookmarks(&bytes).map_err(|e| e.to_string())
                         });
@@ -1743,11 +1760,17 @@ impl Studio {
                             Ok(rows) => {
                                 ScrollArea::vertical()
                                     .id_salt("segnalibri-pdf")
+                                    .max_height(bookmark_height)
                                     .show(ui, |ui| {
                                         for (i, entry) in rows.iter().enumerate() {
                                             ui.push_id(i, |ui| {
                                                 ui.horizontal_top(|ui| {
                                                     ui.add_space(6. * entry.depth.min(5) as f32);
+                                                    let edit=ui.add_enabled(v.pages_editable,Button::new("").min_size(vec2(22.,22.))).on_hover_text("Rinomina segnalibro…");
+                                                    crate::icons::icon(ui.painter(), "pen",edit.rect.center(),14.,appearance::ui_color(ui.ctx(),SLATE));
+                                                    if edit.clicked(){
+                                                        *act=Some(Action::RenameBookmark(i));
+                                                    }
                                                     let title = match entry.page {
                                                         Some(target) => format!(
                                                             "{}   {}",
@@ -1773,6 +1796,30 @@ impl Studio {
                                             });
                                         }
                                     });
+                            }
+                        }
+                        ui.separator();
+                        ui.heading("Allegati");
+                        match files {
+                            Err(error)=>{ui.small(error.as_str());}
+                            Ok(items) if items.is_empty()=>{ui.small("Nessun allegato.");}
+                            Ok(items)=> {
+                                ScrollArea::vertical().id_salt("allegati-pdf").show(ui,|ui|{
+                                    for (i,item) in items.iter().enumerate(){
+                                        ui.push_id(i,|ui|{
+                                            ui.label(RichText::new(&item.name).strong());
+                                            ui.horizontal_wrapped(|ui|{
+                                                if ui.small_button("Estrai…").on_hover_text("Salva una copia senza aprirla").clicked(){
+                                                    *act=Some(Action::ExtractAttachment(i));
+                                                }
+                                                if ui.add_enabled(v.pages_editable,Button::new("Sostituisci…").small()).on_hover_text("Mantiene il nome dell’allegato nel PDF").clicked(){
+                                                    *act=Some(Action::ReplaceAttachment(i));
+                                                }
+                                            });
+                                            ui.separator();
+                                        });
+                                    }
+                                });
                             }
                         }
                         return;
@@ -1958,7 +2005,7 @@ impl Studio {
                             .id_salt(("proprieta-documento", self.ui.text_dimensions.is_some()))
                             .show(ui, |ui| {
                                 if let Some(dimensions) = &mut self.ui.text_dimensions {
-                                    dimensions.show(ui, v.points, act);
+                                    dimensions.show(ui, v.logical_points(), act);
                                     ui.add_space(6.);
                                     ui.separator();
                                     ui.strong("Documento");
@@ -1966,11 +2013,27 @@ impl Studio {
                                 ui.label(format!("{filename}.pdf"));
                                 ui.label(format!("{size} byte"));
                                 ui.label(format!("Pagina {} di {n}", page + 1));
-                                ui.label(format!("{:.1} × {:.1} pt", v.points.x, v.points.y));
+                                ui.label(format!("{:.1} × {:.1} pt", v.points.x * v.user_unit, v.points.y * v.user_unit));
                                 ui.label(format!("{} campi", v.fields.iter().filter(|f| !f.ink_signature).count()));
+                                if self.modify && !v.read_only && !v.graphics.is_empty() {
+                                    ui.collapsing(format!("Elementi grafici ({})",v.graphics.len()),|ui|{
+                                        ui.small("Scegli dall’elenco anche le forme sovrapposte e gli sfondi a tutta pagina.");
+                                        ScrollArea::vertical().id_salt(("elenco-grafiche",page)).max_height(232.).show_rows(ui,22.,v.graphics.len(),|ui,range|{
+                                            for i in range {
+                                                let g=&v.graphics[i];
+                                                let [l,b,r,t]=g.bounds;
+                                                let name=if (r-l)*(t-b)>0.75*v.points.x*v.points.y {"Sfondo"} else if g.indices.len()>1 {"Gruppo"} else {"Forma"};
+                                                let text=format!("{} · {}  {:.0} × {:.0} pt",i+1,name,r-l,t-b);
+                                                if ui.add_sized([ui.available_width(),22.], Button::selectable(self.ui.graphic.as_ref().is_some_and(|s|s.index==i),text).truncate()).on_hover_text(format!("Posizione sulla pagina in punti ({l:.1}, {b:.1})")).clicked(){
+                                                    *act=Some(Action::GraphicPick(i,false));
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
                                 if v.read_only {
                                     ui.label(if v.pages_editable {
-                                        "Pagina ruotata o ritagliata. Restano disponibili le operazioni sulle pagine e i segnalibri."
+                                        "Geometria della pagina non supportata. Restano disponibili le operazioni sulle pagine e i segnalibri."
                                     } else {
                                         "Pagina in sola lettura"
                                     });
@@ -2125,10 +2188,7 @@ impl Studio {
             if signature || mixed || self.selected.is_some() || self.edit.is_some() || prepare_text
             {
                 let text_selected = self.selected.as_ref().is_some_and(|selection| {
-                    selection.count() == 1
-                        && self.view.as_ref().is_some_and(|v| {
-                            matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
-                        })
+                    self.view.as_ref().is_some_and(|v| v.text_row(selection))
                 });
                 let formatting = self.edit.is_some() || text_selected || prepare_text;
                 let multi = self.selected.as_ref().is_some_and(|s| s.count() > 1);
@@ -2366,10 +2426,22 @@ impl Studio {
             }
         }
         let problem = self.edit.as_ref().and_then(Edit::problem);
-        let message = problem.unwrap_or(&self.status);
+        let substitute = self
+            .edit
+            .as_ref()
+            .and_then(Edit::substitute)
+            .filter(|_| !self.error)
+            .map(|f| {
+                format!(
+                    "Anteprima con {} come font sostitutivo. Esc per annullare.",
+                    f.label()
+                )
+            });
+        let message = problem.or(substitute.as_deref()).unwrap_or(&self.status);
         if self.ui.dialog.is_none()
             && !message.is_empty()
             && (problem.is_some()
+                || substitute.is_some()
                 || self.ui.tip.is_some_and(|t| ctx.input(|i| i.time) < t)
                 || self.pending_placement())
         {
@@ -2502,8 +2574,8 @@ impl Studio {
                                 crate::preferences::radio(ui,&mut d.text, value.to_owned(), title);
                             }
                         }
-                        "bookmark-add" => {
-                            workflows::section_title(ui,"Pagina corrente");
+                        "bookmark-add" | "bookmark-rename" => {
+                            workflows::section_title(ui,if d.cmd=="bookmark-add" {"Pagina corrente"} else {"Segnalibro selezionato"});
                             workflows::focused_field(ui,"Titolo",&mut d.text,&mut d.focus);
                         }
                         "extract" => {
@@ -2548,7 +2620,7 @@ impl Studio {
                                 crate::preferences::check(ui,&mut d.extra.flags[0],"Consenti testo su più righe");
                             }
                             if matches!(d.cmd, "combo" | "list" | "radio" | "button") {
-                                workflows::field(ui, if d.cmd == "button" { "Indirizzo HTTPS" } else { "Voci separate da |" }, &mut d.text2, false);
+                                workflows::field(ui, if d.cmd == "button" { "Indirizzo web o mailto" } else { "Voci separate da |" }, &mut d.text2, false);
                                 if d.cmd != "button" { ui.small("Da 2 a 20 voci."); }
                             }
                             if matches!(d.cmd, "footer" | "number" | "bates") { ui.small("Variabili disponibili   {pagina}   {totale}   {bates}"); }

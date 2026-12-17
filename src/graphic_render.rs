@@ -12,7 +12,7 @@ pub(super) fn hidden(page: &mut PdfPage<'_>, graphic: &Graphic) -> Result<()> {
 
 fn isolate(page: &mut PdfPage<'_>, graphic: &Graphic, show_selection: bool) -> Result<()> {
     if !operations::inside(graphic.bounds)
-        || page.rotation()? != PdfPageRenderRotation::None
+        || (show_selection && page.rotation()? != PdfPageRenderRotation::None)
         || graphic.indices.is_empty()
         || graphic.indices.iter().any(|&i| i >= page.objects().len())
         || (!graphic.children.is_empty() && graphic.indices.len() != 1)
@@ -58,11 +58,20 @@ pub(super) fn raster(page: &mut PdfPage<'_>, graphic: &Graphic) -> Result<RgbaIm
     // la matrice. Allochiamo soltanto il rettangolo scelto, fino a 576 dpi.
     let [x, y, right, top] = graphic.bounds;
     let (w, h) = (right - x, top - y);
+    if ![x, y, right, top, w, h].iter().all(|n| n.is_finite()) || w <= 0. || h <= 0. {
+        return Err(INVALID.into());
+    }
     let scale = (2400. / w.max(h)).min(8.);
     let width = (w * scale).round().max(1.) as i32;
     let height = (h * scale).round().max(1.) as i32;
     let sx = width as f32 / w;
     let sy = height as f32 / h;
+    if ![sx, sy, -x * sx, (top - page.height().value) * sy]
+        .iter()
+        .all(|n| n.is_finite())
+    {
+        return Err(INVALID.into());
+    }
     let config = PdfRenderConfig::new()
         .set_fixed_size(width, height)
         .set_format(PdfBitmapFormat::BGRA)
@@ -70,9 +79,7 @@ pub(super) fn raster(page: &mut PdfPage<'_>, graphic: &Graphic) -> Result<RgbaIm
         .render_annotations(false)
         .render_form_data(false)
         .transform(sx, 0., 0., sy, -x * sx, (top - page.height().value) * sy)?;
-    let bitmap = page.render_with_config(&config)?;
-    let image =
-        RgbaImage::from_raw(width as u32, height as u32, bitmap.as_rgba_bytes()).ok_or(INVALID)?;
+    let image = crate::pdf_pixels::configured(page, &config, width, height)?;
     if !image.pixels().any(|p| p[3] > 0) {
         return Err("L’elemento grafico non contiene pixel visibili.".into());
     }

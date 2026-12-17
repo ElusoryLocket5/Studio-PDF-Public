@@ -72,15 +72,18 @@ fn reading_order(view: &View, current: usize) -> Vec<Target> {
             };
             let [l, b, r, t] = item.bounds;
             if index != current
-                && (text.trim().is_empty()
+                && (view
+                    .fragment(index)
+                    .is_some_and(|line| line.indices[0] != index)
+                    || text.trim().is_empty()
                     || text.contains(['\r', '\n'])
                     || !item.bounds.iter().all(|n| n.is_finite())
                     || r <= l
                     || t <= b
-                    || r <= 0.
-                    || t <= 0.
-                    || l >= view.points.x
-                    || b >= view.points.y
+                    || r <= view.origin.x
+                    || t <= view.origin.y
+                    || l >= view.logical_max().x
+                    || b >= view.logical_max().y
                     || !independent(view, index))
             {
                 return None;

@@ -1,5 +1,8 @@
 //! Unità grafiche selezionabili senza catturare le altre parti della pagina.
 use super::*;
+#[path = "graphic_shapes.rs"]
+mod shapes;
+pub(super) use shapes::{curve_bounds, Hit};
 
 type Bounds = [f32; 4];
 
@@ -208,6 +211,7 @@ fn ring_icon(page: &PdfPage<'_>, items: &[Item], i: usize, side: f32) -> Option<
         return None;
     }
     Some(Graphic {
+        hit: None,
         kind: GraphicKind::Badge,
         bounds: outer,
         indices: vec![i, i + 1],
@@ -343,6 +347,7 @@ fn callout(
         }
     }
     Some(Graphic {
+        hit: None,
         kind: GraphicKind::Badge,
         bounds,
         indices: (index..index + n).collect(),
@@ -446,6 +451,7 @@ fn logo_groups(index: usize, side: f32, mut parts: Vec<(usize, Bounds)>) -> Vec<
         children.sort_unstable();
         if children.windows(2).all(|p| p[0] + 1 == p[1]) {
             out.push(Graphic {
+                hit: None,
                 kind: GraphicKind::Logo,
                 bounds,
                 indices: vec![index],
@@ -495,6 +501,7 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
                     continue;
                 }
                 out.push(Graphic {
+                    hit: None,
                     kind,
                     bounds: item.bounds,
                     indices: (i..i + n).collect(),
@@ -530,6 +537,7 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
             continue;
         }
         out.push(Graphic {
+            hit: None,
             kind: GraphicKind::Background,
             bounds: item.bounds,
             indices: vec![i],
@@ -537,6 +545,7 @@ pub(super) fn detect(page: &PdfPage<'_>, items: &[Item]) -> Result<Vec<Graphic>>
         });
     }
     out.extend(callouts);
+    shapes::append(page, items, &mut out);
     Ok(out)
 }
 

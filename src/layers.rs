@@ -146,7 +146,7 @@ fn groups(bytes: &[u8], page: i32) -> Result<Sets> {
     if !bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY)) {
         return Ok(vec![]);
     }
-    let doc = Document::load_mem(bytes)?;
+    let doc = crate::pdf_index::load(bytes)?;
     if doc.is_encrypted() {
         return Ok(vec![]);
     }
@@ -202,7 +202,7 @@ impl Engine {
     fn save_groups(&self, bytes: &[u8], page: i32, mut sets: Sets) -> Result<Snapshot> {
         check_members(sets.iter().map(Vec::as_slice))?;
         sets.sort_unstable();
-        let mut doc = Document::load_mem(bytes)?;
+        let mut doc = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&doc, page)?;
         let count = self.page_count(bytes)?;
         if sets.is_empty() {
@@ -461,7 +461,7 @@ impl Engine {
         // draw position. Reordering objects across streams requires one shared
         // stream first. Keep resources, annotations and page geometry intact.
         self.editable(bytes)?;
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let page = structure::page_id(&pdf, sel.page)?;
         let mut content = Vec::new();
         for id in pdf.get_page_contents(page) {

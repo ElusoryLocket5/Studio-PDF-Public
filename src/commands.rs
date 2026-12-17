@@ -11,6 +11,117 @@ pub(super) fn store(path: &Path, bytes: &[u8]) -> Result<()> {
     f.sync_all()?;
     Ok(())
 }
+fn clean_stem(raw: &str) -> String {
+    let mut name = String::new();
+    for c in raw.trim_matches([' ', '.']).chars() {
+        if name.len() + c.len_utf8() > 150 {
+            break;
+        }
+        name.push(
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '(' | ')') {
+                c
+            } else {
+                '_'
+            },
+        );
+    }
+    let stem = name.trim();
+    if stem.is_empty() {
+        "Documento".to_owned()
+    } else {
+        stem.into()
+    }
+}
+
+fn attachment_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "txt"
+            | "pdf"
+            | "png"
+            | "jpeg"
+            | "jpg"
+            | "csv"
+            | "json"
+            | "xml"
+            | "zip"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+            | "bin"
+    )
+}
+fn attachment_name(raw: &str) -> String {
+    let name = raw.rsplit(['/', '\\', ':']).next().unwrap_or("");
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "bin"));
+    let ext = ext.to_ascii_lowercase();
+    let ext = if attachment_extension(&ext) {
+        ext.as_str()
+    } else {
+        "bin"
+    };
+    format!("{}.{ext}", clean_stem(stem))
+}
+
+#[cfg(target_os = "macos")]
+fn quarantine(file: &fs::File) -> Result<()> {
+    use std::{
+        os::fd::AsRawFd,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let value = format!("0083;{stamp:08x};Studio PDF;");
+    let key = c"com.apple.quarantine";
+    let mut check = [0u8; 128];
+    // SAFETY: the exclusively created file stays open and both buffers live
+    // through the synchronous fd operations. Never follow a user-supplied path.
+    let set = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            key.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_CREATE,
+        )
+    };
+    if set != 0 {
+        return Err("Impossibile impostare la quarantena macOS. Allegato non estratto.".into());
+    }
+    let n = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            key.as_ptr(),
+            check.as_mut_ptr().cast(),
+            check.len(),
+            0,
+            0,
+        )
+    };
+    if n != value.len() as isize || &check[..value.len()] != value.as_bytes() {
+        return Err("Quarantena macOS non verificabile. Allegato non estratto.".into());
+    }
+    Ok(())
+}
+#[cfg(not(target_os = "macos"))]
+fn quarantine(_file: &fs::File) -> Result<()> {
+    Ok(())
+}
+
+fn store_attachment(path: &Path, data: &[u8]) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("Nome allegato non valido.")?;
+    let (stem, ext) = name
+        .rsplit_once('.')
+        .ok_or("Indica un’estensione, ad esempio .bin.")?;
+    if stem.is_empty() || stem.starts_with('.') || stem.trim()!=stem || !attachment_extension(&ext.to_ascii_lowercase()) || name.chars().any(|c|c.is_control()||matches!(c,'\\'|':'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}')){
+        return Err("Scegli un nome semplice e un’estensione sicura, ad esempio .bin.".into());
+    }
+    crate::saving::write_prepared(path, data, None, quarantine)
+}
+
 fn png(path: &Path, img: &DynamicImage) -> Result<()> {
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, ::image::ImageFormat::Png)?;
@@ -94,6 +205,7 @@ impl Studio {
         self.edit = None;
         self.drag_start = None;
         self.ui.bookmarks = None;
+        self.ui.attachments = None;
         // A page switch keeps the same immutable snapshot. Editing, undo,
         // closing and loading a different snapshot invalidate the cache.
         let source = self
@@ -101,8 +213,10 @@ impl Studio {
             .as_ref()
             .map(|_| self.current().history.current().clone());
         self.ui.thumbs.reset(source.as_ref());
+        self.ui.continuous.reset(source.as_ref());
         self.ui.partner = None;
         self.ui.draw = "";
+        self.ui.selected_text = None;
         self.ui.points.clear();
         self.ui.hit_index = None;
         self.ui.hits.clear();
@@ -116,12 +230,26 @@ impl Studio {
     }
     pub(super) fn open_path(&mut self, ctx: &Context, path: PathBuf) -> Result<()> {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let bytes: Snapshot = fs::read(&path)?.into();
+        use std::io::Read;
+        let mut input = fs::File::open(&path)?;
+        if !input.metadata()?.is_file() {
+            return Err("Scegli un documento PDF.".into());
+        }
+        let mut data = Vec::new();
+        (&mut input)
+            .take(studio_pdf::worker::MAX_INPUT as u64 + 1)
+            .read_to_end(&mut data)?;
+        if data.len() > studio_pdf::worker::MAX_INPUT {
+            return Err("Il PDF supera il limite di 256 MiB.".into());
+        }
+        let bytes: Snapshot = data.into();
         if let Err(error) = self.open_doc(ctx, &name, bytes.clone()) {
             // open_doc adopts the tab only after the first page is ready.
             // Inspect the encryption dictionary only if PDFium cannot open it.
-            if self.engine.page_count(&bytes).is_err()
-                && lopdf::Document::load_mem(&bytes).is_ok_and(|d| d.is_encrypted())
+            if error.is::<studio_pdf::worker::Locked>()
+                || (!studio_pdf::worker::packaged()?
+                    && self.engine.page_count(&bytes).is_err()
+                    && studio_pdf::crypto::encrypted(&bytes).unwrap_or(false))
             {
                 let mut dialog = Dialog::new("openpassword", &format!("Apri {name}"), "");
                 dialog.extra.file = Some(path);
@@ -162,6 +290,7 @@ impl Studio {
         self.view = Some(view);
         self.reset_page();
         self.ui.facing = false;
+        self.ui.continuous = Default::default();
         self.ui.compare = false;
         self.ui.search_open = false;
         self.status.clear();
@@ -242,7 +371,8 @@ impl Studio {
                     if !field.ink_signature {
                         return Err("Seleziona la firma grafica.".into());
                     }
-                    let bounds = self.view.as_ref().unwrap().points;
+                    let view = self.view.as_ref().unwrap();
+                    let bounds = view.logical_points();
                     let [l, b, r, t] = field.rect;
                     let scale = if c == "ink-grow" { 1.1 } else { 1. / 1.1 };
                     let w = (r - l) * scale;
@@ -250,8 +380,10 @@ impl Studio {
                     if w > bounds.x || h > bounds.y {
                         return Err("La firma supererebbe i bordi della pagina.".into());
                     }
-                    let x = ((l + r - w) * 0.5).clamp(0., bounds.x - w);
-                    let y = ((b + t - h) * 0.5).clamp(0., bounds.y - h);
+                    let x =
+                        ((l + r - w) * 0.5).clamp(view.origin.x, view.origin.x + (bounds.x - w));
+                    let y =
+                        ((b + t - h) * 0.5).clamp(view.origin.y, view.origin.y + (bounds.y - h));
                     return self.change_signature_field(
                         ctx,
                         SignatureFieldEdit::Place([x, y, x + w, y + h]),
@@ -353,11 +485,7 @@ impl Studio {
                 }
                 if self.edit.is_none() {
                     if let Some(selection) = &self.selected {
-                        if selection.count() != 1
-                            || !self.view.as_ref().is_some_and(|v| {
-                                matches!(v.items[selection.indices()[0]].kind, Kind::Text(_))
-                            })
-                        {
+                        if !self.view.as_ref().is_some_and(|v| v.text_row(selection)) {
                             return Err(
                                 "Seleziona una riga di testo per modificarne il carattere.".into(),
                             );
@@ -543,10 +671,44 @@ impl Studio {
                 self.ui.width_fit = c == "width";
                 self.zoom = if c == "actual" { 1. } else { 0. };
             }
+            "upright" => {
+                let upright = !self.ui.upright;
+                if let Some(flow) = self.ui.continuous.flow {
+                    let name = if flow == continuous::Flow::Vertical {
+                        "continuous-vertical"
+                    } else {
+                        "continuous-horizontal"
+                    };
+                    self.ui.continuous =
+                        continuous::Reader::new(&self.engine, &bytes, name, upright)?;
+                }
+                self.ui.upright = upright;
+                self.ui.angle = 0;
+                self.ui.partner = None;
+                self.drag_start = None;
+                self.ui.points.clear();
+                self.status = if upright {
+                    "Pagine raddrizzate solo nella vista. Il PDF conserva le rotazioni originali."
+                } else {
+                    "Orientamento originale del PDF."
+                }
+                .into();
+            }
+            "continuous-vertical" | "continuous-horizontal" => {
+                let reader = continuous::Reader::new(&self.engine, &bytes, c, self.ui.upright)?;
+                self.action(ctx, Action::Tab(0))?;
+                self.ui.partner = None;
+                self.ui.compare_with = None;
+                self.ui.continuous = reader;
+            }
             "single" | "spread" => {
                 if c == "spread" && n < 2 {
                     return Err("Serve un documento di almeno due pagine.".into());
                 }
+                if c == "spread" {
+                    self.action(ctx, Action::Tab(0))?;
+                }
+                self.ui.continuous = Default::default();
                 self.ui.facing = c == "spread";
                 self.ui.compare = false;
                 self.ui.compare_with = None;
@@ -576,7 +738,15 @@ impl Studio {
                 self.ui.draw = c;
                 self.status = "Traccia sulla foto il riquadro da conservare. Esc annulla.".into();
             }
+            "select-all-text" if self.ui.draw == "select" => {
+                if let Some(selected) = &mut self.ui.selected_text {
+                    selected.all();
+                }
+            }
             "snapshot" | "select" => {
+                if c == "select" {
+                    self.ui.selected_text = Some(self.engine.selectable_text(&bytes, page)?);
+                }
                 self.ui.angle = 0;
                 self.ui.draw = c;
                 self.ui.mix.clear();
@@ -875,11 +1045,39 @@ impl Studio {
         let [l, b, x, t] = r;
         let data = match c {
             #[cfg(target_os = "macos")]
-            "ocrarea" => return self.recognize_area(r),
+            "ocrarea" => {
+                let view = self.view.as_ref().ok_or("Pagina assente.")?;
+                let screen = Canvas {
+                    origin: view.origin,
+                    rect: Rect::from_min_size(Pos2::ZERO, view.points),
+                    scale: 1.,
+                    rotation: view.rotation,
+                }
+                .screen(r);
+                return self.recognize_area([
+                    screen.left(),
+                    view.points.y - screen.bottom(),
+                    screen.right(),
+                    view.points.y - screen.top(),
+                ]);
+            }
             "snapshot" => {
                 self.engine.check_extraction(&bytes)?;
                 let view = self.view.as_ref().ok_or("Pagina assente.")?;
                 let img = self.engine.render_page(&bytes, page, 2000)?;
+                let displayed = Canvas {
+                    origin: view.origin,
+                    rect: Rect::from_min_size(Pos2::ZERO, view.points),
+                    scale: 1.,
+                    rotation: view.rotation,
+                }
+                .screen(r);
+                let (l, b, x, t) = (
+                    displayed.left(),
+                    view.points.y - displayed.bottom(),
+                    displayed.right(),
+                    view.points.y - displayed.top(),
+                );
                 let (sx, sy) = (
                     img.width() as f32 / view.points.x,
                     img.height() as f32 / view.points.y,
@@ -903,13 +1101,14 @@ impl Studio {
                 return Ok(());
             }
             "select" => {
-                let s = self.engine.text_at(&bytes, page, r)?;
-                if s.trim().is_empty() {
-                    return Err("Nessun carattere selezionato.".into());
+                if let Some(selected) = self
+                    .ui
+                    .selected_text
+                    .as_mut()
+                    .filter(|s| s.matches(&bytes, page))
+                {
+                    selected.drag([l, t], [x, b]);
                 }
-                self.status = format!("Testo copiato negli appunti: {s}");
-                ctx.copy_text(s);
-                self.ui.draw = "";
                 return Ok(());
             }
             "cropimage" => self.engine.crop_image(
@@ -927,10 +1126,12 @@ impl Studio {
                     .unwrap_or_else(|| studio_pdf::image_layout::ImageInfo::from_image(&img));
                 // Anche il vecchio strumento di posizionamento mantiene la misura
                 // nativa: il rettangolo trascinato determina soltanto la posizione.
-                let points = self.view.as_ref().ok_or("Pagina assente.")?.points;
-                let bounds =
-                    studio_pdf::image_layout::placement_at(info, points.into(), [r[0], r[3]])
-                        .ok_or("Dimensioni immagine non valide.")?;
+                let bounds = self
+                    .view
+                    .as_ref()
+                    .ok_or("Pagina assente.")?
+                    .image_placement(info, Some([r[0], r[3]]))
+                    .ok_or("Dimensioni immagine non valide.")?;
                 let next = self.engine.add_image(&bytes, page, bounds, &img)?;
                 self.change(ctx, next, "Immagine inserita senza deformazioni.")?;
                 let index = self
@@ -1002,6 +1203,56 @@ impl Studio {
         self.ui.img = None;
         self.change(ctx, data, "Modifica applicata.")
     }
+    pub(super) fn attachment_file(
+        &mut self,
+        ctx: &Context,
+        index: usize,
+        replace: bool,
+    ) -> Result<()> {
+        use std::io::Read;
+        use studio_pdf::pages::ATTACHMENT_LIMIT;
+        let bytes = self.current().history.current().clone();
+        let files = self.engine.attachments(&bytes)?;
+        let item = files.get(index).ok_or("Allegato assente.")?;
+        if replace {
+            if !self.engine.allows_replacement(&bytes)? {
+                return Err("Documento in sola lettura.".into());
+            }
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Sostituisci il contenuto dell’allegato")
+                .pick_file()
+            else {
+                return Ok(());
+            };
+            if !fs::symlink_metadata(&path)?.is_file() {
+                return Err("Scegli un file locale regolare.".into());
+            }
+            let mut data = Vec::new();
+            fs::File::open(path)?
+                .take(ATTACHMENT_LIMIT as u64 + 1)
+                .read_to_end(&mut data)?;
+            let next = self.engine.replace_attachment(&bytes, index, data)?;
+            self.change(
+                ctx,
+                next,
+                "Allegato sostituito. Il nome nel PDF è rimasto invariato.",
+            )?;
+        } else {
+            let suggested = attachment_name(&item.name);
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Estrai allegato senza aprirlo")
+                .set_file_name(suggested)
+                .save_file()
+            else {
+                return Ok(());
+            };
+            let data = self.engine.attachment_data(&bytes, index)?;
+            store_attachment(&path, &data)?;
+            self.status = "Allegato estratto. Il file non è stato aperto.".into();
+        }
+        Ok(())
+    }
+
     pub(super) fn submit(&mut self, ctx: &Context) -> Result<()> {
         if let Some(dialog) = self
             .ui
@@ -1154,9 +1405,13 @@ impl Studio {
                 .page_op(&bytes, page, Op::Background(ask.color))?,
             "margin" => {
                 let m = a.parse::<f32>()?;
-                let p = self.view.as_ref().ok_or("Pagina assente.")?.points;
-                self.engine
-                    .page_op(&bytes, page, Op::Crop([m, m, p.x - m, p.y - m]))?
+                let v = self.view.as_ref().ok_or("Pagina assente.")?;
+                let p = v.logical_max();
+                self.engine.page_op(
+                    &bytes,
+                    page,
+                    Op::Crop([v.origin.x + m, v.origin.y + m, p.x - m, p.y - m]),
+                )?
             }
             "move" => {
                 self.op(ctx, Op::Move(index(a)?))?;
@@ -1164,6 +1419,12 @@ impl Studio {
                 return Ok(());
             }
             "bookmark-add" => self.engine.add_bookmark(&bytes, page, a)?,
+            "bookmark-rename" => {
+                if b != format!("{}:{}", self.current().id, self.current().revision) {
+                    return Err("Documento cambiato. Seleziona di nuovo il segnalibro.".into());
+                }
+                self.engine.rename_bookmark(&bytes, ask.extra.choice, a)?
+            }
             "extract" => {
                 let part = if ask.extra.choice == 0 {
                     self.engine.extract_range(&bytes, index(a)?, index(b)?)?
@@ -1284,6 +1545,24 @@ mod page_commands {
         let links = studio.ui.bookmarks.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(links[0].title, "Primo capitolo");
         assert_eq!(links[0].page, Some(0));
+        studio.action(&ctx, Action::RenameBookmark(0))?;
+        studio.ui.dialog.as_mut().unwrap().text = "Nuovo titolo".into();
+        studio.action(&ctx, Action::Submit)?;
+        assert_eq!(
+            studio
+                .engine
+                .bookmarks(studio.current().history.current())?[0]
+                .title,
+            "Nuovo titolo"
+        );
+        studio.action(&ctx, Action::Undo)?;
+        assert_eq!(
+            studio
+                .engine
+                .bookmarks(studio.current().history.current())?[0]
+                .title,
+            "Primo capitolo"
+        );
         studio.action(&ctx, Action::Undo)?;
         assert!(Arc::ptr_eq(studio.current().history.current(), &source));
         assert!(studio.ui.bookmarks.is_none());
@@ -1292,6 +1571,116 @@ mod page_commands {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn policy_safe_pdfkit_and_sanitize_roundtrip() -> Result<()> {
+        use lopdf::{dictionary, Document, Object};
+        let engine = Engine::load(&library()?)?;
+        let source = engine.blank()?;
+        let rect = [30., 30., 130., 60.];
+        assert!(engine
+            .annotate(
+                &source,
+                0,
+                studio_pdf::Mark::Link,
+                rect,
+                "file:///invalid",
+                &[]
+            )
+            .is_err());
+        let source = engine.annotate(
+            &source,
+            0,
+            studio_pdf::Mark::Link,
+            rect,
+            "mailto:test@example.invalid",
+            &[],
+        )?;
+        let source = engine.attach(&source, 0, "note.txt", b"data".to_vec())?;
+        let mut d = Document::load_mem(&source)?;
+        let first=d.add_object(dictionary!{"S"=>"Launch","Next"=>vec![Object::Dictionary(dictionary!{"S"=>"SubmitForm"}),Object::Dictionary(dictionary!{"S"=>"JavaScript"})]});
+        d.catalog_mut()?.set("OpenAction", first);
+        d.catalog_mut()?.set("Nested", dictionary! {"S"=>"GoToR"});
+        let mut before = Vec::new();
+        d.save_to(&mut before)?;
+        let passive = studio_pdf::security::passive_pdfkit_copy(&before)?;
+        let (clean, report) = engine.sanitize(&before, false)?;
+        assert!(report.actions > 0);
+        for bytes in [&passive[..], &clean[..]] {
+            let d = Document::load_mem(bytes)?;
+            assert!(!d.catalog()?.has(b"OpenAction"));
+            assert!(!d.catalog()?.get(b"Nested")?.as_dict()?.has(b"S"));
+            assert!(engine.attachments(bytes)?.is_empty());
+            assert_eq!(d.get_pages().len(), 1);
+        }
+        assert_eq!(engine.attachments(&before)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_attachment_does_not_open_files_or_overwrite_destinations() -> Result<()> {
+        let ctx = Context::default();
+        let mut studio = Studio::new(Engine::load(&library()?)?, false, None);
+        let source = studio.engine.blank()?;
+        let source = studio
+            .engine
+            .attach(&source, 0, "nota.txt", b"Prima".to_vec())?;
+        studio.open_doc(&ctx, "Allegati", source.clone())?;
+        studio.action(&ctx, Action::Cmd("bookmarks"))?;
+        let _ = ctx.run(RawInput::default(), |ctx| studio.panels(ctx, &mut None));
+        let files = studio.ui.attachments.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(files[0].name, "nota.txt");
+        let revised = studio
+            .engine
+            .replace_attachment(&source, 0, b"Dopo".to_vec())?;
+        studio.change(&ctx, revised.clone(), "")?;
+        assert_eq!(studio.engine.attachment_data(&revised, 0)?, b"Dopo");
+        studio.action(&ctx, Action::Undo)?;
+        assert!(Arc::ptr_eq(studio.current().history.current(), &source));
+        let target =
+            std::env::temp_dir().join(format!("studio-attachment-{}.txt", std::process::id()));
+        assert!(
+            crate::saving::write_prepared(&target, b"unpublished", None, |_| Err(
+                "quarantena fallita".into()
+            ))
+            .is_err()
+        );
+        assert!(!target.exists());
+        store_attachment(&target, b"Prima")?;
+        assert!(store_attachment(&target, b"Dopo").is_err());
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let file = fs::File::open(&target)?;
+            assert!(
+                unsafe {
+                    libc::fgetxattr(
+                        file.as_raw_fd(),
+                        c"com.apple.quarantine".as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                    )
+                } > 0
+            );
+        }
+        assert_eq!(fs::read(&target)?, b"Prima");
+        fs::remove_file(target)?;
+        Ok(())
+    }
+
+    #[test]
+    fn policy_attachment_names() {
+        assert_eq!(
+            attachment_name("../../cartella/file.pdf.app"),
+            "file_pdf.bin"
+        );
+        assert_eq!(attachment_name(r"..\..\prova.TxT"), "prova.txt");
+        assert_eq!(attachment_name("dati\u{202e}.exe"), "dati_.bin");
+        assert!(attachment_name(&"愛".repeat(300)).len() < 160);
+        assert!(store_attachment(Path::new("x.command"), b"").is_err());
+    }
     #[test]
     fn object_commands_group_sort_select_and_ungroup() -> Result<()> {
         let ctx = Context::default();

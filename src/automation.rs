@@ -170,8 +170,11 @@ mod tests {
     struct Sandbox(PathBuf);
     impl Sandbox {
         fn create() -> Result<Self> {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
-                "studio-automation-{}-{}",
+                "studio-automation-{}-{}-{}",
+                NEXT.fetch_add(1, Ordering::Relaxed),
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?

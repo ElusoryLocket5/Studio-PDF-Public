@@ -134,10 +134,10 @@ fn number_format(unit: &str, factor: f64, precision: u8) -> Dictionary {
     }
 }
 
-fn measure_dictionary(calibration: Calibration) -> Dictionary {
+fn measure_dictionary(calibration: Calibration, user_unit: f32) -> Dictionary {
     let axis = Object::Dictionary(number_format(
         calibration.unit.symbol(),
-        calibration.unit.per_point() * calibration.scale,
+        calibration.unit.per_point() * calibration.scale * f64::from(user_unit),
         calibration.precision,
     ));
     // ISO 32000-1 Table 262: D starts from X units, A from X units squared.
@@ -202,7 +202,11 @@ fn read_private_calibration(doc: &Document, object: &Object) -> Result<Calibrati
     Ok(calibration)
 }
 
-fn read_standard_calibration(doc: &Document, object: &Object) -> Result<Calibration> {
+fn read_standard_calibration(
+    doc: &Document,
+    object: &Object,
+    user_unit: f32,
+) -> Result<Calibration> {
     let measure = doc.dereference(object)?.1.as_dict()?;
     if measure
         .get(b"Subtype")
@@ -246,7 +250,7 @@ fn read_standard_calibration(doc: &Document, object: &Object) -> Result<Calibrat
     };
     let calibration = Calibration {
         unit,
-        scale: factor / unit.per_point(),
+        scale: factor / unit.per_point() / f64::from(user_unit),
         precision,
     };
     value(MeasureKind::Distance, &[[0., 0.], [72., 0.]], calibration)?;
@@ -256,7 +260,7 @@ fn read_standard_calibration(doc: &Document, object: &Object) -> Result<Calibrat
 impl Engine {
     /// Reads the page's Studio PDF calibration, then standard viewport/annotation measures.
     pub fn measurement_calibration(&self, bytes: &[u8], page: i32) -> Result<Calibration> {
-        let d = Document::load_mem(bytes)?;
+        let d = crate::pdf_index::load(bytes)?;
         let key = u32::try_from(page)?
             .checked_add(1)
             .ok_or("Pagina non valida.")?;
@@ -269,13 +273,21 @@ impl Engine {
             for viewport in d.dereference(viewports)?.1.as_array()?.iter().rev() {
                 let viewport = d.dereference(viewport)?.1.as_dict()?;
                 if let Ok(measure) = viewport.get(b"Measure") {
-                    return read_standard_calibration(&d, measure);
+                    return read_standard_calibration(
+                        &d,
+                        measure,
+                        crate::operations::page_unit(&d, id),
+                    );
                 }
             }
         }
         for annotation in d.get_page_annotations(id)?.iter().rev() {
             if let Ok(measure) = annotation.get(b"Measure") {
-                return read_standard_calibration(&d, measure);
+                return read_standard_calibration(
+                    &d,
+                    measure,
+                    crate::operations::page_unit(&d, id),
+                );
             }
         }
         Ok(Calibration::default())
@@ -294,7 +306,7 @@ impl Engine {
         if page.is_some_and(|p| !(0..n).contains(&p)) {
             return Err("Pagina non valida.".into());
         }
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         if matches!(
             d.version.as_str(),
             "1.0" | "1.1" | "1.2" | "1.3" | "1.4" | "1.5"
@@ -329,7 +341,7 @@ impl Engine {
             });
             viewports.push(Object::Dictionary(dictionary! {
                 "Type" => "Viewport", "Name" => text("Studio PDF"), "BBox" => bbox,
-                "StudioPDFCalibration" => true, "Measure" => measure_dictionary(calibration),
+                "StudioPDFCalibration" => true, "Measure" => measure_dictionary(calibration,crate::operations::page_unit(&d,id)),
             }));
             let page_dict = d.get_dictionary_mut(id)?;
             page_dict.set("VP", viewports);
@@ -353,19 +365,21 @@ impl Engine {
         points: &[[f32; 2]],
         calibration: Calibration,
     ) -> Result<Snapshot> {
-        let caption = label(kind, points, calibration)?;
+        validate(kind, points, calibration)?;
         let original = self.editable(bytes)?;
         let n = original.pages().len();
         if !(0..n).contains(&page) {
             return Err("Pagina non valida.".into());
         }
         let p = original.pages().get(page)?;
-        if points.iter().any(|pnt| {
-            pnt[0] < 0. || pnt[1] < 0. || pnt[0] > p.width().value || pnt[1] > p.height().value
-        }) {
+        let [l, b, r, t] = crate::visible_box(&p).ok_or("Limiti della pagina non riconosciuti.")?;
+        if points
+            .iter()
+            .any(|pnt| pnt[0] < l || pnt[1] < b || pnt[0] > r || pnt[1] > t)
+        {
             return Err("I punti della misura devono essere dentro la pagina.".into());
         }
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         if matches!(
             d.version.as_str(),
             "1.0" | "1.1" | "1.2" | "1.3" | "1.4" | "1.5"
@@ -373,6 +387,15 @@ impl Engine {
             d.version = "1.6".into();
         }
         let page_id = d.get_pages()[&(page as u32 + 1)];
+        let user_unit = crate::operations::page_unit(&d, page_id);
+        let caption = label(
+            kind,
+            points,
+            Calibration {
+                scale: calibration.scale * f64::from(user_unit),
+                ..calibration
+            },
+        )?;
         let l = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
         let b = points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         let r = points
@@ -390,7 +413,7 @@ impl Engine {
             (r + 6.).max(l + caption_width + 12.),
             t + 22.,
         ];
-        let measure = measure_dictionary(calibration);
+        let measure = measure_dictionary(calibration, user_unit);
         let mut annotation = dictionary! {
             "Type" => "Annot", "P" => page_id,
             "Rect" => numbers(rect), "F" => 4,

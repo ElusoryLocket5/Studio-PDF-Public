@@ -121,6 +121,7 @@ impl Studio {
             GraphicKind::Badge if matches!(view.items[g.indices[0]].kind, Kind::Other) => "bollino",
             GraphicKind::Badge => "icona",
             GraphicKind::Background => "sfondo",
+            GraphicKind::Shape => "forma",
         };
         let reveal = appearance::transition(ctx, "photo", view.items.len() + 1 + panel.index);
         let side=SidePanel::right("modifica-immagine")

@@ -48,7 +48,7 @@ pub(super) fn document_window() -> Option<objc2::rc::Retained<NSWindow>> {
 pub fn print(bytes: &[u8]) -> Result<bool> {
     let main =
         MainThreadMarker::new().ok_or("Stampa disponibile solo dalla finestra principale.")?;
-    let data = NSData::with_bytes(bytes);
+    let data = NSData::with_bytes(&studio_pdf::security::passive_pdfkit_copy(bytes)?);
     // SAFETY: NSData possiede una copia dei byte e il documento resta vivo fino
     // al termine sincrono dell'operazione. Le chiamate PDFKit sono sul main thread.
     let doc = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
@@ -156,7 +156,7 @@ mod reference {
         if count >= 5 {
             return Err("Chiudi una finestra di consultazione per aprirne un’altra.".into());
         }
-        let data = NSData::with_bytes(bytes);
+        let data = NSData::with_bytes(&studio_pdf::security::passive_pdfkit_copy(bytes)?);
         // SAFETY: all AppKit and PDFKit objects stay on the main thread.
         let doc = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
             .ok_or("PDF non leggibile in una seconda finestra.")?;

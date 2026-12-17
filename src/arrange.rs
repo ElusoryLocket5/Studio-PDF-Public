@@ -104,10 +104,7 @@ impl Engine {
         }
         let p = d.pages().get(sel.page)?;
         let obj = p.objects().get(sel.indices[0])?;
-        Ok(obj
-            .as_image_object()
-            .ok_or("Seleziona un’immagine.")?
-            .get_raw_image()?)
+        crate::pdf_pixels::raw(obj.as_image_object().ok_or("Seleziona un’immagine.")?)
     }
 
     /// Pixel visibili dell'immagine, comprese maschera/trasparenza, in coordinate
@@ -143,7 +140,7 @@ impl Engine {
                 u32::try_from(image.height()?)?,
             ]
         };
-        photo::validate_pixels(pixels)?;
+        let expected = crate::pdf_pixels::input(pixels[0], pixels[1])?;
         // This document is a disposable copy. Normalizing its CTM removes page
         // rotation, reflection, skew and scale from the raster extraction.
         // The original immutable Selection snapshot is never saved or changed.
@@ -157,12 +154,13 @@ impl Engine {
         ))?;
         object.set_fill_color(PdfColor::new(0, 0, 0, 255))?;
         object.set_blend_mode(PdfPageObjectBlendMode::Normal)?;
-        let raster = object
+        let (width, height) = (pixels[0].try_into()?, pixels[1].try_into()?);
+        let bitmap = object
             .as_image_object()
             .ok_or("Seleziona un’immagine.")?
-            .get_processed_image_with_size(doc, pixels[0].try_into()?, pixels[1].try_into()?)?
-            .to_rgba8();
-        if raster.dimensions() != (pixels[0], pixels[1]) {
+            .get_processed_bitmap_with_size(doc, width, height)?;
+        let raster = crate::pdf_pixels::decoded(&bitmap, width, height)?.into_rgba8();
+        if raster.dimensions() != (pixels[0], pixels[1]) || raster.as_raw().len() != expected {
             return Err("PDFium non ha restituito tutti i pixel originali dell’immagine.".into());
         }
         Ok(raster)
@@ -212,6 +210,7 @@ impl Engine {
         if bytes != sel.snapshot.as_ref() || sel.count() != 1 {
             return Err("Selezione immagine scaduta.".into());
         }
+        crate::pdf_pixels::input(image.width(), image.height())?;
         photo::validate_image(image)?;
         let next = self.save_photo_object(sel, image, editor)?;
         // Verify the actual saved SMask and visible colours, not just the
@@ -263,7 +262,7 @@ impl Engine {
             return Err("Il ritaglio richiede un’immagine senza rotazioni o riflessi.".into());
         }
         let img = obj.as_image_object_mut().ok_or("Seleziona un’immagine.")?;
-        let bitmap = img.get_raw_image()?;
+        let bitmap = crate::pdf_pixels::raw(img)?;
         let (w, h) = (bitmap.width() as f32, bitmap.height() as f32);
         let u = |x: f32| ((x - m.e()) / m.a() * w).round().clamp(0., w) as u32;
         let v = |y: f32| ((1. - (y - m.f()) / m.d()) * h).round().clamp(0., h) as u32;

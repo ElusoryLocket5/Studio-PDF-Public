@@ -25,6 +25,7 @@ pub(super) struct State {
     pub has_document: bool,
     pub editable: bool,
     pub selected: bool,
+    pub selected_text: bool,
     pub signature_field: bool,
     pub clipboard: bool,
     pub can_undo: bool,
@@ -36,6 +37,9 @@ pub(super) struct State {
     pub grid: bool,
     pub rulers: bool,
     pub facing: bool,
+    pub can_spread: bool,
+    pub upright: bool,
+    pub continuous: Option<crate::continuous::Flow>,
     pub fullscreen: bool,
 }
 
@@ -54,7 +58,7 @@ impl State {
             "new" | "open" => true,
             "undo" => self.text_input || (self.editable && self.can_undo),
             "redo" => self.text_input || (self.editable && self.can_redo),
-            "copy" => self.text_input || self.selected,
+            "copy" => self.text_input || self.selected || self.selected_text,
             "cut" => self.text_input || (self.editable && self.selected),
             "delete" => {
                 self.text_input || (self.editable && (self.selected || self.signature_field))
@@ -62,6 +66,7 @@ impl State {
             "paste" => self.text_input || (self.editable && self.clipboard),
             "selectall" => self.text_input || self.has_document,
             "character" => self.editable,
+            "spread" => self.can_spread,
             _ => self.has_document,
         }
     }
@@ -73,7 +78,10 @@ impl State {
             "grid" => self.grid,
             "ruler" => self.rulers,
             "spread" => self.facing,
-            "single" => !self.facing,
+            "upright" => self.upright,
+            "single" => !self.facing && self.continuous.is_none(),
+            "continuous-vertical" => self.continuous == Some(crate::continuous::Flow::Vertical),
+            "continuous-horizontal" => self.continuous == Some(crate::continuous::Flow::Horizontal),
             "full" => self.fullscreen,
             _ => false,
         }
@@ -557,8 +565,25 @@ impl Controller {
         controller.add(mtm, &view, "Adatta larghezza", "width", "", cmd);
         separator(mtm, &view);
         controller.add(mtm, &view, "Pagina singola", "single", "", cmd);
-        controller.add(mtm, &view, "Due pagine", "spread", "", cmd);
+        controller.add(mtm, &view, "Pagine affiancate", "spread", "", cmd);
+        controller.add(
+            mtm,
+            &view,
+            "Scorrimento continuo verticale",
+            "continuous-vertical",
+            "",
+            cmd,
+        );
+        controller.add(
+            mtm,
+            &view,
+            "Scorrimento continuo orizzontale",
+            "continuous-horizontal",
+            "",
+            cmd,
+        );
         separator(mtm, &view);
+        controller.add(mtm, &view, "Raddrizza pagine ruotate", "upright", "", cmd);
         controller.add(mtm, &view, "Miniature", "sidebar", "1", option);
         controller.add(mtm, &view, "Proprietà", "properties", "2", option);
         controller.add(mtm, &view, "Righello", "ruler", "", cmd);
@@ -1171,6 +1196,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn continuous_views_are_exclusive_and_require_a_document() {
+        let ids = [
+            "single",
+            "spread",
+            "continuous-vertical",
+            "continuous-horizontal",
+        ];
+        for id in ids {
+            assert!(!State::default().enabled(id));
+        }
+        let doc = State {
+            has_document: true,
+            ..Default::default()
+        };
+        assert!(!doc.enabled("spread"));
+        let doc = State {
+            can_spread: true,
+            ..doc
+        };
+        for (index, state) in [
+            doc,
+            State {
+                facing: true,
+                ..doc
+            },
+            State {
+                continuous: Some(crate::continuous::Flow::Vertical),
+                ..doc
+            },
+            State {
+                continuous: Some(crate::continuous::Flow::Horizontal),
+                ..doc
+            },
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (i, id) in ids.iter().enumerate() {
+                assert!(state.enabled(id));
+                assert_eq!(state.checked(id), i == index);
+            }
+        }
+    }
+
+    #[test]
     fn scelta_fuori_dal_thread_principale_non_apre_appkit() {
         let choice = std::thread::spawn(|| pick_index(&["A".into(), "B".into()], 0));
         assert_eq!(choice.join().unwrap(), None);
@@ -1211,6 +1281,14 @@ mod tests {
             selected: true,
             ..state
         };
+        let selection = State {
+            selected: false,
+            selected_text: true,
+            editable: true,
+            ..doc
+        };
+        assert!(selection.enabled("copy"));
+        assert!(!selection.enabled("cut") && !selection.enabled("delete"));
         assert!(doc.enabled("copy"));
         assert!(!doc.enabled("cut"));
         assert!(!doc.enabled("undo"));

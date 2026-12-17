@@ -59,7 +59,7 @@ impl Engine {
         }
         let original = self.editable(bytes)?;
         let pages = original.pages().len();
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let font=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>"WinAnsiEncoding"});
         let opacity =
             (position == 2).then(|| d.add_object(dictionary! {"Type"=>"ExtGState","ca"=>0.35_f32}));
@@ -120,7 +120,7 @@ impl Engine {
 
     pub fn remove_marks(&self, bytes: &[u8], category: Option<usize>) -> Result<Snapshot> {
         let original = self.editable(bytes)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let mut count = 0;
         for id in d.get_pages().into_values() {
             let mut entries = streams(&d, id)?;

@@ -1,6 +1,6 @@
 //! Strutture PDF non appiattite. Modifichiamo copia e dizionari, poi riapriamo con PDFium.
 use super::*;
-mod form_fields;
+pub(crate) mod form_fields;
 mod signature_fields;
 pub(super) mod smart;
 pub(super) use signature_fields::only_blank_signatures;
@@ -61,7 +61,7 @@ fn rectangle(dict: &Dictionary) -> Option<[f32; 4]> {
         a[3].as_float().ok()?,
     ])
 }
-fn appearance(d: &mut Document, w: f32, h: f32, content: String) -> ObjectId {
+pub(crate) fn appearance(d: &mut Document, w: f32, h: f32, content: String) -> ObjectId {
     let font=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>"WinAnsiEncoding"});
     d.add_object(Stream::new(
         dictionary! {
@@ -98,7 +98,7 @@ impl Engine {
     }
     /// I nomi dei campi sono condivisi fra tutte le pagine del documento.
     pub fn unused_field_name(&self, bytes: &[u8], base: &str) -> Result<String> {
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         let Ok(form) = doc.catalog()?.get(b"AcroForm") else {
             return Ok(base.to_owned());
         };
@@ -119,7 +119,7 @@ impl Engine {
     }
 
     pub fn fields(&self, bytes: &[u8], page: i32) -> Result<Vec<Field>> {
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         if doc.is_encrypted() {
             return Ok(vec![]);
         }
@@ -154,7 +154,7 @@ impl Engine {
             }
             _ => {}
         }
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let id = page_id(&d, page)?;
         let p = original.pages().get(page)?;
         match op {
@@ -204,12 +204,9 @@ impl Engine {
                 d.get_dictionary_mut(id)?.set("Rotate", rot);
             }
             PageOp::Crop(rect) => {
-                if !inside(rect)
-                    || rect[0] < 0.
-                    || rect[1] < 0.
-                    || rect[2] > p.width().value
-                    || rect[3] > p.height().value
-                {
+                let [l, b, r, t] =
+                    crate::visible_box(&p).ok_or("Limiti della pagina non riconosciuti.")?;
+                if !inside(rect) || rect[0] < l || rect[1] < b || rect[2] > r || rect[3] > t {
                     return Err("Ritaglio esterno alla pagina.".into());
                 }
                 d.get_dictionary_mut(id)?.set("CropBox", array(rect));
@@ -228,10 +225,12 @@ impl Engine {
             }
             PageOp::Background(rgb) => {
                 let [r, g, b] = rgb.map(|c| c as f32 / 255.);
+                let [x, y, right, top] =
+                    crate::visible_box(&p).ok_or("Limiti della pagina non riconosciuti.")?;
                 let content = format!(
-                    "q {r} {g} {b} rg 0 0 {} {} re f Q\n",
-                    p.width().value,
-                    p.height().value
+                    "q {r} {g} {b} rg {x} {y} {} {} re f Q\n",
+                    right - x,
+                    top - y
                 );
                 let bg = d.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
                 let mut refs = vec![Object::Reference(bg)];
@@ -240,9 +239,7 @@ impl Engine {
                     .set("Contents", Object::Array(refs));
             }
             PageOp::Metadata => {
-                d.trailer.remove(b"Info");
-                d.catalog_mut()?.remove(b"Metadata");
-                d.prune_objects();
+                crate::security::remove_metadata(&mut d)?;
             }
             PageOp::Compress => {
                 share_images(&mut d);
@@ -287,7 +284,7 @@ impl Engine {
         points: &[[f32; 2]],
     ) -> Result<Snapshot> {
         let orig = self.editable(bytes)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let id = page_id(&d, page)?;
         let [l, b, r, t] = rect;
         if !inside(rect) {
@@ -336,14 +333,10 @@ impl Engine {
                 }
             }
             Mark::Link => {
-                if !(text.starts_with("https://") || text.starts_with("http://"))
-                    || text.chars().any(char::is_whitespace)
-                {
-                    return Err("Inserisci un indirizzo http o https completo.".into());
-                }
+                let uri = crate::security::external_url(text)?;
                 item.set(
                     "A",
-                    dictionary! {"S"=>"URI","URI"=>Object::string_literal(text)},
+                    dictionary! {"S"=>"URI","URI"=>Object::string_literal(uri)},
                 );
                 item.set("C", array_rgb([0.1, 0.34, 0.8]));
                 item.set("Border", vec![0.into(), 0.into(), 1.into()]);
@@ -405,20 +398,14 @@ impl Engine {
                     let flags = form.get(b"SigFlags").and_then(Object::as_i64).unwrap_or(0);
                     form.set("SigFlags", flags | 1);
                 } else if kind == Mark::Button {
-                    if !extra
-                        .strip_prefix("https://")
-                        .is_some_and(|s| !s.is_empty() && !s.starts_with('/'))
-                        || extra.chars().any(char::is_whitespace)
-                    {
-                        return Err("Per il pulsante indica un indirizzo HTTPS valido.".into());
-                    }
+                    let uri = crate::security::external_url(extra)?;
                     item.set("FT", "Btn");
                     item.set("Ff", 1 << 16);
                     item.set("MK", dictionary! {"CA"=>string(text)});
                     item.set("AP", dictionary! {"N"=>field_appearance(&mut d,rect,text)?});
                     item.set(
                         "A",
-                        dictionary! {"S"=>"URI","URI"=>Object::string_literal(extra)},
+                        dictionary! {"S"=>"URI","URI"=>Object::string_literal(uri)},
                     );
                 } else if kind == Mark::Radio {
                     let rh = h / choices.len() as f32;
@@ -522,7 +509,7 @@ impl Engine {
         input: &str,
     ) -> Result<Snapshot> {
         let original = self.editable(bytes)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let f = fields(&d, page)?
             .into_iter()
             .find(|f| f.id == field_id && f.editable)
@@ -537,7 +524,7 @@ fn array_rgb(rgb: [f32; 3]) -> Object {
 
 impl Engine {
     pub fn reset_fields(&self, bytes: &[u8], page: i32) -> Result<Snapshot> {
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         let mut result: Snapshot = bytes.into();
         let fs = fields(&doc, page)?;
         let mut reset = std::collections::BTreeSet::new();
@@ -572,7 +559,7 @@ impl Engine {
         if !original.permissions().can_extract_text_and_graphics()? {
             return Err("Estrazione non consentita.".into());
         }
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         let mut out = String::from("Pagina\tNome\tValore\n");
         let escape = |s: &str| {
             let v = s.replace(['\n', '\r', '\t'], " ");
@@ -628,7 +615,7 @@ impl Engine {
         content: Vec<u8>,
     ) -> Result<Snapshot> {
         let orig = self.editable(bytes)?;
-        let mut d = Document::load_mem(bytes)?;
+        let mut d = crate::pdf_index::load(bytes)?;
         let id = page_id(&d, page)?;
         let data = d.add_object(Stream::new(dictionary! {"Type"=>"EmbeddedFile"}, content));
         let file=d.add_object(dictionary!{"Type"=>"Filespec","F"=>Object::string_literal(name),"UF"=>string(name),"EF"=>dictionary!{"F"=>data}});
@@ -697,7 +684,7 @@ fn compressione_riutilizza_immagini_identiche_e_conserva_pixel() -> Result<()> {
     let twice = e.add_image(&base, 0, [55., 120., 215., 230.], &image)?;
     let reduced = e.page_op(&twice, 0, PageOp::Compress)?;
     let count = |bytes: &[u8]| -> Result<usize> {
-        Ok(Document::load_mem(bytes)?
+        Ok(crate::pdf_index::load(bytes)?
             .objects
             .values()
             .filter(|o| {

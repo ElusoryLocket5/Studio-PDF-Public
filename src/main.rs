@@ -24,6 +24,7 @@ mod chrome;
 mod commands;
 #[cfg(target_os = "macos")]
 mod continuity;
+mod continuous;
 mod fill_sign;
 mod font_picker;
 mod formatting;
@@ -386,17 +387,55 @@ impl Document {
 }
 
 struct View {
+    rotated_text: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
+    origin: Vec2,
+    rotation: u8,
     texture: TextureHandle,
     points: Vec2,
+    user_unit: f32,
     pages: i32,
     items: Vec<Item>,
+    fragments: Vec<studio_pdf::text_fragments::FragmentLine>,
     graphics: Vec<Graphic>,
     groups: Vec<Vec<Element>>,
+    group_targets: Vec<Graphic>,
     read_only: bool,
     pages_editable: bool,
+    encrypted: bool,
     fields: Vec<Field>,
 }
 impl View {
+    fn turn(&self, upright: bool, angle: u8) -> u8 {
+        if upright {
+            (angle + 4 - self.rotation) % 4
+        } else {
+            angle
+        }
+    }
+    fn logical_max(&self) -> Vec2 {
+        self.origin + self.logical_points()
+    }
+    fn image_placement(
+        &self,
+        info: studio_pdf::image_layout::ImageInfo,
+        at: Option<[f32; 2]>,
+    ) -> Option<[f32; 4]> {
+        use studio_pdf::image_layout::{placement_at, placement_center};
+        let size = self.logical_points().into();
+        let [x, y] = self.origin.into();
+        let [l, b, r, t] = match at {
+            Some([u, v]) => placement_at(info, size, [u - x, v - y])?,
+            None => placement_center(info, size)?,
+        };
+        Some([l + x, b + y, r + x, t + y])
+    }
+    fn logical_points(&self) -> Vec2 {
+        if self.rotation % 2 == 1 {
+            vec2(self.points.y, self.points.x)
+        } else {
+            self.points
+        }
+    }
     fn load(ctx: &Context, engine: &Engine, doc: &Document) -> Result<Self> {
         let p = engine.preview(doc.history.current(), doc.page)?;
         Ok(Self::from_preview(
@@ -414,49 +453,116 @@ impl View {
         page: i32,
         p: studio_pdf::Preview,
     ) -> Self {
-        let fields = if !p.read_only && p.may_have_fields {
-            let mut fields = engine.fields(bytes, page).unwrap_or_default();
-            fields.extend(engine.ink_signatures(bytes, page).unwrap_or_default());
-            fields
-        } else {
-            vec![]
-        };
+        let mut p = p;
+        let info = p
+            .inspection
+            .take()
+            .unwrap_or_else(|| engine.inspect_page(bytes, page, &p));
+        let fields = info.fields;
         let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
         let texture = ctx.load_texture("Pagina", image, TextureOptions::LINEAR);
-        Self {
+        let groups = info.groups;
+        let mut view = Self {
+            group_targets: info.targets,
+            rotated_text: p.rotated_text,
             texture,
             fields,
+            fragments: vec![],
+            origin: p.origin.into(),
+            rotation: p.rotation,
             points: p.points.into(),
+            user_unit: info.unit,
             pages: p.pages,
             items: p.items,
             graphics: p.graphics,
-            groups: engine.element_groups(bytes, page).unwrap_or_default(),
+            groups,
             read_only: p.read_only,
             pages_editable: p.pages_editable,
+            encrypted: p.encrypted,
+        };
+        view.fragments = info
+            .lines
+            .into_iter()
+            .filter(|line| {
+                let [l, b, r, t] = line.bounds;
+                !view.fields.iter().any(|field| {
+                    let [x, y, u, v] = field.rect;
+                    l < u && r > x && b < v && t > y
+                }) && line.indices.iter().all(|i| {
+                    view.group_of(&Element::Item(*i)).is_none()
+                        && !view.graphics.iter().any(|g| g.indices.contains(i))
+                })
+            })
+            .collect();
+        view
+    }
+
+    fn fragment(&self, index: usize) -> Option<&studio_pdf::text_fragments::FragmentLine> {
+        self.fragments
+            .iter()
+            .find(|line| line.indices.contains(&index))
+    }
+    fn text_row(&self, sel: &Selection) -> bool {
+        let Some(&i) = sel.indices().first() else {
+            return false;
+        };
+        if sel.count() == 1 {
+            return matches!(self.items[i].kind, Kind::Text(_));
         }
+        self.fragment(i).is_some_and(|row| {
+            row.indices.len() == sel.count()
+                && row
+                    .indices
+                    .iter()
+                    .all(|i| sel.indices().binary_search(i).is_ok())
+        })
     }
 }
 
 /// Converte le coordinate del PDF (y verso l'alto) e della finestra (y verso il basso).
 struct Canvas {
+    origin: Vec2,
+    rotation: u8,
     rect: Rect,
     scale: f32,
 }
 impl Canvas {
+    fn project(&self, [x, y]: [f32; 2]) -> Pos2 {
+        let (x, y) = (x - self.origin.x, y - self.origin.y);
+        match self.rotation {
+            1 => self.rect.left_top() + vec2(y, x) * self.scale,
+            2 => self.rect.right_top() + vec2(-x, y) * self.scale,
+            3 => self.rect.right_bottom() + vec2(-y, -x) * self.scale,
+            _ => self.rect.left_bottom() + vec2(x, -y) * self.scale,
+        }
+    }
     fn screen(&self, [l, b, r, t]: [f32; 4]) -> Rect {
-        let origin = self.rect.left_bottom();
-        Rect::from_min_max(
-            origin + vec2(l, -t) * self.scale,
-            origin + vec2(r, -b) * self.scale,
-        )
+        Rect::from_two_pos(self.project([l, b]), self.project([r, t]))
+    }
+    fn unproject(&self, p: Pos2) -> [f32; 2] {
+        let d = match self.rotation {
+            1 => p - self.rect.left_top(),
+            2 => p - self.rect.right_top(),
+            3 => p - self.rect.right_bottom(),
+            _ => p - self.rect.left_bottom(),
+        } / self.scale;
+        let [x, y] = Self::delta(self.rotation, [d.x, -d.y]);
+        [x + self.origin.x, y + self.origin.y]
+    }
+    fn delta(rotation: u8, [x, y]: [f32; 2]) -> [f32; 2] {
+        match rotation {
+            1 => [-y, x],
+            2 => [-x, -y],
+            3 => [y, -x],
+            _ => [x, y],
+        }
     }
     fn pdf(&self, r: Rect) -> [f32; 4] {
-        let a = (r.left_bottom() - self.rect.left_bottom()) / self.scale;
-        let b = (r.right_top() - self.rect.left_bottom()) / self.scale;
-        [a.x, -a.y, b.x, -b.y]
+        let [l, b] = self.unproject(r.left_bottom());
+        let [x, y] = self.unproject(r.right_top());
+        [l.min(x), b.min(y), l.max(x), b.max(y)]
     }
 }
-
 enum Action {
     Open,
     Save,
@@ -469,6 +575,9 @@ enum Action {
     Home,
     Cmd(&'static str),
     Choose(usize),
+    RenameBookmark(usize),
+    ExtractAttachment(usize),
+    ReplaceAttachment(usize),
     Submit,
     Form(usize),
     SignatureRename(usize),
@@ -572,12 +681,14 @@ struct UiState {
     tab: usize,
     sidebar: bool,
     bookmarks_open: bool,
+    attachments: Option<std::result::Result<Vec<studio_pdf::pages::Attachment>, String>>,
     bookmarks: Option<std::result::Result<Vec<studio_pdf::pages::Bookmark>, String>>,
     properties: bool,
     text_dimensions: Option<image_edit::TextDimensions>,
     grid: bool,
     rulers: bool,
     draw: &'static str,
+    selected_text: Option<studio_pdf::TextSelection>,
     img: Option<DynamicImage>,
     img_info: Option<studio_pdf::image_layout::ImageInfo>,
     image_edit: Option<image_edit::ImageEdit>,
@@ -590,8 +701,10 @@ struct UiState {
     acquisitions: std::collections::VecDeque<continuity::Delivery>,
     dialog: Option<Dialog>,
     angle: u8,
+    upright: bool,
     width_fit: bool,
     facing: bool,
+    continuous: continuous::Reader,
     compare: bool,
     compare_with: Option<review_ui::Partner>,
     search_open: bool,
@@ -606,7 +719,7 @@ struct UiState {
     tip: Option<f64>,
     points: Vec<[f32; 2]>,
     thumbs: thumbnails::Thumbnails,
-    partner: Option<(TextureHandle, Vec2)>,
+    partner: Option<(TextureHandle, Vec2, u8)>,
     ribbon_scroll: [f32; 10],
     recent: Vec<PathBuf>,
     sheet_rect: Option<Rect>,
@@ -832,8 +945,11 @@ impl Studio {
         info: studio_pdf::image_layout::ImageInfo,
     ) -> Result<()> {
         let page = self.current().page;
-        let points = self.view.as_ref().ok_or("Documento assente.")?.points;
-        let bounds = studio_pdf::image_layout::placement_center(info, points.into())
+        let bounds = self
+            .view
+            .as_ref()
+            .ok_or("Documento assente.")?
+            .image_placement(info, None)
             .ok_or("Dimensioni immagine non valide.")?;
         let data = self
             .engine
@@ -1034,6 +1150,9 @@ impl Studio {
                 self.ui.bookmarks_open = false;
                 self.ui.angle = 0;
                 self.ui.facing = false;
+                if n != 0 {
+                    self.ui.continuous = Default::default();
+                }
                 self.ui.compare = false;
             }
             Cmd("paragraph") if writable => {
@@ -1041,7 +1160,7 @@ impl Studio {
                     let selection = self
                         .selected
                         .as_ref()
-                        .filter(|s| s.count() == 1)
+                        .filter(|s| self.view.as_ref().is_some_and(|v| v.text_row(s)))
                         .ok_or("Seleziona una riga di testo.")?;
                     let index = selection.indices()[0];
                     if !self.view.as_ref().is_some_and(|view| {
@@ -1056,7 +1175,7 @@ impl Studio {
                 }
                 let edit = self.edit.as_mut().ok_or("Seleziona una riga di testo.")?;
                 let view = self.view.as_ref().ok_or("Pagina assente.")?;
-                edit.enable_paragraph(view.points.x);
+                edit.enable_paragraph(view.logical_max().x);
                 self.status.clear();
                 ctx.request_repaint();
             }
@@ -1068,6 +1187,16 @@ impl Studio {
             // Il secondo clic conferma prima la riga in corso. Esc annulla invece la bozza.
             Cmd(name) if name == tool && commands::repeatable(tool) => self.action(ctx, Clear)?,
             Cmd(name) => self.command(ctx, name)?,
+            RenameBookmark(index) => {
+                let rows = self.engine.bookmarks(&data)?;
+                let item = rows.get(index).ok_or("Segnalibro assente.")?;
+                let mut d = Dialog::new("bookmark-rename", "Rinomina segnalibro", &item.title);
+                d.extra.choice = index;
+                d.text2 = format!("{}:{}", self.current().id, self.current().revision);
+                self.ui.dialog = Some(d);
+            }
+            ExtractAttachment(index) => self.attachment_file(ctx, index, false)?,
+            ReplaceAttachment(index) => self.attachment_file(ctx, index, true)?,
             Choose(n) => {
                 self.ui.recent.get(n).cloned().map_or_else(
                     || Err("File non disponibile.".into()),
@@ -1195,6 +1324,17 @@ impl Studio {
                     self.ui.image_editors.retain(|(doc, _, _), _| *doc != id);
                 }
             }
+            Copy if self.ui.draw == "select" => {
+                let value = self
+                    .ui
+                    .selected_text
+                    .as_ref()
+                    .filter(|s| s.matches(&data, page))
+                    .and_then(|s| s.selected_text())
+                    .ok_or("Seleziona prima il testo da copiare.")?;
+                ctx.copy_text(value);
+                self.status = "Testo copiato.".into();
+            }
             Copy => {
                 let sel = self
                     .selected
@@ -1237,6 +1377,38 @@ impl Studio {
                     );
                     self.ui.image_edit = None;
                     self.selected = Some(sel);
+                    return Ok(());
+                }
+                let view = self.view.as_ref().unwrap();
+                if let Some(line) = view.fragment(index) {
+                    let mut indices = line.indices.clone();
+                    indices.sort_unstable();
+                    let selection = self.engine.select_items(&data, page, &indices)?;
+                    let first = line.indices[0];
+                    let style = self.engine.style_at(&data, page, first)?;
+                    let mut layout = self.engine.line_geometry(&data, page, first)?;
+                    self.ui.style = style;
+                    self.ui.next_marks = layout.marks;
+                    if layout.marks[0] {
+                        self.ui.highlight_rgb = layout.highlight_rgb;
+                    }
+                    self.ui.explicit_multi = true;
+                    self.ui.image_edit = None;
+                    if double {
+                        let parts = Edit::parts(line, &view.items, &mut layout)?;
+                        let mut edit =
+                            Edit::start(EditAt::Existing(first), &line.text, style, layout);
+                        edit.fragments = parts;
+                        if !edit.marks[0] {
+                            edit.highlight_rgb = self.ui.highlight_rgb;
+                        }
+                        self.edit = Some(edit);
+                        self.status = "Modifica la riga. Invio conferma, Esc annulla.".into();
+                    } else {
+                        self.status =
+                            "Riga selezionata. Doppio clic per modificare il testo.".into();
+                    }
+                    self.selected = Some(selection);
                     return Ok(());
                 }
                 self.selected = Some(sel);
@@ -1421,12 +1593,13 @@ impl Studio {
                     return Err("Inserisci misure positive e valide.".into());
                 }
                 let to = [from[0], from[3] - height, from[0] + width, from[3]];
-                let page = self.view.as_ref().unwrap().points;
+                let view = self.view.as_ref().unwrap();
+                let page = view.logical_points();
                 if width > page.x + 0.001 || height > page.y + 0.001 {
                     return Err("Queste dimensioni superano la pagina. Riduci le misure o aumenta il formato della pagina.".into());
                 }
-                let left = to[0].clamp(0., (page.x - width).max(0.));
-                let bottom = to[1].clamp(0., (page.y - height).max(0.));
+                let left = to[0].clamp(view.origin.x, view.origin.x + (page.x - width).max(0.));
+                let bottom = to[1].clamp(view.origin.y, view.origin.y + (page.y - height).max(0.));
                 let to = [left, bottom, left + width, bottom + height];
                 self.action(ctx, Transform(from, to))?;
             }
@@ -1503,6 +1676,20 @@ impl Studio {
             self.drag_start = None;
             if tool == "text" {
                 self.status = "Fai clic per un’altra casella. Esc per uscire.".into();
+            }
+        }
+        if self.ui.draw != "select" {
+            self.ui.selected_text = None;
+        } else if self.ui.selected_text.is_none() {
+            // Dopo pagina, Annulla o Ripeti non può restare una selezione della
+            // revisione precedente. Una scansione priva di testo è comunque leggibile.
+            let doc = self.current();
+            self.ui.selected_text = self
+                .engine
+                .selectable_text(doc.history.current(), doc.page)
+                .ok();
+            if self.ui.selected_text.is_none() {
+                self.ui.draw = "";
             }
         }
         Ok(())
@@ -1640,6 +1827,7 @@ impl Studio {
                     (Key::Z, true) if !modifiers.shift => Some(Undo),
                     (Key::Y | Key::Z, true) => Some(Redo),
                     (Key::C, true) => Some(Copy),
+                    (Key::A, true) if self.ui.draw == "select" => Some(Cmd("select-all-text")),
                     (Key::V, false)
                         if !cfg!(target_os = "macos") || !self.ui.native_ready_for_shortcuts() =>
                     {
@@ -2338,6 +2526,15 @@ impl Studio {
                     editor.clone(),
                 );
             }
+            if self.ui.continuous.flow.is_some()
+                && (self.modify
+                    || self.ui.facing
+                    || self.ui.compare
+                    || self.ui.angle != 0
+                    || !self.ui.draw.is_empty())
+            {
+                self.ui.continuous = Default::default();
+            }
             self.partner(ctx);
         }
         CentralPanel::default()
@@ -2355,15 +2552,24 @@ impl Studio {
                         if ui.button("Sblocca documento…").clicked() { self.request_session_unlock(); }
                     });
                 } else if !self.ui.empty {
-                    let mut scroll = ScrollArea::both()
+                    let area = ScrollArea::both()
                         .scroll_source(
                             egui::scroll_area::ScrollSource::SCROLL_BAR
                                 | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
                         )
-                        .id_salt((self.active, self.current().page))
-                        .auto_shrink([false, false])
-                        .show_viewport(ui, |ui, viewport| {
-                            self.page_ui(ui, &mut action);
+                        .auto_shrink([false, false]);
+                    let layout = self.continuous_layout(ui);
+                    let area = if let Some(layout) = &layout {
+                        layout.scroll_area(area, self.current().id)
+                    } else {
+                        area.id_salt((self.active, self.current().page))
+                    };
+                    let mut scroll = area.show_viewport(ui, |ui, viewport| {
+                            if let Some(layout) = &layout {
+                                self.continuous_ui(ui, layout, viewport, &mut action);
+                            } else {
+                                self.page_ui(ui, &mut action);
+                            }
                             viewport.min.to_vec2()
                         });
                     self.ui.canvas_viewport = Some(scroll.inner_rect);

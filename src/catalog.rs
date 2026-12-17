@@ -244,7 +244,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "select",
-        "Trascina sulla frase. Il testo selezionato viene copiato negli appunti.",
+        "Trascina sul testo o fai doppio clic su una parola. Per copiarlo scegli Copia. Esc per uscire.",
     ),
     ("url", "Traccia il riquadro di un collegamento web."),
     (
@@ -257,7 +257,7 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     (
         "white",
-        "Copertura bianca visiva. Il contenuto sottostante resta recuperabile.",
+        "Sbianca copre il contenuto, che resta recuperabile. Per eliminarlo usa Protezione → Crea redazione e poi Applica redazione.",
     ),
     (
         "signature",

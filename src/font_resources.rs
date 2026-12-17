@@ -69,7 +69,7 @@ fn font(dict: &Dictionary) -> bool {
 }
 
 pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    let mut doc = Document::load_mem(bytes)?;
+    let mut doc = crate::pdf_index::load(bytes)?;
     if doc.is_encrypted() {
         return Err("Decifra prima la copia di lavoro dei font protetti.".into());
     }
@@ -111,7 +111,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 }
 
 pub(crate) fn restore(bytes: Vec<u8>) -> Result<Vec<u8>> {
-    let mut doc = Document::load_mem(&bytes)?;
+    let mut doc = crate::pdf_index::exact(&bytes)?;
     let mut names = std::collections::BTreeMap::new();
     let mut temporary = false;
     for object in doc.objects.values_mut() {

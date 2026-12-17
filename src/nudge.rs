@@ -60,7 +60,14 @@ impl Studio {
                 _ => {}
             }
         }
-        (delta != [0., 0.]).then_some(Action::Nudge(delta))
+        (delta != [0., 0.]).then_some(Action::Nudge(Canvas::delta(
+            if self.ui.upright {
+                0
+            } else {
+                self.view.as_ref()?.rotation
+            },
+            delta,
+        )))
     }
 
     pub(super) fn nudge(&mut self, ctx: &Context, delta: [f32; 2]) -> Result<()> {
@@ -106,10 +113,10 @@ impl Studio {
                     );
                 }
                 let to = shifted(item.bounds);
-                if to[0] < -0.01
-                    || to[1] < -0.01
-                    || to[2] > view.points.x + 0.01
-                    || to[3] > view.points.y + 0.01
+                if to[0] < view.origin.x - 0.01
+                    || to[1] < view.origin.y - 0.01
+                    || to[2] > view.logical_max().x + 0.01
+                    || to[3] > view.logical_max().y + 0.01
                 {
                     return Err("Mantieni la selezione all’interno della pagina.".into());
                 }

@@ -215,6 +215,7 @@ impl Engine {
         let mut archive = Parts::new("word/document.xml")?;
         let mut word = Word::default();
         for index in 0..doc.pages().len() {
+            crate::worker::page_checkpoint()?;
             let p = doc.pages().get(index)?;
             let (pw, ph) = (p.width().value, p.height().value);
             if !pw.is_finite() || !ph.is_finite() || pw < 1. || ph < 1. {
@@ -711,6 +712,7 @@ impl Engine {
             if stop.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Interrotto.".into());
             }
+            crate::worker::page_checkpoint()?;
             let page = doc.pages().get(index)?;
             let content = super::searchable::visible_text(&page)?;
             if text.len().saturating_add(content.len()) > 64 * 1024 * 1024 {
@@ -758,6 +760,7 @@ impl Engine {
         let mut row = 0;
         let mut tables = Tables::default();
         for i in 0..doc.pages().len() {
+            crate::worker::page_checkpoint()?;
             let page = doc.pages().get(i)?;
             let text = super::searchable::visible_text(&page)?;
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -855,6 +858,7 @@ impl Engine {
         )?;
         let (width, height) = (12192000_i64, 6858000_i64);
         for i in 1..=count as usize {
+            crate::worker::page_checkpoint()?;
             let img = self.render_page(bytes, i as i32 - 1, 1680)?;
             let scale =
                 (width as f64 / img.width() as f64).min(height as f64 / img.height() as f64);

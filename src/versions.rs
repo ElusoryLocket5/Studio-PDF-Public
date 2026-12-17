@@ -1,7 +1,10 @@
 //! Cronologia facoltativa, separata dal recupero di modifiche non salvate.
 //! I nomi sul disco contengono hash e orario, senza nomi o percorsi originali.
 use super::*;
-use session::{create_private_directory, private_metadata, read_private, write_private};
+use session::{
+    create_private_directory, private_exists, private_metadata, read_private, secure_existing,
+    write_private,
+};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -128,10 +131,18 @@ impl Archive {
 
     fn initialize(&mut self) -> Result<()> {
         let root = self.root()?;
-        if !root.try_exists()? {
+        if !private_exists(root)? {
             return Ok(());
         }
+        secure_existing(root.parent().ok_or("Percorso non valido.")?, true)?;
+        secure_existing(root, true)?;
         self.check()?;
+        secure_existing(&root.join(SWITCH), false)?;
+        for file in fs::read_dir(root)? {
+            if let Some(record) = Entry::from_name(file?.path()) {
+                secure_existing(&record.path, false)?;
+            }
+        }
         self.enabled = self.has_consent()?;
         self.prune()
     }
@@ -151,7 +162,7 @@ impl Archive {
 
     fn has_consent(&self) -> Result<bool> {
         let flag = self.root()?.join(SWITCH);
-        Ok(flag.try_exists()? && read_private(&flag, 64)? == CONSENT)
+        Ok(private_exists(&flag)? && read_private(&flag, 64)? == CONSENT)
     }
 
     fn enable(&mut self, value: bool) -> Result<()> {
@@ -164,7 +175,7 @@ impl Archive {
         let flag = root.join(SWITCH);
         if value && !self.has_consent()? {
             write_private(&flag, CONSENT)?;
-        } else if !value && flag.try_exists()? {
+        } else if !value && private_exists(&flag)? {
             private_metadata(&flag, false)?;
             fs::remove_file(flag)?;
         }
@@ -174,7 +185,7 @@ impl Archive {
 
     fn entries(&self) -> Result<Vec<Entry>> {
         let root = self.root()?;
-        if !root.try_exists()? {
+        if !private_exists(root)? {
             return Ok(Vec::new());
         }
         self.check()?;
@@ -217,7 +228,7 @@ impl Archive {
 
     fn clear(&self) -> Result<()> {
         let root = self.root()?;
-        if !root.try_exists()? {
+        if !private_exists(root)? {
             return Ok(());
         }
         self.check()?;
@@ -441,6 +452,48 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_legacy_history_repairs_owned_files_and_refuses_untrusted_consent() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = Fixture::new()?;
+        let mut archive = dir.archive();
+        archive.enable(true)?;
+        archive.record(Path::new("sample.pdf"), b"one", b"two")?;
+        let entry = archive.entries()?.remove(0);
+        let root = archive.root()?.to_owned();
+        let flag = root.join(SWITCH);
+        for path in [&dir.0, &root] {
+            private_metadata(path, true)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+        for path in [&entry.path, &flag] {
+            private_metadata(path, false)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+        }
+        let reopened = dir.archive();
+        assert!(reopened.enabled);
+        assert_eq!(&*reopened.read(&entry)?, b"one");
+        for path in [&dir.0, &root] {
+            private_metadata(path, true)?;
+        }
+        for path in [&entry.path, &flag] {
+            private_metadata(path, false)?;
+        }
+        fs::set_permissions(&flag, fs::Permissions::from_mode(0o666))?;
+        assert!(!dir.archive().enabled);
+        fs::remove_file(&flag)?;
+        let external = dir.0.join("external");
+        fs::write(&external, CONSENT)?;
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o644))?;
+        symlink(&external, &flag)?;
+        assert!(!dir.archive().enabled);
+        assert!(archive.enable(true).is_err());
+        assert_eq!(fs::metadata(&external)?.permissions().mode() & 0o777, 0o644);
+        assert_eq!(fs::read(&external)?, CONSENT);
+        Ok(())
     }
 
     #[test]

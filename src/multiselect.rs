@@ -20,7 +20,13 @@ impl View {
         }
     }
     pub(super) fn group_of(&self, element: &Element) -> Option<&Vec<Element>> {
-        self.groups.iter().find(|group| group.contains(element))
+        self.groups.iter().find(|group| {
+            group.contains(element)
+                || matches!(element,
+                Element::Graphic { indices, children }
+                    if indices.len() == 1 && children.is_empty()
+                        && group.contains(&Element::Item(indices[0])))
+        })
     }
     pub(super) fn expand_elements(&self, elements: Vec<Element>) -> Vec<Element> {
         let mut out = elements;
@@ -56,6 +62,32 @@ impl View {
             let bounds = canvas.screen(item.bounds);
             if bounds.is_positive() && area.contains_rect(bounds) {
                 result.push(Element::Item(i));
+            }
+        }
+        // Una forma autonoma resta un normale oggetto PDF quando viene
+        // copiata insieme a testo o foto. Non scomporre maschere, loghi o
+        // gruppi persistenti. Le selezioni di sole forme conservano invece
+        // il loro riquadro visivo, senza includere i punti di controllo.
+        if result.len() > 1
+            && result.iter().any(|e| matches!(e, Element::Item(_)))
+            && result.iter().all(|e| {
+                self.group_of(e).is_none()
+                    && match e {
+                        Element::Item(_) => true,
+                        Element::Graphic { indices, children } => {
+                            indices.len() == 1
+                                && children.is_empty()
+                                && self
+                                    .graphic_index(e)
+                                    .is_some_and(|i| self.graphics[i].kind == GraphicKind::Shape)
+                        }
+                    }
+            })
+        {
+            for e in &mut result {
+                if let Element::Graphic { indices, .. } = e {
+                    *e = Element::Item(indices[0]);
+                }
             }
         }
         self.expand_elements(result)

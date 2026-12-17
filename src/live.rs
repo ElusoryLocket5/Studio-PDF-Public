@@ -21,6 +21,7 @@ struct Draft {
 }
 
 struct Rendered {
+    substitute: Option<Typeface>,
     bytes: Snapshot,
     layout: LineGeometry,
     texture: TextureHandle,
@@ -28,6 +29,7 @@ struct Rendered {
 
 pub(super) struct Edit {
     at: EditAt,
+    pub(super) fragments: Vec<(usize, String)>,
     old: String,
     original_style: TextStylePdf,
     original_layout: LineGeometry,
@@ -47,6 +49,7 @@ impl Edit {
                 EditAt::Existing(index) => super::session::SavedAt::Existing(index),
                 EditAt::New(point) => super::session::SavedAt::New(point),
             },
+            fragments: self.fragments.iter().map(|(i, _)| *i).collect(),
             old: self.old.clone(),
             new: self.new.clone(),
             original_style: super::session::SavedStyle::capture(self.original_style),
@@ -63,10 +66,23 @@ impl Edit {
         engine: &Engine,
         doc: &Document,
     ) -> Result<Self> {
+        let mut fragments = vec![];
         let (at, style, layout) = match saved.at {
             super::session::SavedAt::Existing(index) => {
                 let preview = engine.preview(doc.history.current(), doc.page)?;
-                if !matches!(preview.items.get(index).map(|item| &item.kind), Some(Kind::Text(text)) if text == &saved.old)
+                let mut geometry = engine.line_geometry(doc.history.current(), doc.page, index)?;
+                if !saved.fragments.is_empty() {
+                    let line = engine
+                        .fragment_lines(doc.history.current(), doc.page, &preview.items)?
+                        .into_iter()
+                        .find(|line| {
+                            line.indices == saved.fragments
+                                && line.indices[0] == index
+                                && line.text == saved.old
+                        })
+                        .ok_or("I frammenti della riga non corrispondono alla bozza.")?;
+                    fragments = Self::parts(&line, &preview.items, &mut geometry)?;
+                } else if !matches!(preview.items.get(index).map(|item| &item.kind), Some(Kind::Text(text)) if text == &saved.old)
                 {
                     return Err(
                         "La riga della bozza non corrisponde alla sessione conservata.".into(),
@@ -75,7 +91,7 @@ impl Edit {
                 (
                     EditAt::Existing(index),
                     engine.style_at(doc.history.current(), doc.page, index)?,
-                    engine.line_geometry(doc.history.current(), doc.page, index)?,
+                    geometry,
                 )
             }
             super::session::SavedAt::New(point) => {
@@ -94,6 +110,7 @@ impl Edit {
             }
         };
         let mut edit = Self::start(at, &saved.old, style, layout);
+        edit.fragments = fragments;
         edit.new = saved.new.clone();
         edit.marks = saved.marks;
         edit.highlight_rgb = saved.highlight_rgb.unwrap_or(studio_pdf::HIGHLIGHT_RGB);
@@ -121,6 +138,7 @@ impl Edit {
     pub(super) fn start(at: EditAt, text: &str, style: TextStylePdf, layout: LineGeometry) -> Self {
         Self {
             at,
+            fragments: vec![],
             old: text.to_owned(),
             new: text.to_owned(),
             marks: layout.marks,
@@ -132,6 +150,48 @@ impl Edit {
             draft: None,
             paragraph: None,
         }
+    }
+
+    pub(super) fn parts(
+        line: &studio_pdf::text_fragments::FragmentLine,
+        items: &[Item],
+        geometry: &mut LineGeometry,
+    ) -> Result<Vec<(usize, String)>> {
+        let mut parts = vec![];
+        geometry.bounds = line.bounds;
+        let mut stops = Vec::new();
+        let mut remaining = line.text.as_str();
+        for (pos, &i) in line.indices.iter().enumerate() {
+            let item = &items[i];
+            let Kind::Text(s) = &item.kind else {
+                return Err("Riga non disponibile.".into());
+            };
+            parts.push((i, s.clone()));
+            let x = item.bounds[0];
+            if pos > 0 && !remaining.starts_with(s) && remaining.starts_with(' ') {
+                stops.push((x + items[line.indices[pos - 1]].bounds[2]) * 0.5);
+                remaining = &remaining[1..];
+            }
+            if let Some(tail) = remaining.strip_prefix(s) {
+                remaining = tail;
+                let count = s.chars().count();
+                for k in 0..count {
+                    stops.push(x + (item.bounds[2] - x) * k as f32 / count as f32);
+                }
+            }
+        }
+        stops.push(line.bounds[2]);
+        let length = line.text.chars().count();
+        if stops.len() != length + 1 || !stops.windows(2).all(|s| s[1] >= s[0]) {
+            stops = (0..=length)
+                .map(|n| {
+                    line.bounds[0]
+                        + (line.bounds[2] - line.bounds[0]) * n as f32 / length.max(1) as f32
+                })
+                .collect();
+        }
+        geometry.stops = stops;
+        Ok(parts)
     }
 
     fn unchanged(&self, style: TextStylePdf) -> bool {
@@ -197,6 +257,33 @@ impl Edit {
     ) -> Result<(Snapshot, LineGeometry)> {
         let source = doc.history.current();
         let page = doc.page;
+        if let Some((first, rest)) = self.fragments.split_first() {
+            if self.new.trim().is_empty() && self.paragraph.is_none() {
+                let mut indices: Vec<_> = self.fragments.iter().map(|(i, _)| *i).collect();
+                indices.sort_unstable();
+                let selection = engine.select_items(source, page, &indices)?;
+                return Ok((
+                    engine.remove(source, &selection)?,
+                    LineGeometry::blank(self.original_layout.anchor, style.size),
+                ));
+            }
+            let mut options = self.paragraph.clone().unwrap_or_else(|| Paragraph::new(4.));
+            options.following.extend_from_slice(rest);
+            let edit = ParagraphEdit {
+                options: &options,
+                original: Some((first.0, &first.1)),
+                anchor: self.original_layout.anchor,
+                text: &self.new,
+                style,
+                marks: self.marks,
+                highlight_rgb: self.highlight_rgb,
+            };
+            return if self.paragraph.is_some() {
+                engine.edit_paragraph(source, page, edit)
+            } else {
+                engine.edit_fragment_line(source, page, edit)
+            };
+        }
         if let Some(options) = &self.paragraph {
             let original = match self.at {
                 EditAt::New(_) => None,
@@ -267,6 +354,74 @@ impl Edit {
         Ok((bytes, layout))
     }
 
+    /// L'anteprima e Invio, anche nello stesso fotogramma, provano gli
+    /// stessi byte. La selezione e lo stile salvato nella bozza restano
+    /// quelli del PDF finché l'utente non conferma la modifica.
+    fn revision_with_font(
+        &self,
+        engine: &Engine,
+        doc: &Document,
+        style: TextStylePdf,
+    ) -> Result<(Snapshot, LineGeometry, Option<Typeface>)> {
+        let original = || {
+            self.revision(engine, doc, style)
+                .map(|(bytes, layout)| (bytes, layout, None))
+        };
+        if (self.new == self.old && self.fragments.is_empty())
+            || self.new.trim().is_empty()
+            || self.new.chars().count() > 8192
+            || style.face != self.original_style.face
+            || (!matches!(style.face, Typeface::Original(_) | Typeface::Document(_))
+                && (matches!(style.face, Typeface::System(_))
+                    || !self.old.chars().any(|c| c as u32 > 255)
+                    || !self.new.chars().any(|c| c as u32 > 255)))
+            || [&self.old, &self.new].iter().any(|text| {
+                text.contains('\u{fffd}') || studio_pdf::fonts::has_private_symbols(text)
+            })
+        {
+            return original();
+        }
+        // Un font riconosciuto può essere incorporato solo in parte. Se
+        // il PDF può scrivere il nuovo testo col suo font, lo conserviamo.
+        let mut failure = None;
+        if let Typeface::Document(id) = style.face {
+            match original() {
+                Ok(revision) => return Ok(revision),
+                Err(err) => {
+                    let message = err.to_string();
+                    let unavailable = studio_pdf::fonts::installed()
+                        .get(id as usize)
+                        .and_then(|f| f.unavailable);
+                    if !message.starts_with("Font incorporato incompleto.")
+                        && unavailable != Some(message.as_str())
+                    {
+                        return Err(err);
+                    }
+                    failure = Some(err);
+                }
+            }
+        }
+        // Non basta che il nome sia nel catalogo. La revisione verifica i
+        // glifi e l'incorporabilità, rilegge il PDF e controlla lo sfondo.
+        for face in Self::font_candidates(style.face, true) {
+            if face == style.face {
+                continue;
+            }
+            if let Ok((bytes, layout)) = self.revision(engine, doc, TextStylePdf { face, ..style })
+            {
+                return Ok((bytes, layout, Some(face)));
+            }
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => original(),
+        }
+    }
+
+    pub(super) fn substitute(&self) -> Option<Typeface> {
+        self.draft.as_ref()?.rendered.as_ref().ok()?.substitute
+    }
+
     pub(super) fn finish(
         &self,
         engine: &Engine,
@@ -282,7 +437,7 @@ impl Edit {
                 Err(message) => Err(message.clone().into()),
             };
         }
-        Ok(Some(self.revision(engine, doc, style)?.0))
+        Ok(Some(self.revision_with_font(engine, doc, style)?.0))
     }
 
     pub(super) fn update(
@@ -299,19 +454,20 @@ impl Edit {
         if self.draft.as_ref().is_some_and(|d| self.matches(d, style)) {
             return;
         }
-        let result = self
-            .revision(engine, doc, style)
-            .and_then(|(bytes, layout)| {
-                let (size, rgba) = engine.draft_bitmap(&bytes, doc.page)?;
-                let bitmap = ColorImage::from_rgba_unmultiplied(size, &rgba);
-                let texture =
-                    ctx.load_texture("Pagina in modifica", bitmap, TextureOptions::LINEAR);
-                Ok(Rendered {
-                    bytes,
-                    layout,
-                    texture,
-                })
-            });
+        let result =
+            self.revision_with_font(engine, doc, style)
+                .and_then(|(bytes, layout, substitute)| {
+                    let (size, rgba) = engine.draft_bitmap(&bytes, doc.page)?;
+                    let bitmap = ColorImage::from_rgba_unmultiplied(size, &rgba);
+                    let texture =
+                        ctx.load_texture("Pagina in modifica", bitmap, TextureOptions::LINEAR);
+                    Ok(Rendered {
+                        substitute,
+                        bytes,
+                        layout,
+                        texture,
+                    })
+                });
         if self.paragraph.is_some() {
             ctx.request_repaint();
         }
@@ -355,7 +511,24 @@ impl Edit {
         action: &mut Option<Action>,
     ) -> egui::text_edit::TextEditOutput {
         let rect = self.line_rect(canvas, style);
+        // Il PDF ruotato rimane nella sua posizione. Un editor orizzontale
+        // sopra o sotto il riquadro rende leggibili cursore e selezione.
+        let sideways = canvas.rotation != 0;
         let mut input_rect = rect.expand2(vec2(0., 2.));
+        if sideways {
+            let frame = canvas.rect.intersect(ui.clip_rect());
+            let w = (frame.width() - 34.).clamp(65., 520.);
+            let l = rect.center().x.clamp(
+                frame.left() + w * 0.5 + 9.,
+                (frame.right() - w * 0.5 - 18.).max(frame.left() + w * 0.5 + 9.),
+            ) - w * 0.5;
+            let y = if rect.bottom() + 50. <= frame.bottom() {
+                rect.bottom() + 9.
+            } else {
+                (rect.top() - 41.).max(frame.top() + 9.)
+            };
+            input_rect = Rect::from_min_size(pos2(l, y), vec2(w, 27.));
+        }
         input_rect.max.x += 14.;
         let id = editor_id();
         let navigate = self.tab_allowed();
@@ -365,12 +538,16 @@ impl Edit {
             }
             egui::text_edit::TextEditState::default().store(ui.ctx(), id);
         }
-        let font = FontId::proportional((style.size * canvas.scale).clamp(7., 256.));
+        let font = FontId::proportional(if sideways {
+            15.
+        } else {
+            (style.size * canvas.scale).clamp(7., 256.)
+        });
         let positions: Vec<_> = self
             .layout()
             .stops
             .iter()
-            .map(|x| canvas.rect.left() + x * canvas.scale - rect.left())
+            .map(|x| canvas.rect.left() + (x - canvas.origin.x) * canvas.scale - rect.left())
             .collect();
         let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, _: f32| {
             let mut galley =
@@ -379,7 +556,7 @@ impl Edit {
             let g = Arc::make_mut(&mut galley);
             if let Some(placed) = g.rows.first_mut() {
                 let row = Arc::make_mut(&mut placed.row);
-                if row.glyphs.len() + 1 == positions.len() {
+                if !sideways && row.glyphs.len() + 1 == positions.len() {
                     for (glyph, x) in row.glyphs.iter_mut().zip(positions.windows(2)) {
                         glyph.pos.x = x[0];
                         glyph.advance_width = x[1] - x[0];
@@ -399,7 +576,7 @@ impl Edit {
                     .layouter(&mut layouter)
                     .font(font.clone())
                     .desired_width(input_rect.width())
-                    .clip_text(false)
+                    .clip_text(sideways)
                     .margin(Vec2::ZERO)
                     .frame(false)
                     .show(ui)
@@ -443,6 +620,38 @@ impl Edit {
         let p = p.with_clip_rect(p.clip_rect().intersect(canvas.rect));
         let mut rect = self.line_rect(canvas, style);
         let invalid = self.problem().is_some();
+        if canvas.rotation != 0 {
+            let color = if invalid { RED } else { BLUE };
+            p.rect_stroke(
+                rect.expand(3.),
+                2,
+                Stroke::new(1_f32, color),
+                StrokeKind::Outside,
+            );
+            let area = out.response.rect.expand(5.);
+            p.rect_filled(area, 6, WHITE);
+            p.rect_stroke(area, 6, Stroke::new(1_f32, color), StrokeKind::Inside);
+            let p = p.with_clip_rect(p.clip_rect().intersect(area.shrink(2.)));
+            p.galley(out.galley_pos, out.galley.clone(), INK);
+            if let Some(range) = out.cursor_range {
+                let x =
+                    |i| out.galley_pos.x + out.galley.pos_from_cursor(text::CCursor::new(i)).left();
+                let (a, b) = (x(range.primary.index), x(range.secondary.index));
+                if range.is_empty() {
+                    p.vline(a, out.response.rect.y_range(), Stroke::new(1.5_f32, BLUE));
+                } else {
+                    p.rect_filled(
+                        Rect::from_two_pos(
+                            pos2(a, out.response.rect.top()),
+                            pos2(b, out.response.rect.bottom()),
+                        ),
+                        0,
+                        Color32::from_rgba_unmultiplied(44, 119, 215, 56),
+                    );
+                }
+            }
+            return;
+        }
         if invalid {
             // Una stringa non rappresentabile rimane correggibile, senza entrare nel PDF.
             rect = rect.union(out.galley.rect.translate(out.galley_pos.to_vec2()));
@@ -459,7 +668,7 @@ impl Edit {
             let x = |i: usize| {
                 if !invalid {
                     if let Some(x) = self.layout().stops.get(i) {
-                        return canvas.rect.left() + x * canvas.scale;
+                        return canvas.rect.left() + (x - canvas.origin.x) * canvas.scale;
                     }
                 }
                 out.galley_pos.x + out.galley.pos_from_cursor(text::CCursor::new(i)).left()
@@ -500,8 +709,21 @@ impl Edit {
         if self.new.chars().count() > 8192 || studio_pdf::fonts::has_private_symbols(&self.new) {
             return None;
         }
-        let current = style.face;
+        Self::font_candidates(style.face, false)
+            .into_iter()
+            .find(|&face| {
+                face != style.face
+                    && self
+                        .revision(engine, doc, TextStylePdf { face, ..style })
+                        .is_ok()
+            })
+    }
+
+    fn font_candidates(current: Typeface, automatic: bool) -> Vec<Typeface> {
         let mut choices = Vec::new();
+        let name = current.label().to_ascii_lowercase();
+        let bold = current.bold() || name.contains("bold");
+        let italic = current.italic() || name.contains("italic") || name.contains("oblique");
         if let Typeface::Document(id) = current {
             choices.push(Typeface::System(id));
         }
@@ -512,7 +734,9 @@ impl Edit {
         } else {
             Typeface::Regular
         };
-        choices.push(base.with_traits(current.bold(), current.italic()));
+        if !automatic {
+            choices.push(base.with_traits(bold, italic));
+        }
         for family in [
             "Arial",
             "Times New Roman",
@@ -524,17 +748,18 @@ impl Edit {
             if let Some(font) = studio_pdf::fonts::installed()
                 .iter()
                 .filter(|f| f.family == family && f.unavailable.is_none())
-                .min_by_key(|f| (f.bold != current.bold(), f.italic != current.italic()))
+                .min_by_key(|f| (f.bold != bold, f.italic != italic))
             {
-                choices.push(Typeface::System(font.id));
+                let face = Typeface::System(font.id);
+                if !choices.contains(&face) {
+                    choices.push(face);
+                }
+            }
+            if automatic && family == "Arial" {
+                choices.push(Typeface::Regular.with_traits(bold, italic));
             }
         }
-        choices.into_iter().find(|&face| {
-            face != current
-                && self
-                    .revision(engine, doc, TextStylePdf { face, ..style })
-                    .is_ok()
-        })
+        choices
     }
 
     pub(super) fn enable_paragraph(&mut self, page_width: f32) {
@@ -551,7 +776,7 @@ impl Edit {
             return None;
         };
         let following = &self.paragraph.as_ref()?.following;
-        if following.len() >= 127 {
+        if !self.fragments.is_empty() || following.len() >= 127 {
             return None;
         }
         let last = following.last().map_or(first, |(i, _)| *i);
@@ -595,6 +820,7 @@ impl Edit {
             let [l, b, r, t] = item.bounds;
             matches!(item.kind, Kind::Text(_))
                 && !matches!(self.at,EditAt::Existing(i) if i==index)
+                && !self.fragments.iter().any(|(i, _)| *i == index)
                 && !options.following.iter().any(|(i, _)| *i == index)
                 && l < right
                 && r > left
@@ -744,7 +970,7 @@ impl Edit {
         let Some(options) = self.paragraph.as_mut() else {
             return;
         };
-        let limit = (view.points.x - self.original_layout.anchor[0]).max(4.);
+        let limit = (view.logical_max().x - self.original_layout.anchor[0]).max(4.);
         let original_width = options.width;
         let frame = preferences::frame(ctx, Frame::window(&ctx.style()));
         let mut sheet = lens::Sheet::new(ctx, frame);

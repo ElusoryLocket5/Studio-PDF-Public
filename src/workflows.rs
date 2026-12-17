@@ -14,6 +14,7 @@ pub(super) struct Extra {
     #[cfg(target_os = "macos")]
     pub recognition: vision::Options,
     pub secret: String,
+    owner_request: Option<OwnerRequest>,
     pub archive: Option<archive::Job>,
     pub opening_confirm: String,
     pub placement: Option<digital::Placement>,
@@ -58,6 +59,7 @@ pub(super) fn is_dialog(c: &str) -> bool {
             | "advanced_comment"
             | "measure_settings"
             | "openpassword"
+            | "owner-copy"
             | "sessionpassword"
             | "verification"
     )
@@ -410,6 +412,7 @@ pub(super) fn dialog_footer(ui: &mut Ui, d: &Dialog, action: &mut Option<Action>
                 "batch" => "Avvia",
                 "digital" => "Firma",
                 "permissions" => "Salva…",
+                "owner-copy" => "Apri copia",
                 _ => "OK",
             };
             let accepted = show_ok
@@ -447,6 +450,31 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
     match d.cmd {
         "smart-fill" => smart_fill::draw(ui, d, action),
         "versions" => versions::list_ui(ui, d),
+        "owner-copy" => {
+            section_title(ui, "Copia modificabile senza cifratura");
+            ui.label(
+                "La copia si aprirà in una nuova scheda. L’originale cifrato resterà invariato.",
+            );
+            ui.label(RichText::new("La copia non sarà cifrata. Il recupero automatico e gli aggiornamenti possono salvare bozze locali non cifrate sul Mac.").strong());
+            ui.label("La password del proprietario serve solo per questa operazione. La password di lettura non basta.");
+            if let Some(request) = &mut d.extra.owner_request {
+                let output = TextEdit::singleline(&mut request.secret)
+                    .id_salt(("owner-password", request.id))
+                    .password(true)
+                    .desired_width(310.)
+                    .hint_text("Password del proprietario")
+                    .show(ui);
+                // Keep secrets out of the editor's undo history, even on cancel.
+                let mut state = output.state;
+                state.clear_undoer();
+                state.store(ui.ctx(), output.response.id);
+                if d.focus {
+                    output.response.request_focus();
+                    d.focus = false;
+                }
+            }
+            ui.small("I documenti con firma digitale restano in sola lettura.");
+        }
         "openpassword" | "sessionpassword" => {
             section_title(ui, "Sicurezza");
             field(ui, "Password del documento", &mut d.extra.secret, true);
@@ -632,6 +660,19 @@ pub(super) fn draw_dialog(ui: &mut Ui, d: &mut Dialog, action: &mut Option<Actio
 }
 impl Studio {
     pub(super) fn special_command(&mut self, ctx: &Context, c: &'static str) -> Result<bool> {
+        if c == "owner-copy" {
+            if self.ui.empty || self.ui.home || !self.view.as_ref().is_some_and(|v| v.encrypted) {
+                return Err("Apri prima il PDF cifrato.".into());
+            }
+            let mut dialog = Dialog::new("owner-copy", "Autorizza modifica", "");
+            dialog.extra.owner_request = Some(OwnerRequest {
+                id: self.current().id,
+                source: Arc::downgrade(self.current().history.current()),
+                secret: String::new(),
+            });
+            self.ui.dialog = Some(dialog);
+            return Ok(true);
+        }
         let allowed_empty = matches!(
             c,
             "my_signature"
@@ -900,6 +941,15 @@ impl Studio {
         Ok(true)
     }
     pub(super) fn special_submit(&mut self, ctx: &Context) -> Result<bool> {
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.cmd == "owner-copy")
+        {
+            self.open_authorized_copy(ctx)?;
+            return Ok(true);
+        }
         let sign_directory = match &self.ui.esign_directory {
             Some(p) => p.clone(),
             None => esign::directory()?,
@@ -1225,7 +1275,15 @@ impl Studio {
                 },
                 precision: self.ui.measure_precision,
             };
-            let label = studio_pdf::measure::label(kind, &self.ui.points, calibration)?;
+            let unit = self.view.as_ref().map_or(1., |v| v.user_unit);
+            let label = studio_pdf::measure::label(
+                kind,
+                &self.ui.points,
+                Calibration {
+                    scale: calibration.scale * f64::from(unit),
+                    ..calibration
+                },
+            )?;
             let out =
                 self.engine
                     .measure_annotation(&bytes, page, kind, &self.ui.points, calibration)?;
@@ -1289,5 +1347,248 @@ mod split_preview_tests {
         assert_eq!(split_count(1, "0", 10), None);
         assert_eq!(split_count(1, "1", 1), None);
         assert_eq!(split_count(2, "1", 10), None);
+    }
+}
+
+pub(super) fn encrypted_banner(ctx: &Context, act: &mut Option<Action>) {
+    TopBottomPanel::top("pdf-cifrato")
+        .frame(
+            Frame::new()
+                .fill(appearance::palette(ctx).sidebar)
+                .inner_margin(Margin::symmetric(50, 5)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("PDF cifrato · Sola lettura");
+                ui.separator();
+                ui.label("Per modificare una copia serve la password del proprietario.");
+                if ui.button("Autorizza modifica…").clicked() {
+                    *act = Some(Action::Cmd("owner-copy"));
+                }
+            });
+        });
+}
+
+/// Bound to one immutable source, never serialized or passed to the read cache.
+struct OwnerRequest {
+    id: u64,
+    source: std::sync::Weak<[u8]>,
+    secret: String,
+}
+
+impl OwnerRequest {
+    fn clear(&mut self) {
+        let mut bytes = std::mem::take(&mut self.secret).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+    }
+}
+impl Drop for OwnerRequest {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl Studio {
+    fn open_authorized_copy(&mut self, ctx: &Context) -> Result<()> {
+        let source = self.current().history.current().clone();
+        let id = self.current().id;
+        let page = self.current().page;
+        let dialog = self.ui.dialog.as_mut().ok_or("Finestra assente.")?;
+        let request = dialog
+            .extra
+            .owner_request
+            .as_mut()
+            .ok_or("Richiesta scaduta.")?;
+        if request.id != id || !request.source.ptr_eq(&Arc::downgrade(&source)) {
+            request.clear();
+            return Err("Documento cambiato. Riapri Autorizza modifica.".into());
+        }
+        // Do not call Engine::authenticate here: owner credentials must not be cached.
+        let result = self.engine.authorized_edit_copy(&source, &request.secret);
+        request.clear();
+        dialog.focus = true;
+        let data = result?;
+        let base = format!("{} - copia modificabile", self.current().name);
+        let mut name = base.clone();
+        let mut n = 2;
+        while self.docs.iter().any(|d| d.name == name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        self.open_generated(ctx, &name, data)?;
+        self.ui.dialog = None;
+        self.action(ctx, Action::Tab(3))?;
+        if page > 0 {
+            self.refresh(ctx, self.active, page)?;
+        }
+        self.status =
+            "Copia modificabile non cifrata. Usa Salva con nome per conservarla separatamente."
+                .into();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod owner_copy_tests {
+    use super::*;
+    use lopdf::{
+        dictionary, Document as Pdf, EncryptionState, EncryptionVersion, Object, Permissions,
+    };
+    const OWNER: &str = "Proprietario-di-prova-123";
+    const READER: &str = "Lettura-di-prova";
+
+    fn legacy(plain: &[u8], signed: bool) -> Result<Snapshot> {
+        let mut pdf = Pdf::load_mem(plain)?;
+        if signed {
+            let signature=pdf.add_object(dictionary!{"Type"=>"Sig","ByteRange"=>vec![0.into(),10.into(),40.into(),30.into()]});
+            pdf.catalog_mut()?
+                .set("Perms", dictionary! {"DocMDP"=>signature});
+        }
+        let id = Object::string_literal("0123456789ABCDEF");
+        pdf.trailer.set("ID", vec![id.clone(), id]);
+        let state = EncryptionState::try_from(EncryptionVersion::V2 {
+            document: &pdf,
+            owner_password: OWNER,
+            user_password: "",
+            key_length: 128,
+            permissions: Permissions::PRINTABLE,
+        })?;
+        pdf.encrypt(&state)?;
+        let mut out = Vec::new();
+        pdf.save_to(&mut out)?;
+        Ok(out.into())
+    }
+
+    fn set_password(app: &mut Studio, password: &str) {
+        app.ui
+            .dialog
+            .as_mut()
+            .unwrap()
+            .extra
+            .owner_request
+            .as_mut()
+            .unwrap()
+            .secret = password.into();
+    }
+
+    #[test]
+    fn owner_copy_preserves_protected_source_and_never_uses_read_password() -> Result<()> {
+        let ctx = Context::default();
+        let engine = Engine::load(&library()?)?;
+        let blank = engine.blank()?;
+        let plain = engine.insert_text(
+            &blank,
+            0,
+            [55., 630.],
+            "Verifica autorizzazione",
+            TextStylePdf::default(),
+        )?;
+        let plain = engine.page_op(&plain, 0, studio_pdf::PageOp::Blank)?;
+        let mut app = Studio::new(engine, false, None);
+        for password in ["", READER] {
+            let original = crypto::protect(
+                &plain,
+                &crypto::Protection {
+                    owner_password: OWNER.into(),
+                    opening_password: password.into(),
+                    allow_printing: true,
+                    ..Default::default()
+                },
+            )?;
+            if !password.is_empty() {
+                app.engine.authenticate(&original, password)?;
+            }
+            app.open_doc(&ctx, "Protetto", original.clone())?;
+            app.action(&ctx, Action::Page(1))?;
+            let first = app.active;
+            let count = app.docs.len();
+            assert!(app
+                .view
+                .as_ref()
+                .is_some_and(|v| v.encrypted && v.read_only));
+            app.action(&ctx, Action::Cmd("owner-copy"))?;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 760.))),
+                    ..Default::default()
+                },
+                |ctx| app.draw(ctx),
+            );
+            for bad in ["", READER, "Valore errato"] {
+                set_password(&mut app, bad);
+                assert!(app.action(&ctx, Action::Submit).is_err());
+                assert_eq!(app.docs.len(), count);
+                assert!(app
+                    .ui
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .extra
+                    .owner_request
+                    .as_ref()
+                    .unwrap()
+                    .secret
+                    .is_empty());
+            }
+            set_password(&mut app, OWNER);
+            app.action(&ctx, Action::Submit)?;
+            assert_eq!(app.docs.len(), count + 1);
+            assert!(app.ui.dialog.is_none());
+            assert!(app.current().path.is_none() && app.current().dirty());
+            assert_eq!(app.current().page, 1);
+            assert!(app.modify);
+            assert!(app
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.encrypted && !v.read_only));
+            assert_ne!(app.current().name, app.docs[first].name);
+            assert!(Arc::ptr_eq(app.docs[first].history.current(), &original));
+            assert!(!app.docs[first].dirty());
+            let out = app.current().history.current();
+            assert!(!Pdf::load_mem(out)?.is_encrypted());
+            assert!(!out.windows(OWNER.len()).any(|s| s == OWNER.as_bytes()));
+            assert!(app.engine.allows_replacement(out)?);
+            assert!(!app.engine.allows_replacement(&original)?);
+            for p in 0..2 {
+                assert!(
+                    app.engine.render_page(out, p, 510)?
+                        == app.engine.render_page(&plain, p, 510)?
+                );
+            }
+            app.engine.forget_password(&original);
+            if !password.is_empty() {
+                assert!(app.engine.page_count(&original).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owner_copy_refuses_digital_signatures_and_supports_legacy_permissions() -> Result<()> {
+        let engine = Engine::load(&library()?)?;
+        let blank = engine.blank()?;
+        let original = engine.insert_text(
+            &blank,
+            0,
+            [55., 640.],
+            "Protezione di prova",
+            TextStylePdf::default(),
+        )?;
+        let signed = legacy(&original, true)?;
+        assert!(engine.authorized_edit_copy(&signed, OWNER).is_err());
+        let protected = legacy(&original, false)?;
+        assert!(engine.authorized_edit_copy(&protected, "").is_err());
+        assert!(engine.authorized_edit_copy(&protected, READER).is_err());
+        let plain = engine.authorized_edit_copy(&protected, OWNER)?;
+        assert!(
+            engine.render_page(&original, 0, 600)? == engine.render_page(&protected, 0, 600)?,
+            "original vs encrypted"
+        );
+        assert!(
+            engine.render_page(&plain, 0, 600)? == engine.render_page(&original, 0, 600)?,
+            "plain vs original"
+        );
+        Ok(())
     }
 }

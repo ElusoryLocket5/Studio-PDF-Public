@@ -2,6 +2,10 @@
 use pdfium_render::prelude::*;
 mod arrange;
 mod layers;
+mod pdf_depth;
+mod pdf_index;
+mod pdf_pixels;
+pub mod worker;
 pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 pub mod fonts;
@@ -14,8 +18,11 @@ pub mod image_layout;
 mod image_move;
 mod office;
 mod photo_object;
+pub mod text_fragments;
+mod text_selection;
 mod text_stream;
 pub use graphics::GraphicEdit;
+pub use text_selection::TextSelection;
 
 mod searchable;
 pub use searchable::OcrLine;
@@ -70,7 +77,7 @@ impl Selection {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Text(String),
     Image,
@@ -78,6 +85,7 @@ pub enum Kind {
     Other,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub kind: Kind,
     /// Una foto incapsulata in un Form con una sola immagine interna.
@@ -212,11 +220,12 @@ pub(crate) fn photo_bounds(obj: &PdfPageObject<'_>) -> Result<[f32; 4]> {
     Ok(rect)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GraphicKind {
     Logo,
     Badge,
     Background,
+    Shape,
 }
 
 /// A page object or a set of drawing operations that make up a single
@@ -239,30 +248,117 @@ impl Graphic {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Graphic {
     pub kind: GraphicKind,
     pub bounds: [f32; 4],
     pub indices: Vec<usize>,
     pub children: Vec<usize>,
+    hit: Option<graphic_detect::Hit>,
 }
 
+/// Il rettangolo assiale di una filigrana obliqua può coprire metà pagina.
+/// Conserviamo i quattro vertici reali soltanto per i testi inclinati.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TextQuad([[f32; 2]; 4]);
+
+impl TextQuad {
+    fn rotated(q: &PdfQuadPoints) -> Option<Self> {
+        let p = [
+            [q.x1().value, q.y1().value],
+            [q.x2().value, q.y2().value],
+            [q.x3().value, q.y3().value],
+            [q.x4().value, q.y4().value],
+        ];
+        (0..4)
+            .any(|i| {
+                let a = p[i];
+                let b = p[(i + 1) % 4];
+                (a[0] - b[0]).abs() > 0.001 && (a[1] - b[1]).abs() > 0.001
+            })
+            .then_some(Self(p))
+    }
+
+    /// Test sugli assi separatori del quadrilatero dopo il controllo
+    /// dei limiti orizzontali e verticali fatto dal chiamante.
+    pub fn intersects(&self, [l, b, r, t]: [f32; 4]) -> bool {
+        (0..4).all(|i| {
+            let [x, y] = self.0[i];
+            let [u, v] = self.0[(i + 1) % 4];
+            let side = |a, b| (a - x) * (v - y) - (b - y) * (u - x);
+            let [a, h] = self.0[(i + 2) % 4];
+            let sign = side(a, h).signum();
+            side(l, b) * sign >= 0.
+                || side(l, t) * sign >= 0.
+                || side(r, b) * sign >= 0.
+                || side(r, t) * sign >= 0.
+        })
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Preview {
+    pub rotated_text: std::collections::BTreeMap<usize, TextQuad>,
+    /// Angolo inferiore sinistro dell'area visibile, in coordinate PDF assolute.
+    pub origin: [f32; 2],
     pub graphics: Vec<Graphic>,
     pub size: [usize; 2],
+    #[serde(skip)]
     pub rgba: Vec<u8>,
+    pub inspection: Option<worker::Inspection>,
     pub points: [f32; 2],
+    /// Rotazione nativa della pagina in quarti di giro orari.
+    pub rotation: u8,
     pub pages: i32,
     pub items: Vec<Item>,
     pub read_only: bool,
     pub pages_editable: bool,
+    pub encrypted: bool,
     pub may_have_fields: bool,
+}
+
+impl Preview {
+    fn visible_bounds(&self) -> [f32; 4] {
+        let [x, y] = self.origin;
+        let side = usize::from(self.rotation % 2);
+        [x, y, x + self.points[side], y + self.points[1 - side]]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Offset {
     pub x: f32,
     pub y: f32,
+}
+
+// Il PDF conserva le coordinate assolute, anche con CropBox e Rotate.
+// Abilita la modifica solo se l'area interna coincide con i limiti di PDFium.
+fn visible_box(p: &PdfPage<'_>) -> Option<[f32; 4]> {
+    let media = p.boundaries().media().ok()?.bounds;
+    let crop = p.boundaries().crop().map_or(media, |b| b.bounds);
+    let bounds = [
+        crop.left().value,
+        crop.bottom().value,
+        crop.right().value,
+        crop.top().value,
+    ];
+    let [x, y, r, t] = bounds;
+    let (w, h) = match p.rotation().ok()? {
+        PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270 => {
+            (p.height().value, p.width().value)
+        }
+        _ => (p.width().value, p.height().value),
+    };
+    (media.left().value == 0.
+        && media.bottom().value == 0.
+        && operations::inside(bounds)
+        && x >= 0.
+        && y >= 0.
+        && r <= media.right().value
+        && t <= media.top().value
+        && (r - x - w).abs() < 0.001
+        && (t - y - h).abs() < 0.001)
+        .then_some(bounds)
 }
 
 impl Engine {
@@ -278,8 +374,7 @@ impl Engine {
 
     fn open<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         use sha2::{Digest, Sha256};
-        // The usual case is an empty password cache. Avoid hashing the entire
-        // PDF for each preview, hit test, thumbnail and text measurement.
+        pdf_depth::before_pdfium(bytes)?;
         let passwords = self.1.borrow();
         let password = if passwords.is_empty() {
             None
@@ -294,7 +389,13 @@ impl Engine {
 
     pub fn authenticate(&self, bytes: &[u8], password: &str) -> Result<()> {
         use sha2::{Digest, Sha256};
-        self.0.load_pdf_from_byte_slice(bytes, Some(password))?;
+        if let Some(mut worker) = worker::Session::with_password(self, bytes, None, Some(password))?
+        {
+            worker.count()?;
+        } else {
+            pdf_depth::before_pdfium(bytes)?;
+            self.0.load_pdf_from_byte_slice(bytes, Some(password))?;
+        }
         self.1
             .borrow_mut()
             .insert(Sha256::digest(bytes).into(), password.into());
@@ -333,6 +434,7 @@ impl Engine {
         }
         if let Some(prepared) = font_resources::prepare(bytes)? {
             drop(doc);
+            pdf_depth::before_pdfium(&prepared)?;
             Ok(self.0.load_pdf_from_byte_vec(prepared, None)?)
         } else {
             Ok(doc)
@@ -345,6 +447,9 @@ impl Engine {
     }
 
     pub fn preview(&self, bytes: &[u8], page: i32) -> Result<Preview> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return Ok(worker.preview(page, false)?.0);
+        }
         let doc = self.open(bytes)?;
         Self::preview_page(&doc, bytes, page)
     }
@@ -352,6 +457,9 @@ impl Engine {
     /// Navigation can cross the end after a page deletion or Undo. Resolve
     /// the index and render against one opened PDF, without a second parse.
     pub fn navigation_preview(&self, bytes: &[u8], requested: i32) -> Result<(Preview, i32)> {
+        if let Some(mut worker) = worker::Session::start(self, bytes, None)? {
+            return worker.preview(requested, true);
+        }
         let doc = self.open(bytes)?;
         let page = requested.min(doc.pages().len() - 1).max(0);
         Ok((Self::preview_page(&doc, bytes, page)?, page))
@@ -367,20 +475,20 @@ impl Engine {
         if !points.iter().all(|v| v.is_finite() && *v > 0.) {
             return Err("Dimensioni di pagina non valide.".into());
         }
-        // Per ora la finestra gestisce interazioni solo con origine (0, 0) e assi normali.
-        let simple_box = |b: PdfPageBoundaryBox| {
-            b.bounds.left().value == 0.
-                && b.bounds.bottom().value == 0.
-                && b.bounds.right().value == points[0]
-                && b.bounds.top().value == points[1]
+        // PDFium espone dimensioni già ruotate ma gli oggetti restano nelle
+        // coordinate della pagina. La conversione avviene solo sul foglio.
+        let rotation = match p.rotation()? {
+            PdfPageRenderRotation::None => 0,
+            PdfPageRenderRotation::Degrees90 => 1,
+            PdfPageRenderRotation::Degrees180 => 2,
+            PdfPageRenderRotation::Degrees270 => 3,
         };
+        let area = visible_box(&p);
+        let origin = area.map_or([0., 0.], |[x, y, _, _]| [x, y]);
         let protected = !Self::unprotected(doc, bytes);
-        // Structural page operations do not use pointer coordinates.
-        let read_only = protected
-            || p.rotation()? != PdfPageRenderRotation::None
-            || !p.boundaries().media().is_ok_and(simple_box)
-            || p.boundaries().crop().is_ok_and(|b| !simple_box(b));
+        let read_only = protected || area.is_none();
         let mut items = Vec::new();
+        let mut rotated_text = std::collections::BTreeMap::new();
         if !read_only {
             // PdfPageTextObject::text loads and closes an entire text page
             // for every object. Share one read-only text page until this loop
@@ -389,7 +497,8 @@ impl Engine {
             let spacing = text_stream::Spacing::default();
             let check_spaces = std::cell::OnceCell::new();
             for (index, o) in p.objects().iter().enumerate() {
-                let r = o.bounds()?.to_rect();
+                let quad = o.bounds()?;
+                let r = quad.to_rect();
                 let form = photo_form(&o);
                 let mut bounds = [
                     r.left().value,
@@ -413,16 +522,20 @@ impl Engine {
                         // Invisible search layers are selectable via PDF text
                         // extraction, but must not be edited as painted text.
                         if text.is_visible() {
+                            if let Some(q) = TextQuad::rotated(&quad) {
+                                rotated_text.insert(index, q);
+                            }
                             Kind::Text(
                                 page_text
                                     .get_or_init(|| p.text().ok())
                                     .as_ref()
                                     .map(|source| {
                                         let observed = source.for_object(text);
-                                        if observed.contains(' ')
-                                            && *check_spaces.get_or_init(|| {
-                                                text_stream::Spacing::possible(&source.chars())
-                                            })
+                                        if observed.ends_with(' ')
+                                            || observed.contains(' ')
+                                                && *check_spaces.get_or_init(|| {
+                                                    text_stream::Spacing::possible(&source.chars())
+                                                })
                                         {
                                             spacing.restore(bytes, page, &p, index, observed)
                                         } else {
@@ -486,28 +599,33 @@ impl Engine {
             graphic_detect::detect(&p, &items).unwrap_or_default()
         };
         Ok(Preview {
+            inspection: None,
+            rotated_text,
+            origin,
             graphics,
             may_have_fields,
             size,
             rgba,
+            rotation,
             points,
             pages,
             items,
             read_only,
             pages_editable: !protected,
+            // The bindings report newer AES security revisions as unknown.
+            encrypted: protected
+                && !doc
+                    .permissions()
+                    .security_handler_revision()
+                    .is_ok_and(|r| r == PdfSecurityHandlerRevision::Unprotected),
         })
     }
 
     fn display_bitmap(p: &PdfPage<'_>) -> Result<([usize; 2], Vec<u8>)> {
-        let bitmap = p.render_with_config(
-            &PdfRenderConfig::new()
-                .set_target_width(1654)
-                .set_maximum_height(2048)
-                .render_form_data(true),
-        )?;
+        let image = pdf_pixels::render(p, 1654, 2048, true)?;
         Ok((
-            [bitmap.width() as usize, bitmap.height() as usize],
-            bitmap.as_rgba_bytes(),
+            [image.width() as usize, image.height() as usize],
+            image.into_raw(),
         ))
     }
 
@@ -589,11 +707,29 @@ impl Engine {
         let area = PdfRect::new_from_values(bottom, left, top, right);
         let mut indices = vec![];
         for (index, object) in source.objects().iter().enumerate() {
-            if object.bounds()?.to_rect().does_overlap(&area) {
+            let quad = object.bounds()?;
+            let raw = quad.to_rect();
+            if raw.does_overlap(&area) {
                 match object.object_type() {
-                    PdfPageObjectType::Image
-                    | PdfPageObjectType::Text
-                    | PdfPageObjectType::Path => indices.push(index),
+                    PdfPageObjectType::Image => indices.push(index),
+                    PdfPageObjectType::Text => {
+                        if TextQuad::rotated(&quad).is_none_or(|q| q.intersects(rect)) {
+                            indices.push(index);
+                        }
+                    }
+                    PdfPageObjectType::Path => {
+                        // L'intersezione fra rettangoli non prova che il tratto
+                        // passi di qui. Il riquadro deve racchiuderlo intero.
+                        let [l, b, r, t] = graphic_detect::curve_bounds(&object).unwrap_or([
+                            raw.left().value,
+                            raw.bottom().value,
+                            raw.right().value,
+                            raw.top().value,
+                        ]);
+                        if l >= left && b >= bottom && r <= right && t <= top {
+                            indices.push(index);
+                        }
+                    }
                     PdfPageObjectType::XObjectForm
                         if form_text::block(&source, &object).is_some() =>
                     {
@@ -629,7 +765,7 @@ impl Engine {
         if !source.permissions().can_extract_text_and_graphics()? {
             return Err("Il documento non consente la copia.".into());
         }
-        let mut copy = lopdf::Document::load_mem(&selection.snapshot)?;
+        let mut copy = crate::pdf_index::load(&selection.snapshot)?;
         let prepared = if copy.is_encrypted() {
             use sha2::{Digest, Sha256};
             let key: [u8; 32] = Sha256::digest(&selection.snapshot).into();
@@ -642,6 +778,7 @@ impl Engine {
             font_resources::prepare(&selection.snapshot)?
         };
         let source = if let Some(prepared) = prepared {
+            pdf_depth::before_pdfium(&prepared)?;
             self.0.load_pdf_from_byte_vec(prepared, None)?
         } else {
             source
@@ -879,14 +1016,8 @@ impl Engine {
         // Stessa risoluzione della pagina nell'editor. Non mascherare i due
         // riquadri: anche una variazione sotto la foto deve bloccare la modifica.
         let render = |page: &PdfPage<'_>| -> Result<_> {
-            let bitmap = page.render_with_config(
-                &PdfRenderConfig::new()
-                    .set_target_width(1654)
-                    .set_maximum_height(2048)
-                    .render_form_data(true)
-                    .render_annotations(true),
-            )?;
-            Ok((bitmap.width(), bitmap.height(), bitmap.as_raw_bytes()))
+            let image = pdf_pixels::render(page, 1654, 2048, true)?;
+            Ok((image.width(), image.height(), image.into_raw()))
         };
         photo.set_inactive()?;
         saved.set_inactive()?;
@@ -971,6 +1102,7 @@ impl Engine {
                     child = photo_child(obj)?;
                     child.as_image_object().ok_or("Foto non disponibile.")?
                 };
+                pdf_pixels::checked(image.width()?, image.height()?)?;
                 let bytes = image.get_raw_image_data()?;
                 if bytes.is_empty() {
                     return Err("Impossibile verificare il contenuto della foto.".into());

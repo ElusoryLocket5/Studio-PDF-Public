@@ -66,12 +66,20 @@ impl Spacing {
             .get_or_init(|| Self::read(bytes, page, p).unwrap_or_default());
         if let Some(raw) = rows.get(&index) {
             let mut last_space = false;
-            let collapsed = raw.chars().filter(|&c| {
+            let collapsed = raw.chars().filter(move |&c| {
                 let repeated = last_space && c == ' ';
                 last_space = c == ' ';
                 !repeated
             });
-            if collapsed.eq(observed.chars()) {
+            // Unica eccezione oltre agli spazi ripetuti: PDFium può
+            // aggiungere un separatore di colonna assente nel Tj originale.
+            // Non eliminare mai spazi reali inseriti dall’utente.
+            if collapsed.clone().eq(observed.chars())
+                || (!raw.ends_with(' ')
+                    && observed
+                        .strip_suffix(' ')
+                        .is_some_and(|s| collapsed.eq(s.chars())))
+            {
                 return raw.clone();
             }
         }
@@ -83,7 +91,7 @@ impl Spacing {
         page: i32,
         p: &PdfPage<'_>,
     ) -> Result<std::collections::HashMap<usize, String>> {
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&doc, page)?;
         let fonts = doc.get_page_fonts(id)?;
         let mut encodings = std::collections::HashMap::new();
@@ -91,7 +99,7 @@ impl Spacing {
         let mut font = None;
         let mut stack = Vec::new();
         let mut rows = std::collections::HashMap::new();
-        let stream = lopdf::content::Content::decode(&content(&doc, id)?)?;
+        let stream = crate::pdf_depth::content(&content(&doc, id)?)?;
         for op in &stream.operations {
             match op.operator.as_str() {
                 "q" => stack.push(font),
@@ -119,14 +127,7 @@ impl Spacing {
                         .get(b"Subtype")
                         .and_then(lopdf::Object::as_name)
                         .is_ok_and(|s| s == b"Type0");
-                    let candidate = if cid {
-                        data.chunks_exact(2)
-                            .zip(data.chunks_exact(2).skip(1))
-                            .any(|(a, b)| a == b)
-                    } else {
-                        data.windows(2).any(|s| s == b"  ")
-                    };
-                    if !candidate {
+                    if data.len() > 65_536 {
                         continue;
                     }
                     let Some(enc) = encodings
@@ -139,9 +140,7 @@ impl Spacing {
                         // Alcuni font CID assegnano lo stesso glifo a spazio
                         // e spazio non separabile. PDFium decide quale legge.
                         let raw = if cid { raw.replace('\u{a0}', " ") } else { raw };
-                        if raw.contains("  ")
-                            && raw.chars().count() * if cid { 2 } else { 1 } == data.len()
-                        {
+                        if raw.chars().count() * if cid { 2 } else { 1 } == data.len() {
                             rows.insert(i, raw);
                         }
                     }
@@ -160,9 +159,9 @@ impl Spacing {
 // copia usa e getta. Della copia utilizziamo solo gli operandi di testo.
 pub(super) fn encoded_text(bytes: &[u8], page: i32, kinds: &[u8], index: usize) -> Result<Vec<u8>> {
     use lopdf::content::Content;
-    let doc = Document::load_mem(bytes)?;
+    let doc = crate::pdf_index::load(bytes)?;
     let id = structure::page_id(&doc, page)?;
-    let mut ops = Content::decode(&content(&doc, id)?)?.operations;
+    let mut ops = crate::pdf_depth::content(&content(&doc, id)?)?.operations;
     ops.retain(|op| matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\""));
     if ops.len() != kinds.iter().filter(|&&k| k == b't').count() {
         return Err(UNSAFE.into());
@@ -208,13 +207,13 @@ impl Engine {
         old: &[usize],
         appended: Option<&Snapshot>,
     ) -> Result<Snapshot> {
-        let mut pdf = Document::load_mem(appended.map_or(before, |s| s.as_ref()))?;
+        let mut pdf = crate::pdf_index::load(appended.map_or(before, |s| s.as_ref()))?;
         let id = structure::page_id(&pdf, page)?;
         // Mantieni separati tutti i flussi originali, comprese numerazione
         // e filigrana. Il testo nuovo è generato da PDFium in coda, fuori
         // dagli indici di oggetto da sostituire.
         let added = if appended.is_some() {
-            let src = Document::load_mem(before)?;
+            let src = crate::pdf_index::load(before)?;
             let original_id = structure::page_id(&src, page)?;
             let n = overlays::streams(&src, original_id)?.len();
             let mut entries = overlays::streams(&pdf, id)?;
@@ -231,7 +230,26 @@ impl Engine {
             Vec::new()
         };
         graphics::edit_streams(&mut pdf, id, |data| {
-            graphic_stream::patch(data, kinds, old, None, &[])
+            let normal = graphic_stream::patch(data, kinds, old, None, &[]);
+            // Due Tj consecutivi possono dipendere dalla stessa origine.
+            // Se cambia il font, fissa il frammento successivo alla posizione
+            // originale prima di sostituire i glifi selezionati.
+            if normal.is_err() && old.len() == 1 && kinds.get(old[0]) == Some(&b't') {
+                let source = self.open(before)?;
+                let p = source.pages().get(page)?;
+                if let Some(next) = following(&p, old[0])? {
+                    return graphic_stream::restyle(
+                        data,
+                        kinds,
+                        old[0],
+                        [1., 0., 0., 1., 0., 0.],
+                        None,
+                        Some(b""),
+                        Some(next),
+                    );
+                }
+            }
+            normal
         })?;
         if !added.is_empty() {
             // Isola i nuovi glifi da matrici, ritagli e colori preesistenti.
@@ -258,7 +276,7 @@ impl Engine {
     ) -> Result<Snapshot> {
         let source = self.open(bytes)?;
         let p = source.pages().get(page)?;
-        let mut pdf = Document::load_mem(bytes)?;
+        let mut pdf = crate::pdf_index::load(bytes)?;
         let id = structure::page_id(&pdf, page)?;
         let next = following(&p, index)?;
         graphics::edit_streams(&mut pdf, id, |data| {
