@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.7.2   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.0
+
+Apri Modifica → Trova e sostituisci (⌥⌘F) o il pannello Cerca. Scegli la pagina corrente o tutto il documento, controlla l’anteprima e seleziona le righe da modificare. Puoi annullare l’intera operazione in un passaggio.
+
+La ricerca riunisce i frammenti di testo compatibili e permette di distinguere maiuscole e parole intere. Lavora sul testo modificabile, fino a 512 righe per volta e 8.192 caratteri per riga.
+
+In Paragrafo puoi regolare lo spazio prima e dopo ciascun paragrafo, mantenendo l’interlinea per gli a capo automatici.
 
 NOVITÀ DELLA VERSIONE 2.7.2
 
