@@ -198,19 +198,7 @@ struct Fingerprint {
 }
 
 fn thumbnail(page: &PdfPage<'_>) -> Result<RgbaImage> {
-    let bitmap = page.render_with_config(
-        &PdfRenderConfig::new()
-            .set_target_width(RESOLUTION)
-            .set_maximum_height(RESOLUTION * 3 / 2)
-            .render_form_data(true)
-            .render_annotations(true),
-    )?;
-    RgbaImage::from_raw(
-        bitmap.width() as u32,
-        bitmap.height() as u32,
-        bitmap.as_rgba_bytes(),
-    )
-    .ok_or_else(|| "Impossibile leggere l’anteprima.".into())
+    crate::pdf_pixels::render(page, RESOLUTION, RESOLUTION * 3 / 2, true)
 }
 
 fn fingerprint(page: &PdfPage<'_>) -> Result<Fingerprint> {

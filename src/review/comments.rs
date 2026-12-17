@@ -1,5 +1,5 @@
 //! Risposte e stati di revisione come annotazioni PDF Text con /IRT.
-//! Gli aggiornamenti aggiungono eventi e non riscrivono i commenti originali.
+//! Risposte e stati aggiungono eventi. Solo Modifica annotazione riscrive il singolo originale.
 use super::tsv_cell;
 use crate::{Engine, Result, Snapshot};
 use lopdf::{decode_text_string, dictionary, text_string, Dictionary, Document, Object, ObjectId};
@@ -59,6 +59,8 @@ pub struct Thread {
     pub state: ReviewState,
     pub events: Vec<ReviewEvent>,
     pub editable: bool,
+    /// Rect PDF [sinistra, basso, destra, alto] per note e testo libero modificabili.
+    pub bounds: Option<[f32; 4]>,
 }
 
 fn annotation_type(dict: &Dictionary) -> Option<&'static str> {
@@ -187,6 +189,11 @@ fn threaded(doc: &Document, can_change: bool) -> Result<Vec<Thread>> {
                     text: body,
                     state: review.unwrap_or_default(),
                     events: Vec::new(),
+                    bounds: if can_change && f & (64 | 128 | 512) == 0 {
+                        editable_rect(doc, dict)
+                    } else {
+                        None
+                    },
                     editable: can_change && f & (64 | 128 | 512) == 0 && dict.has(b"Rect"),
                 });
             }
@@ -214,7 +221,7 @@ fn threaded(doc: &Document, can_change: bool) -> Result<Vec<Thread>> {
 impl Engine {
     pub fn review_threads(&self, bytes: &[u8]) -> Result<Vec<Thread>> {
         self.check_extraction(bytes)?;
-        let doc = Document::load_mem(bytes)?;
+        let doc = crate::pdf_index::load(bytes)?;
         if doc.is_encrypted() {
             return Err("Per la revisione serve una copia non cifrata.".into());
         }
@@ -231,7 +238,7 @@ impl Engine {
     ) -> Result<Snapshot> {
         self.check_extraction(bytes)?;
         let count = self.editable(bytes)?.pages().len();
-        let mut doc = Document::load_mem(bytes)?;
+        let mut doc = crate::pdf_index::load(bytes)?;
         let author = author.trim();
         let message = message.trim();
         if author.chars().count() > 80
@@ -346,4 +353,225 @@ pub fn review_tsv(threads: &[Thread]) -> String {
         }
     }
     data
+}
+
+fn editable_rect(doc: &Document, d: &Dictionary) -> Option<[f32; 4]> {
+    if !matches!(
+        d.get(b"Subtype").ok()?.as_name().ok()?,
+        b"Text" | b"FreeText"
+    ) || d.has(b"CL")
+    {
+        return None;
+    }
+    let raw = doc
+        .dereference(d.get(b"Rect").ok()?)
+        .ok()?
+        .1
+        .as_array()
+        .ok()?;
+    let [l, b, r, t] = raw.as_slice() else {
+        return None;
+    };
+    let rect = [
+        l.as_float().ok()?,
+        b.as_float().ok()?,
+        r.as_float().ok()?,
+        t.as_float().ok()?,
+    ];
+    crate::operations::inside(rect).then_some(rect)
+}
+
+fn note_appearance(doc: &mut Document, ann: &Dictionary, w: f32, h: f32) -> ObjectId {
+    let rgb = ann
+        .get(b"C")
+        .and_then(Object::as_array)
+        .ok()
+        .and_then(|a| {
+            let [r, g, b] = a.as_slice() else { return None };
+            Some([r.as_float().ok()?, g.as_float().ok()?, b.as_float().ok()?])
+        })
+        .unwrap_or([1., 0.84, 0.12]);
+    let [r, g, b] = rgb.map(|c| c.clamp(0., 1.));
+    let body=format!("q {w} 0 0 {h} 0 0 cm {r} {g} {b} rg 0.18 G 0.04 w 0.05 0.05 m 0.95 0.05 l 0.95 0.69 l 0.69 0.95 l 0.05 0.95 l h B 1 g 0.69 0.95 m 0.69 0.69 l 0.95 0.69 l h B 0.20 0.56 m 0.80 0.56 l 0.20 0.4 m 0.80 0.4 l 0.20 0.24 m 0.62 0.24 l S Q");
+    crate::structure::appearance(doc, w, h, body)
+}
+
+fn free_text_appearance(
+    doc: &mut Document,
+    ann: &mut Dictionary,
+    w: f32,
+    h: f32,
+    body: &str,
+) -> Result<ObjectId> {
+    use crate::structure::form_fields::{hex, lines};
+    // Keep size and ink from /DA, but never execute arbitrary PDF instructions from it.
+    let mut desired = 12.;
+    let mut ink = String::from("0 g");
+    let da = text(doc, ann, b"DA");
+    if let Ok(content) = crate::pdf_depth::content(da.as_bytes()) {
+        for op in content.operations {
+            match op.operator.as_str() {
+                "Tf" if op.operands.len() == 2 => {
+                    if let Some(n) = op.operands[1]
+                        .as_float()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n > 0.)
+                    {
+                        desired = n.clamp(4., 144.);
+                    }
+                }
+                "g" | "rg" | "k" => {
+                    let n = match op.operator.as_str() {
+                        "rg" => 3,
+                        "k" => 4,
+                        _ => 1,
+                    };
+                    if let Some(col) = op
+                        .operands
+                        .iter()
+                        .map(Object::as_float)
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .ok()
+                        .filter(|col| col.len() == n && col.iter().all(|n| (0.0..=1.0).contains(n)))
+                    {
+                        ink =
+                            col.iter().map(|n| format!("{n} ")).collect::<String>() + &op.operator;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let body = body
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
+    let mut size = desired;
+    while size >= 4. {
+        let cols = ((w - 6.) / size).floor() as usize;
+        if cols > 0 {
+            let rows = lines(&body, cols);
+            if rows.len() as f32 * size * 1.2 <= h - 4. {
+                let mut stream = format!(
+                    "q 0 0 {w} {h} re W n {ink} BT /Helv {size} Tf {} TL 3 {} Td ",
+                    size * 1.2,
+                    h - 2. - size
+                );
+                for line in rows {
+                    stream.push_str(&format!("<{}> Tj T* ", hex(&line)?));
+                }
+                stream.push_str("ET Q");
+                ann.set(
+                    "DA",
+                    Object::string_literal(format!("/Helv {size} Tf {ink}")),
+                );
+                return Ok(crate::structure::appearance(doc, w, h, stream));
+            }
+        }
+        size -= 1.;
+    }
+    Err("Il testo non entra nell’annotazione. Aumenta la larghezza o l’altezza.".into())
+}
+
+impl Engine {
+    /// Update the selected root, without touching shared appearance streams,
+    /// page content, /Annots order, unrelated annotations or review events.
+    pub fn edit_annotation(
+        &self,
+        bytes: &[u8],
+        id: ObjectId,
+        body: &str,
+        rect: [f32; 4],
+    ) -> Result<Snapshot> {
+        self.check_extraction(bytes)?;
+        let pdf = self.editable(bytes)?;
+        let count = pdf.pages().len();
+        let mut doc = crate::pdf_index::load(bytes)?;
+        let root = threaded(&doc, true)?
+            .into_iter()
+            .find(|t| t.id == id && t.editable)
+            .ok_or("Annotazione assente o bloccata.")?;
+        let original = root
+            .bounds
+            .ok_or("Questo tipo di annotazione non è modificabile.")?;
+        let [l, b, r, t] = rect;
+        let bounds = pdf.pages().get(root.page)?.boundaries().bounding()?.bounds;
+        if !crate::operations::inside(rect)
+            || r - l < 1.
+            || t - b < 1.
+            || l < bounds.left().value - 0.01
+            || b < bounds.bottom().value - 0.01
+            || r > bounds.right().value + 0.01
+            || t > bounds.top().value + 0.01
+        {
+            return Err(
+                "Indica dimensioni positive e mantieni l’annotazione entro la pagina.".into(),
+            );
+        }
+        drop(pdf);
+        if body.chars().count() > 4000
+            || body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err("Usa al massimo 4.000 caratteri e solo testo leggibile.".into());
+        }
+        let mut found = 0;
+        for page in doc.get_pages().values() {
+            if doc.get_dictionary(*page)?.has(b"Annots") {
+                found += annotations(&doc, *page)?
+                    .iter()
+                    .filter(|a| a.as_reference().ok() == Some(id))
+                    .count();
+            }
+        }
+        if found != 1 {
+            return Err("L’annotazione è condivisa tra più posizioni.".into());
+        }
+        let mut ann = doc.get_dictionary(id)?.clone();
+        let changed = body != root.text;
+        if !changed && original == rect {
+            return Err("Nessuna modifica all’annotazione.".into());
+        }
+        if changed {
+            ann.set("Contents", text_string(body));
+            ann.remove(b"RC");
+        }
+        let free = ann.get(b"Subtype")?.as_name()? == b"FreeText";
+        let has_ap = ann
+            .get(b"AP")
+            .ok()
+            .and_then(|a| doc.dereference(a).ok()?.1.as_dict().ok())
+            .is_some_and(|d| d.has(b"N"));
+        if !has_ap || (free && changed) {
+            let normal = if free {
+                free_text_appearance(&mut doc, &mut ann, r - l, t - b, body)?
+            } else {
+                note_appearance(&mut doc, &ann, r - l, t - b)
+            };
+            ann.set("AP", dictionary! {"N"=>normal});
+            ann.remove(b"AS");
+        }
+        ann.set("Rect", rect.map(Object::Real).to_vec());
+        *doc.get_dictionary_mut(id)? = ann;
+        let saved = self.write_structured(doc, count)?;
+        let after = self
+            .review_threads(&saved)?
+            .into_iter()
+            .find(|t| t.id == id)
+            .ok_or("Annotazione non riletta.")?;
+        if after.text != body
+            || after.page != root.page
+            || after.state != root.state
+            || after.events.len() != root.events.len()
+            || !after
+                .bounds
+                .is_some_and(|r| r.iter().zip(rect).all(|(a, b)| (*a - b).abs() < 0.01))
+        {
+            return Err(
+                "Verifica dell’annotazione non riuscita. Il documento è rimasto invariato.".into(),
+            );
+        }
+        Ok(saved)
+    }
 }
