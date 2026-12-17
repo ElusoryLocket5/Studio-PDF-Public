@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.7.1
+
+**English**
+
+- Session recovery keeps vertical or horizontal scrolling, upright display and the active page in a two-page spread.
+- Password prompts now reflect the reader’s response. Read errors, unsupported protection and timeouts are reported separately.
+
+**Italiano**
+
+- Il recupero della sessione conserva lo scorrimento verticale o orizzontale, l’orientamento della vista e la pagina attiva nella coppia affiancata.
+- La richiesta di password appare quando il lettore segnala che il PDF la richiede. Errori di lettura, protezioni non supportate e tempi di attesa scaduti hanno messaggi distinti.
+
 ## 2.7.0
 
 - **Page views.** Keep editing in a vertical or horizontal scroll view. In two-page view, select either page and advance one page at a time, from 1–2 to 2–3.

@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.0/Studio-PDF-2.7.0-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.7.0 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-270"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.7.0"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.7.1 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-271"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.7.1"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.0/Studio-PDF-2.7.0-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Verifica aggiornamenti…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Verifica aggiornamenti…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.0/Studio-PDF-2.7.0.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.7.1/Studio-PDF-2.7.1.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Try an edit.** Choose **☰ → Apri i due esempi**. Select the **A-origine** tab and choose **Modifica**. Double-click a line, type a correction and press <kbd>Return</kbd>. Choose **File → Salva una copia…** to save a separate PDF.
@@ -45,12 +45,10 @@ Switch under **Studio PDF → Impostazioni… → Aspetto**. Both styles put the
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 2.7.0
+## What's new in 2.7.1
 
-- **Page views stay in place.** Edit while scrolling vertically or horizontally. In **Vista → Pagine affiancate**, edit either page and move from pages 1–2 to 2–3 in one step.
-- **Smoother navigation.** Scroll through long PDFs with less lag and zoom with less jitter.
-- **Password prompts.** Fixed a problem opening protected PDFs with a valid password. The document’s editing permissions still apply.
-- **Local error reports.** Under **Impostazioni… → Privacy**, you can preview, copy or discard a report on your Mac. This option is off by default. Sending is disabled in this release.
+- Session recovery keeps vertical or horizontal scrolling, upright display and the active page in a two-page spread.
+- Password prompts now reflect the reader’s response. Read errors, unsupported protection and timeouts are reported separately.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 
