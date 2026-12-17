@@ -297,7 +297,10 @@ impl Job {
                 done + 1,
                 self.pages.len()
             ));
-            ui.add(egui::ProgressBar::new(done as f32 / self.pages.len() as f32).animate(true));
+            ui.add(
+                egui::ProgressBar::new(done as f32 / self.pages.len() as f32)
+                    .animate(crate::appearance::can_animate(ui.ctx())),
+            );
             ui.label("Il riconoscimento avviene sul Mac. Puoi annullare in qualsiasi momento.");
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }

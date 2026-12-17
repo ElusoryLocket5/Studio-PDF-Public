@@ -214,6 +214,9 @@ impl Studio {
             .map(|_| self.current().history.current().clone());
         self.ui.thumbs.reset(source.as_ref());
         self.ui.continuous.reset(source.as_ref());
+        self.ui
+            .page_cache
+            .bind(self.docs.get(self.active).filter(|_| source.is_some()));
         self.ui.partner = None;
         self.ui.draw = "";
         self.ui.selected_text = None;

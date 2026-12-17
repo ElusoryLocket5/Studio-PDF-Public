@@ -48,6 +48,7 @@ mod native_menu;
 mod nudge;
 mod open_events;
 mod optics;
+mod page_cache;
 mod photo_background;
 mod photo_detail;
 mod photo_editor;
@@ -720,6 +721,7 @@ struct UiState {
     points: Vec<[f32; 2]>,
     thumbs: thumbnails::Thumbnails,
     partner: Option<(TextureHandle, Vec2, u8)>,
+    page_cache: page_cache::Cache,
     ribbon_scroll: [f32; 10],
     recent: Vec<PathBuf>,
     sheet_rect: Option<Rect>,
@@ -984,7 +986,11 @@ impl Studio {
     }
 
     fn refresh(&mut self, ctx: &Context, index: usize, page: i32) -> Result<()> {
-        if self.docs[index].locked {
+        let doc = self
+            .docs
+            .get_mut(index)
+            .ok_or("La scheda non è più aperta.")?;
+        if doc.locked {
             self.active = index;
             self.view = None;
             self.reset_page();
@@ -993,12 +999,10 @@ impl Studio {
             self.error = false;
             return Ok(());
         }
-        let doc = &mut self.docs[index];
-        let bytes = doc.history.current();
-        let (preview, page) = self.engine.navigation_preview(bytes, page)?;
-        let view = View::from_preview(ctx, &self.engine, bytes, page, preview);
-        doc.page = page;
-        self.view = Some(view);
+        doc.page = self
+            .ui
+            .page_cache
+            .navigate(ctx, &self.engine, doc, page, &mut self.view)?;
         self.active = index;
         self.reset_page();
         self.selected = None;
@@ -1028,6 +1032,10 @@ impl Studio {
     }
 
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        // Verifica l'indice prima di confermare una bozza per cambiare scheda.
+        if matches!(&action, Action::Switch(index) if *index >= self.docs.len()) {
+            return Err("La scheda richiesta è già stata chiusa.".into());
+        }
         if self.ui.empty && !action.available_on_empty_home() {
             return Ok(());
         }
@@ -1779,13 +1787,13 @@ impl Studio {
             if i.key_pressed(Key::F11) {
                 return Some(Cmd("full"));
             }
-            if i.key_pressed(Key::PageDown) {
-                return Some(Page(self.current().page + 1));
-            }
-            if i.key_pressed(Key::PageUp) {
-                return Some(Page(self.current().page - 1));
-            }
             if !overlay {
+                if i.key_pressed(Key::PageDown) {
+                    return Some(Page(self.current().page + 1));
+                }
+                if i.key_pressed(Key::PageUp) {
+                    return Some(Page(self.current().page - 1));
+                }
                 if let Some(action) = self.arrow_action(i) {
                     return Some(action);
                 }
@@ -2358,6 +2366,7 @@ impl Studio {
             .get_or_insert_with(|| ctx.style().visuals.clone())
             .clone();
         let material = glass::availability();
+        appearance::display(ctx, material, self.ui.capture.is_none());
         appearance::apply_theme(
             ctx,
             self.ui.appearance.mode(),
@@ -2365,7 +2374,6 @@ impl Studio {
             material.kind == glass::MaterialKind::Opaque,
             self.ui.appearance.dark(),
         );
-        appearance::motion(ctx, !material.reduce_motion && self.ui.capture.is_none());
         appearance::begin_frame(ctx);
         #[cfg(target_os = "macos")]
         if self.ui.capture.is_none() && !cfg!(test) && self.ui.updates_ready.is_none() {

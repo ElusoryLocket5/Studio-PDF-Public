@@ -21,13 +21,31 @@ impl Studio {
                 && self.ui.mix.is_empty()
                 && self.ui.signature_widget.is_none())
         {
-            return if input.key_pressed(Key::ArrowRight) {
-                Some(Action::Page(self.current().page + 1))
-            } else if input.key_pressed(Key::ArrowLeft) {
-                Some(Action::Page(self.current().page - 1))
-            } else {
-                None
-            };
+            let page = self.current().page;
+            let last = self.view.as_ref()?.pages - 1;
+            return input.events.iter().find_map(|event| {
+                let Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                if modifiers.shift || modifiers.alt {
+                    return None;
+                }
+                let command = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+                let target = match (key, command) {
+                    (Key::ArrowRight, false) => page + 1,
+                    (Key::ArrowLeft, false) => page - 1,
+                    (Key::Home, _) | (Key::ArrowUp, true) if self.ui.draw.is_empty() => 0,
+                    (Key::End, _) | (Key::ArrowDown, true) if self.ui.draw.is_empty() => last,
+                    _ => return None,
+                };
+                (target != page && (0..=last).contains(&target)).then_some(Action::Page(target))
+            });
         }
         if self.view.as_ref().is_none_or(|v| v.read_only)
             || !self.ui.draw.is_empty()
@@ -134,5 +152,68 @@ impl Studio {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn shortcut(studio: &Studio, ctx: &Context, key: Key, modifiers: Modifiers) -> Option<Action> {
+        let mut action = None;
+        let _ = ctx.run(
+            RawInput {
+                events: vec![Event::Key {
+                    key,
+                    modifiers,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                action = studio.shortcuts(ctx);
+            },
+        );
+        action
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn prima_e_ultima_pagina_non_interferiscono_con_modifiche_e_pannelli() -> Result<()> {
+        let mut studio = Studio::new(Engine::load(&library()?)?, true, None);
+        let ctx = Context::default();
+        studio.refresh(&ctx, 1, 0)?;
+        let command = Modifiers::COMMAND;
+        for (key, mods) in [(Key::End, Modifiers::NONE), (Key::ArrowDown, command)] {
+            assert!(matches!(
+                shortcut(&studio, &ctx, key, mods),
+                Some(Action::Page(1))
+            ));
+        }
+        studio.action(&ctx, Action::Page(1))?;
+        for (key, mods) in [(Key::Home, Modifiers::NONE), (Key::ArrowUp, command)] {
+            assert!(matches!(
+                shortcut(&studio, &ctx, key, mods),
+                Some(Action::Page(0))
+            ));
+        }
+        studio.ui.search_open = true;
+        assert!(shortcut(&studio, &ctx, Key::Home, Modifiers::NONE).is_none());
+        studio.ui.search_open = false;
+        studio.action(&ctx, Action::Page(0))?;
+        studio.action(&ctx, Action::Tab(3))?;
+        studio.action(&ctx, Action::Pick(6, false))?;
+        assert!(shortcut(&studio, &ctx, Key::ArrowDown, command).is_none());
+        assert!(matches!(
+            shortcut(&studio, &ctx, Key::ArrowDown, Modifiers::NONE),
+            Some(Action::Nudge([0., -1.]))
+        ));
+        studio.action(&ctx, Action::Pick(6, true))?;
+        assert!(shortcut(&studio, &ctx, Key::End, Modifiers::NONE).is_none());
+        studio.edit.as_mut().unwrap().new = "Bozza in corso".into();
+        assert!(studio.action(&ctx, Action::Switch(usize::MAX)).is_err());
+        assert_eq!(studio.edit.as_ref().unwrap().new, "Bozza in corso");
+        Ok(())
     }
 }

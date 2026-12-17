@@ -302,8 +302,30 @@ impl Palette {
     }
 }
 
+pub(super) fn display(ctx: &Context, material: super::glass::Capabilities, animate: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::new("studio-contrast"), material.increase_contrast));
+    motion(ctx, animate && !material.reduce_motion);
+}
+
 pub(super) fn motion(ctx: &Context, enabled: bool) {
-    ctx.data_mut(|d| d.insert_temp(Id::new("studio-motion"), enabled));
+    let motion = Id::new("studio-motion");
+    if ctx.data(|d| d.get_temp::<bool>(motion)) == Some(enabled) {
+        return;
+    }
+    let id = motion.with("baseline");
+    let style = ctx.style();
+    let (time, scroll) = ctx.data_mut(|d| {
+        d.insert_temp(motion, enabled);
+        *d.get_temp_mut_or_insert_with(id, || (style.animation_time, style.scroll_animation))
+    });
+    ctx.style_mut(|s| {
+        s.animation_time = if enabled { time } else { 0. };
+        s.scroll_animation = if enabled {
+            scroll
+        } else {
+            egui::style::ScrollAnimation::none()
+        };
+    });
 }
 
 pub(super) fn can_animate(ctx: &Context) -> bool {
@@ -362,6 +384,7 @@ fn state_id() -> Id {
 
 #[derive(Clone, Copy)]
 struct State {
+    high_contrast: bool,
     mode: ThemeMode,
     opaque: bool,
     dark: bool,
@@ -371,6 +394,7 @@ struct State {
 fn state(ctx: &Context) -> State {
     ctx.data(|data| data.get_temp(state_id()))
         .unwrap_or_else(|| State {
+            high_contrast: false,
             mode: ThemeMode::Classic,
             opaque: true,
             dark: false,
@@ -538,12 +562,13 @@ pub(super) fn ui_color(ctx: &Context, light: Color32) -> Color32 {
     if light == super::BLUE {
         return accent(ctx);
     }
-    if state.mode == ThemeMode::Glass {
+    if state.mode == ThemeMode::Glass || state.high_contrast {
         match light {
             super::INK => return state.colors.text,
             super::SLATE => return state.colors.secondary_text,
             super::EDGE => return state.colors.edge,
             super::TINT => return state.colors.hover,
+            super::FADE if state.high_contrast => return state.colors.secondary_text,
             super::FADE => {
                 return if state.dark {
                     Color32::from_rgb(170, 165, 161)
@@ -567,6 +592,13 @@ pub(super) fn color(ctx: &Context, classic: Color32, glass: Color32) -> Color32 
     if (state.mode == ThemeMode::Glass || classic == super::BLUE) && glass == super::BLUE {
         return accent(ctx);
     }
+    if state.high_contrast {
+        return match classic {
+            super::EDGE => state.colors.edge,
+            _ if glass == super::FADE => Color32::from_gray(if state.dark { 165 } else { 99 }),
+            _ => glass,
+        };
+    }
     if state.dark {
         if classic == super::EDGE {
             state.colors.edge
@@ -589,6 +621,7 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
     let State {
         opaque,
         dark,
+        high_contrast,
         colors,
         ..
     } = state(p.ctx());
@@ -603,7 +636,7 @@ pub(super) fn glass_edge(p: &Painter, rect: Rect, radius: f32) {
             corner,
             Stroke::new(
                 1_f32,
-                if dark {
+                if dark || high_contrast {
                     colors.edge
                 } else {
                     Color32::from_rgb(146, 141, 135)
@@ -740,6 +773,10 @@ pub(super) fn apply_theme(
     opaque: bool,
     dark: bool,
 ) {
+    let high_contrast = ctx
+        .data(|d| d.get_temp::<bool>(Id::new("studio-contrast")))
+        .unwrap_or(false);
+    let opaque = opaque || high_contrast;
     let mut colors = Palette::for_appearance(mode, opaque, dark);
     let accent = super::optics::current(ctx).accent;
     (colors.hover, colors.selected) = accent.tints(dark);
@@ -848,12 +885,16 @@ pub(super) fn apply_theme(
     if mode == ThemeMode::Glass && !opaque {
         visuals.window_stroke.color = colors.edge.gamma_multiply(if dark { 0.40 } else { 0.75 });
     }
+    if high_contrast {
+        enhance_contrast(&mut colors, &mut visuals, accent.ink(dark), dark);
+    }
     // Non usare Style::default(): cambierebbe font, spaziature e dimensioni dei comandi.
     ctx.style_mut(|style| style.visuals = visuals);
     ctx.data_mut(|data| {
         data.insert_temp(
             state_id(),
             State {
+                high_contrast,
                 mode,
                 opaque,
                 dark,
@@ -863,9 +904,102 @@ pub(super) fn apply_theme(
     });
 }
 
+// Aumenta contrasto è un adattamento temporaneo della sola interfaccia.
+// Il tema, l’accento e le impostazioni del materiale si ripristinano appena
+// cambia la preferenza di sistema, senza toccare la geometria dei comandi.
+fn enhance_contrast(colors: &mut Palette, v: &mut Visuals, focus: Color32, dark: bool) {
+    let surface = Color32::from_gray(if dark { 18 } else { 255 });
+    colors.panel = surface;
+    colors.sidebar = surface;
+    colors.toolbar = surface;
+    colors.ribbon = surface;
+    colors.status = surface;
+    colors.input = Color32::from_gray(if dark { 30 } else { 255 });
+    colors.text = if dark { Color32::WHITE } else { Color32::BLACK };
+    colors.secondary_text = Color32::from_gray(if dark { 238 } else { 32 });
+    colors.edge = Color32::from_gray(if dark { 210 } else { 68 });
+    v.panel_fill = surface;
+    v.window_fill = surface;
+    v.extreme_bg_color = colors.input;
+    v.text_edit_bg_color = Some(colors.input);
+    v.faint_bg_color = colors.hover;
+    v.weak_text_color = Some(colors.secondary_text);
+    v.disabled_alpha = 0.76;
+    v.selection.bg_fill = colors.selected;
+    v.selection.stroke = Stroke::new(2_f32, colors.text);
+    v.text_cursor.stroke = Stroke::new(2_f32, focus);
+    v.hyperlink_color = focus;
+    v.window_stroke.color = colors.edge;
+    let w = &mut v.widgets;
+    for (widget, fill, edge, width) in [
+        (&mut w.noninteractive, surface, colors.edge, 1_f32),
+        (&mut w.inactive, colors.input, colors.edge, 1.5),
+        (&mut w.hovered, colors.hover, focus, 2.),
+        (&mut w.active, colors.selected, focus, 2.),
+        (&mut w.open, colors.selected, focus, 2.),
+    ] {
+        widget.fg_stroke.color = colors.text;
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.bg_stroke = Stroke::new(width, edge);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferenze_di_sistema_leggibili_e_reversibili_per_ogni_tema() {
+        let ctx = Context::default();
+        let classic = Visuals::light();
+        let initial = ctx.style();
+        let mut material = super::super::glass::availability();
+        material.kind = super::super::glass::MaterialKind::LiquidGlass;
+        for mode in [ThemeMode::Classic, ThemeMode::Glass] {
+            for dark in [false, true] {
+                for step in 0..3 {
+                    super::super::optics::capture_accent(&ctx, step);
+                    material.increase_contrast = true;
+                    material.reduce_motion = true;
+                    display(&ctx, material, true);
+                    apply_theme(&ctx, mode, &classic, false, dark);
+                    let style = ctx.style();
+                    let v = &style.visuals;
+                    let p = palette(&ctx);
+                    assert_eq!(style.animation_time, 0.);
+                    assert_eq!(style.scroll_animation, egui::style::ScrollAnimation::none());
+                    assert!(!optical(&ctx));
+                    assert_eq!(style.spacing, initial.spacing);
+                    for surface in [p.toolbar, p.sidebar, p.panel, p.input, p.hover, p.selected] {
+                        assert!(contrast(p.text, surface) >= 7.);
+                        assert!(contrast(p.secondary_text, surface) >= 7.);
+                        assert!(contrast(p.edge, surface) >= 4.5);
+                    }
+                    for widget in [
+                        &v.widgets.inactive,
+                        &v.widgets.hovered,
+                        &v.widgets.active,
+                        &v.widgets.open,
+                    ] {
+                        assert!(contrast(widget.fg_stroke.color, widget.bg_fill) >= 7.);
+                        assert!(contrast(widget.bg_stroke.color, widget.bg_fill) >= 3.);
+                    }
+                    material.increase_contrast = false;
+                    material.reduce_motion = false;
+                    display(&ctx, material, true);
+                    apply_theme(&ctx, mode, &classic, false, dark);
+                    assert_eq!(ctx.style().animation_time, initial.animation_time);
+                    assert_eq!(ctx.style().scroll_animation, initial.scroll_animation);
+                    assert_eq!(optical(&ctx), mode == ThemeMode::Glass);
+                    assert_eq!(
+                        palette(&ctx).edge,
+                        Palette::for_appearance(mode, false, dark).edge
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn accent_contrast_for_control_states() {

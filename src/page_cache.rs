@@ -1,0 +1,190 @@
+//! Le viste già visitate appartengono a una sola scheda e revisione. Nessun
+//! documento aperto di PDFium, percorso o segreto viene conservato qui.
+use super::{Context, Document, Engine, Result, View};
+use std::collections::VecDeque;
+use std::sync::{Arc, Weak};
+
+const MAX_PAGES: usize = 2;
+const MAX_TEXTURES: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Cache {
+    source: Option<(u64, Weak<[u8]>)>,
+    pages: VecDeque<(i32, View)>,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl Cache {
+    fn same(&self, doc: &Document) -> bool {
+        self.source.as_ref().is_some_and(|(id, bytes)| {
+            *id == doc.id && bytes.ptr_eq(&Arc::downgrade(doc.history.current()))
+        })
+    }
+
+    pub(super) fn bind(&mut self, doc: Option<&Document>) {
+        if doc.is_some_and(|d| self.same(d)) {
+            return;
+        }
+        self.pages.clear();
+        self.source = doc.map(|d| (d.id, Arc::downgrade(d.history.current())));
+    }
+
+    fn remember(&mut self, page: i32, view: View) {
+        let bytes = view.texture.byte_size();
+        // Non conservare una seconda anteprima di documenti protetti o di
+        // pagine con moduli o strutture troppo onerose.
+        if view.read_only
+            || bytes == 0
+            || bytes > MAX_TEXTURES
+            || !view.fields.is_empty()
+            || view.items.len() > 8192
+            || view.graphics.len() > 1024
+            || view.groups.len() > 1024
+        {
+            return;
+        }
+        while self.pages.len() >= MAX_PAGES
+            || bytes
+                + self
+                    .pages
+                    .iter()
+                    .map(|(_, v)| v.texture.byte_size())
+                    .sum::<usize>()
+                > MAX_TEXTURES
+        {
+            self.pages.pop_front();
+        }
+        self.pages.push_back((page, view));
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        ctx: &Context,
+        engine: &Engine,
+        doc: &Document,
+        requested: i32,
+        current: &mut Option<View>,
+    ) -> Result<i32> {
+        let same = self.same(doc) && current.is_some();
+        let page = if let Some(view) = current.as_ref().filter(|_| same) {
+            let target = requested.min(view.pages - 1).max(0);
+            if doc.page == target {
+                return Ok(target);
+            }
+            target
+        } else {
+            requested
+        };
+        let cached = self
+            .pages
+            .iter()
+            .position(|(i, _)| same && *i == page)
+            .and_then(|i| self.pages.remove(i));
+        // Il cambio di vista avviene solo dopo una lettura riuscita. In caso
+        // di errore rimangono validi sia il documento sia la selezione.
+        let (page, view) = if let Some(saved) = cached {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            saved
+        } else {
+            let bytes = doc.history.current();
+            let (preview, page) = engine.navigation_preview(bytes, page)?;
+            (page, View::from_preview(ctx, engine, bytes, page, preview))
+        };
+        if let Some(old) = current.replace(view).filter(|_| same) {
+            self.remember(doc.page, old);
+        }
+        Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{library, Action, Snapshot, Studio, TextStylePdf};
+    use std::time::Instant;
+
+    fn setup() -> Result<(Studio, Context)> {
+        let engine = Engine::load(&library()?)?;
+        let source: Snapshot = Arc::from(&include_bytes!("../output/pdf/A-origine.pdf")[..]);
+        let source = engine.import_pages(&source, &source, engine.page_count(&source)?, false)?;
+        let source = engine.import_pages(&source, &source, engine.page_count(&source)?, false)?;
+        let ctx = Context::default();
+        let mut studio = Studio::new(engine, true, None);
+        studio.open_doc(&ctx, "Pagine sintetiche", source)?;
+        Ok((studio, ctx))
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn ritorno_alla_pagina_riutilizza_la_vista_e_rispetta_il_limite() -> Result<()> {
+        let (mut studio, ctx) = setup()?;
+        let first = studio.view.as_ref().unwrap().texture.id();
+        let start = Instant::now();
+        for p in [1, 2] {
+            studio.action(&ctx, Action::Page(p))?;
+        }
+        let cold = start.elapsed();
+        assert_eq!(studio.ui.page_cache.pages.len(), MAX_PAGES);
+        let start = Instant::now();
+        for p in [0, 1, 2, 0, 1, 2, 0] {
+            studio.action(&ctx, Action::Page(p))?;
+        }
+        let warm = start.elapsed();
+        let cache = &studio.ui.page_cache;
+        assert_eq!(cache.hits, 7);
+        let bytes = cache
+            .pages
+            .iter()
+            .map(|(_, v)| v.texture.byte_size())
+            .sum::<usize>();
+        assert!(bytes <= MAX_TEXTURES);
+        assert_eq!(studio.view.as_ref().unwrap().texture.id(), first);
+        eprintln!(
+            "Due nuove pagine {cold:?}, sette ritorni {warm:?}. Texture aggiuntive {bytes} byte."
+        );
+        for p in [1, 2, 3] {
+            studio.action(&ctx, Action::Page(p))?;
+        }
+        assert_eq!(studio.ui.page_cache.pages.len(), MAX_PAGES);
+        assert!(!studio.ui.page_cache.pages.iter().any(|(i, _)| *i == 0));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn modifica_annulla_cambio_scheda_e_documento_non_valido() -> Result<()> {
+        let (mut studio, ctx) = setup()?;
+        studio.action(&ctx, Action::Page(1))?;
+        let source = studio.current().history.current().clone();
+        let updated =
+            studio
+                .engine
+                .insert_text(&source, 1, [40., 20.], "Prova", TextStylePdf::default())?;
+        studio.change(&ctx, updated, "Bozza.")?;
+        assert!(studio.ui.page_cache.pages.is_empty());
+        studio.action(&ctx, Action::Page(0))?;
+        studio.action(&ctx, Action::Undo)?;
+        assert!(studio.ui.page_cache.pages.is_empty());
+        studio.action(&ctx, Action::Page(1))?;
+        let active = studio.active;
+        let id = studio.view.as_ref().unwrap().texture.id();
+        studio
+            .docs
+            .push(Document::new("Incompleto", Arc::from(&b"%PDF-1.6"[..])));
+        assert!(studio.action(&ctx, Action::Switch(active + 1)).is_err());
+        assert_eq!(studio.active, active);
+        assert_eq!(studio.view.as_ref().unwrap().texture.id(), id);
+        assert_eq!(studio.ui.page_cache.pages.len(), 1);
+        studio.open_doc(&ctx, "Altra scheda", source)?;
+        assert!(studio.ui.page_cache.pages.is_empty());
+        let mut view = studio.view.take().unwrap();
+        view.read_only = true;
+        studio.ui.page_cache.remember(0, view);
+        assert!(studio.ui.page_cache.pages.is_empty());
+        Ok(())
+    }
+}

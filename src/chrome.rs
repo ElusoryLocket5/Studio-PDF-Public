@@ -347,6 +347,7 @@ fn selectable_control(
             .with(("controllo", r.min.x as i32, r.min.y as i32, tip)),
         if ok { Sense::click() } else { Sense::hover() },
     );
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Button, ok, selected, tip));
     let hover = appearance::hover(ui.ctx(), res.id, ok && res.hovered());
     let side_button = r.top() >= RAIL_TOP
         && r.width() == 39.
@@ -774,6 +775,9 @@ impl Studio {
                         continue;
                     }
                     let hit = ui.interact(r, ui.id().with(("tab", n)), Sense::click());
+                    hit.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::SelectableLabel, true, active, title)
+                    });
                     let hover = appearance::hover(ctx, hit.id, hit.hovered() && !active);
                     if !active {
                         island_highlight(
@@ -1108,6 +1112,7 @@ impl Studio {
                 ui.id().with(("strumento", n, i)),
                 if ok { Sense::click() } else { Sense::hover() },
             );
+            hit.widget_info(|| WidgetInfo::selected(WidgetType::Button, ok, on, e.label));
             let hover = appearance::hover(ui.ctx(), hit.id, ok && hit.hovered());
             island_highlight(
                 &painter,
@@ -1403,6 +1408,9 @@ impl Studio {
                 body.max.x = title.right();
             }
             let hit = ui.interact(body, ui.id().with(("document", d.id)), Sense::click());
+            hit.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, self.active == i, &text)
+            });
             #[cfg(test)]
             appearance::record_layout(ui.ctx(), &text, r);
             let hover = appearance::hover(ui.ctx(), hit.id, self.active != i && hit.hovered());
@@ -1415,6 +1423,14 @@ impl Studio {
             }
             if hit.clicked() {
                 *act = Some(Action::Switch(i));
+            }
+            if hit.has_focus() {
+                p.rect_stroke(
+                    r.shrink2(vec2(5., 6.)),
+                    14,
+                    Stroke::new(2_f32, appearance::accent(ui.ctx())),
+                    StrokeKind::Inside,
+                );
             }
             let color = appearance::color(ui.ctx(), INK, colors.text);
             let mut show_close = false;
@@ -1835,6 +1851,14 @@ impl Studio {
                                 vec2(ui.available_width(), 164.),
                                 Sense::click(),
                             );
+                            hit.widget_info(|| {
+                                WidgetInfo::selected(
+                                    WidgetType::SelectableLabel,
+                                    true,
+                                    page == i,
+                                    format!("Pagina {} di {n}", i + 1),
+                                )
+                            });
                             if page == i || hit.hovered() {
                                 let colors = appearance::palette(ctx);
                                 if !appearance::glass_surface(
@@ -1850,6 +1874,14 @@ impl Studio {
                                     ui.painter()
                                         .rect_filled(r, 4, appearance::ui_color(ctx, TINT));
                                 }
+                            }
+                            if hit.has_focus() {
+                                ui.painter().rect_stroke(
+                                    r.shrink(2.),
+                                    12,
+                                    Stroke::new(2_f32, appearance::accent(ctx)),
+                                    StrokeKind::Inside,
+                                );
                             }
                             if let Some(tex) = self.ui.thumbs.texture(i) {
                                 let size = tex.size_vec2();
@@ -2532,7 +2564,8 @@ impl Studio {
                             ui.label("In Modifica, fai doppio clic su una riga di testo. Trascina un riquadro per copiare più oggetti. Seleziona un oggetto e trascinalo o usa le maniglie.");
                             ui.separator();
                             workflows::section_title(ui, "Scorciatoie");
-                            ui.label("Ctrl su Windows e ⌘ su Mac. O apre, C copia, V incolla, Z annulla, S salva una copia. Esc esce dallo strumento.");
+                            ui.label("Ctrl su Windows e ⌘ su Mac. O apre, C copia, V incolla, Z annulla, S salva. Esc esce dallo strumento.");
+                            ui.label("Senza selezione, Home e Fine passano alla prima e all’ultima pagina. Su Mac puoi anche usare ⌘↑ e ⌘↓.");
                             ui.label("Le icone in grigio indicano funzioni non disponibili.");
                         }
                         "insert" => {
