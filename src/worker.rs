@@ -5,7 +5,7 @@ use crate::{
 };
 mod revision;
 use image::RgbaImage;
-pub(super) use revision::stage;
+pub(super) use revision::{stage, staged_pixels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
@@ -185,9 +185,11 @@ pub fn packaged() -> Result<bool> {
 
 #[derive(Serialize, Deserialize)]
 enum Request {
+    Prepare,
     Revision,
     Find(String),
     Preview(i32, bool),
+    Lift(i32, usize),
     Render(i32, i32),
     Layer(i32, Vec<Element>, [f32; 4], bool),
     Count,
@@ -198,12 +200,16 @@ enum Request {
 
 impl Request {
     fn reusable(&self) -> bool {
-        matches!(self, Self::Render(..) | Self::Preview(..) | Self::Sizes)
+        matches!(
+            self,
+            Self::Prepare | Self::Render(..) | Self::Preview(..) | Self::Lift(..) | Self::Sizes
+        )
     }
 }
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
+    Editable(bool),
     Preview(Box<Preview>),
     Image(u32, u32),
     Count(i32),
@@ -237,7 +243,10 @@ impl Reply {
         match self {
             Self::Failed => Err(INVALID.into()),
             Self::Locked | Self::UnsupportedProtection
-                if !matches!(req, Request::Count | Request::Preview(..)) =>
+                if !matches!(
+                    req,
+                    Request::Count | Request::Prepare | Request::Preview(..)
+                ) =>
             {
                 Err(BAD.into())
             }
@@ -517,7 +526,12 @@ impl<'a> Session<'a> {
         }
         self.send(&frame)?;
         let max = match req {
-            Request::Count | Request::Render(..) | Request::Layer(..) | Request::Batch(..) => 1024,
+            Request::Prepare
+            | Request::Count
+            | Request::Render(..)
+            | Request::Layer(..)
+            | Request::Lift(..)
+            | Request::Batch(..) => 1024,
             _ => META,
         };
         let answer = loop {
@@ -531,6 +545,16 @@ impl<'a> Session<'a> {
             break serde_json::from_slice::<Reply>(&frame)?;
         };
         answer.result(&req)
+    }
+    // Only the isolated reader may decide when it has finished opening the
+    // file. Rendering page one and the host's own checks can then overlap.
+    pub(crate) fn prepare(&mut self) -> Result<bool> {
+        let Reply::Editable(allowed) = self.request(Request::Prepare)? else {
+            return Err(BAD.into());
+        };
+        // One deadline for both phases of the same first-page request.
+        self.retry_until = Some(self.deadline);
+        Ok(allowed)
     }
     pub(crate) fn preview(&mut self, page: i32, clamp: bool) -> Result<(Preview, i32)> {
         let reply = self.request(Request::Preview(page, clamp))?;
@@ -549,6 +573,14 @@ impl<'a> Session<'a> {
         restore_contours(&mut p.graphics, &self.receive(CONTOUR_BYTES, false)?)?;
         let n = pdf_pixels::input(p.size[0].try_into()?, p.size[1].try_into()?)?;
         p.rgba = self.receive(n, true)?;
+        if let Some(layers) = &mut p.drag_layers {
+            if p.encrypted || p.read_only {
+                return Err(BAD.into());
+            }
+            let len = layers.length(&p.items).ok_or(BAD)?;
+            layers.below = self.receive(len, true)?;
+            layers.photos = self.receive(len, true)?;
+        }
         let selected = page.clamp(0, p.pages - 1);
         Ok((*p, selected))
     }
@@ -625,6 +657,7 @@ pub struct PageReader(Arc<Mutex<Pool>>, crate::pdf_depth::Checks);
 
 #[derive(Default)]
 struct Pool {
+    preparing: Option<(Weak<[u8]>, std::sync::mpsc::Receiver<()>)>,
     idle: Option<Idle>,
     watching: bool,
 }
@@ -647,13 +680,17 @@ impl Idle {
 
 impl PageReader {
     /// Warm the host's own bounded structural checks only after the isolated
-    /// reader accepted a large editable PDF. Never block a foreground edit.
-    pub fn prepare_edits(&self, bytes: &Snapshot) {
+    /// reader accepted a large editable PDF. Nothing in this task calls PDFium.
+    pub(crate) fn prepare_edits(&self, bytes: &Snapshot) {
         static BUSY: AtomicBool = AtomicBool::new(false);
         if bytes.len() < 16 << 20 || BUSY.swap(true, Ordering::AcqRel) {
             return;
         }
         let source = Arc::downgrade(bytes);
+        let (done, ready) = std::sync::mpsc::channel();
+        if let Ok(mut pool) = self.0.lock() {
+            pool.preparing = Some((source.clone(), ready));
+        }
         let checks = self.1.clone();
         let launch = std::thread::Builder::new()
             .name("PDF preflight".into())
@@ -668,9 +705,26 @@ impl PageReader {
                 if let Some(data) = source.upgrade() {
                     checks.prepare(&data);
                 }
+                let _ = done.send(());
             });
         if launch.is_err() {
             BUSY.store(false, Ordering::Release);
+        }
+    }
+
+    // A move immediately after opening can otherwise race a nearly finished
+    // preflight and repeat the entire walk. Never wait for another revision
+    // or hold the pool lock. On timeout normal verification still runs.
+    fn finish_preparation(&self, bytes: &Snapshot) {
+        let pending = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.preparing.take());
+        if let Some((id, ready)) = pending {
+            if id.ptr_eq(&Arc::downgrade(bytes)) {
+                let _ = ready.recv_timeout(Duration::from_millis(700));
+            }
         }
     }
 
@@ -769,6 +823,36 @@ impl PageReader {
 
     pub fn preview(&self, engine: &Engine, bytes: &Snapshot, page: i32) -> Result<Preview> {
         self.preview_until(engine, bytes, page, None)
+    }
+
+    /// One extra, bounded pair for an image that overlaps other photos.
+    /// The caller cannot choose the resolution or the number of layers.
+    pub fn photo_layers(
+        &self,
+        engine: &Engine,
+        bytes: &Snapshot,
+        page: i32,
+        index: usize,
+        stop: &AtomicBool,
+    ) -> Result<crate::DragLayers> {
+        self.run_until(engine, bytes, Some(stop), |session| {
+            let Some(worker) = session else {
+                let doc = engine.open(bytes)?;
+                return crate::DragLayers::single(&doc, bytes, page, index);
+            };
+            let Reply::Image(w, h) = worker.request(Request::Lift(page, index))? else {
+                return Err(BAD.into());
+            };
+            let n = crate::DragLayers::frame_size([w as usize, h as usize]).ok_or(BAD)?;
+            let mut below = worker.receive(2 * n, true)?;
+            let photos = below.split_off(n);
+            Ok(crate::DragLayers {
+                indices: vec![index],
+                size: [w as usize, h as usize],
+                below,
+                photos,
+            })
+        })
     }
 
     pub fn preview_until(
@@ -892,6 +976,12 @@ fn process<'a>(
         *strip = Some(e.open(bytes)?);
     }
     match job {
+        Request::Prepare => {
+            let doc = strip.as_ref().ok_or(BAD)?;
+            let allowed = Engine::unprotected(doc, bytes)
+                && crate::visible_box(&doc.pages().get(0)?).is_some();
+            Ok((Reply::Editable(allowed), vec![]))
+        }
         Request::Revision => Err(BAD.into()),
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp) => {
@@ -906,6 +996,9 @@ fn process<'a>(
             if bytes.len() >= 4 << 20 && info.groups.get() == Some(&false) {
                 preview.prepared = crate::Prepared::read(doc, page, &preview);
             }
+            if bytes.len() >= 4 << 20 {
+                preview.drag_layers = crate::DragLayers::prepare(doc, page, &preview);
+            }
             let rgba = std::mem::take(&mut preview.rgba);
             Ok((Reply::Preview(Box::new(preview)), rgba))
         }
@@ -918,6 +1011,15 @@ fn process<'a>(
             vec![],
         )),
         Request::Rotations => Ok((Reply::Rotations(e.page_rotations(bytes)?), vec![])),
+        Request::Lift(page, index) => {
+            let mut data =
+                crate::DragLayers::single(strip.as_ref().ok_or(BAD)?, bytes, page, index)?;
+            data.below.extend_from_slice(&data.photos);
+            Ok((
+                Reply::Image(data.size[0] as u32, data.size[1] as u32),
+                data.below,
+            ))
+        }
         Request::Layer(page, elements, bounds, background) => {
             let bitmap = e.workspace_layer(bytes, page, &elements, bounds, background, None)?;
             Ok((
@@ -1031,7 +1133,7 @@ fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool>
             strip = None;
         }
         let preview = matches!(req, Request::Preview(..));
-        let opening = preview || matches!(req, Request::Count);
+        let opening = preview || matches!(req, Request::Prepare | Request::Count);
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
@@ -1048,6 +1150,7 @@ fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool>
             // Optional editing hints must never displace essential page data.
             if let Reply::Preview(p) = &mut reply {
                 p.prepared = Default::default();
+                p.drag_layers = None;
                 json = serde_json::to_vec(&reply)?;
             }
         }
@@ -1060,6 +1163,12 @@ fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool>
         }
         if matches!(reply, Reply::Image(..) | Reply::Preview(..) | Reply::Output) {
             write_frame(io, &payload)?;
+            if let Reply::Preview(p) = &reply {
+                if let Some(layers) = &p.drag_layers {
+                    write_frame(io, &layers.below)?;
+                    write_frame(io, &layers.photos)?;
+                }
+            }
         }
         if !keep {
             // Wait for acknowledgement or caller teardown.
@@ -1145,6 +1254,22 @@ mod tests {
             ));
         }
         Ok(())
+    }
+
+    #[test]
+    fn early_preparation_preserves_the_password_prompt() {
+        assert!(Request::Prepare.reusable());
+        assert!(Reply::Locked
+            .result(&Request::Prepare)
+            .err()
+            .unwrap()
+            .is::<Locked>());
+        assert!(Reply::UnsupportedProtection
+            .result(&Request::Prepare)
+            .err()
+            .unwrap()
+            .is::<UnsupportedProtection>());
+        assert!(Reply::PreviewFailed.result(&Request::Prepare).is_err());
     }
 
     #[test]

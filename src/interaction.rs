@@ -5091,6 +5091,121 @@ fn pasteboard_preserves_text_groups_and_neighbours() -> Result<()> {
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
 fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> {
+    photo_transfer(false)
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_trasferimento_in_background_nelle_tre_viste() -> Result<()> {
+    photo_transfer(true)
+}
+
+fn large_photo_fixture(bytes: &[u8]) -> Result<Snapshot> {
+    let mut pdf = lopdf::Document::load_mem(bytes)?;
+    let padding = pdf.add_object(
+        lopdf::Stream::new(lopdf::Dictionary::new(), vec![0; 4 << 20]).with_compression(false),
+    );
+    pdf.catalog_mut()?.set("TestPadding", padding);
+    let mut data = Vec::new();
+    pdf.save_to(&mut data)?;
+    assert!(data.len() > 4 << 20);
+    Ok(data.into())
+}
+
+fn wait_photo(t: &mut Pilot) {
+    let start = std::time::Instant::now();
+    while t.studio.photo_move.is_some() {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "Verifica dello spostamento bloccata"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.frame(vec![]);
+    }
+    t.frame(vec![]);
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_salva_solo_la_revisione_verificata_e_rispetta_esc() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let bounds = [80., 200., 240., 280.];
+    let next = [92., 210., 252., 290.];
+    let blank = t.studio.engine.blank()?;
+    let data = large_photo_fixture(&t.studio.engine.add_image(
+        &blank,
+        0,
+        bounds,
+        &image_test_picture(),
+    )?)?;
+    let file = std::env::temp_dir().join(format!(
+        "studio-photo-action-{}-{}.pdf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::write(&file, &data)?;
+    t.studio.open_path(&t.ctx, file.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    for cancel in [true, false] {
+        let version = t.studio.current().history.current().clone();
+        t.studio.action(&t.ctx, Action::Transform(bounds, next))?;
+        assert!(t.studio.photo_move.is_some());
+        t.studio.action(&t.ctx, Action::Save)?;
+        assert!(Arc::ptr_eq(&version, t.studio.current().history.current()));
+        assert!(std::fs::read(&file)? == data.as_ref());
+        if cancel {
+            t.studio.action(&t.ctx, Action::Clear)?;
+        }
+        wait_photo(&mut t);
+        t.ok();
+        assert_eq!(
+            selected_image_bounds(&t),
+            if cancel { bounds } else { next }
+        );
+        let now = t.studio.current().history.current();
+        assert_eq!(Arc::ptr_eq(now, &version), cancel);
+        assert!(std::fs::read(&file)? == now.as_ref());
+        assert!(!t.studio.current().dirty());
+    }
+    std::fs::remove_file(file)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_rifiuta_verifica_di_revisione_superata() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let bounds = [80., 200., 240., 280.];
+    let blank = t.studio.engine.blank()?;
+    let data = large_photo_fixture(&t.studio.engine.add_image(
+        &blank,
+        0,
+        bounds,
+        &image_test_picture(),
+    )?)?;
+    t.studio.open_doc(&t.ctx, "Foto", data.clone())?;
+    t.studio.action(&t.ctx, Action::Tab(3))?;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.studio
+        .action(&t.ctx, Action::Transform(bounds, [92., 210., 252., 290.]))?;
+    assert!(t.studio.photo_move.is_some());
+    t.studio.docs[t.studio.active].revision += 1;
+    let start = std::time::Instant::now();
+    while t.studio.collect_photo_move(&t.ctx).is_ok() {
+        assert!(t.studio.photo_move.is_some());
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(Arc::ptr_eq(t.studio.current().history.current(), &data));
+    assert!(!t.studio.current().dirty());
+    assert_eq!(selected_image_bounds(&t), bounds);
+    Ok(())
+}
+
+fn photo_transfer(large: bool) -> Result<()> {
     for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
         let mut t = viste_pilot(mode, 3)?;
         let e = &t.studio.engine;
@@ -5103,6 +5218,11 @@ fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> 
             &image_test_picture().grayscale(),
         )?;
         let data = e.insert_text(&data, 2, [10., 90.], "Intatto", TextStylePdf::default())?;
+        let data = if large {
+            large_photo_fixture(&data)?
+        } else {
+            data
+        };
         let third = e.render_page(&data, 2, 350)?;
         let dest = e.render_page(&data, 1, 350)?;
         t.studio.change(&t.ctx, data.clone(), "Foto")?;
@@ -5132,6 +5252,9 @@ fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> 
             "{mode} {b:?}"
         );
         t.drag(a, b);
+        if large {
+            wait_photo(&mut t);
+        }
         t.ok();
         assert_eq!(t.studio.current().page, 1, "{mode}");
         let first = t.studio.current().history.current().clone();
@@ -5149,6 +5272,9 @@ fn viste_trasferimento_reale_fra_pagine_due_direzioni_e_annulla() -> Result<()> 
             "{mode} {goal:?}"
         );
         t.drag(center, goal);
+        if large {
+            wait_photo(&mut t);
+        }
         t.ok();
         let second = t.studio.current().history.current().clone();
         assert_eq!(t.studio.current().page, 0, "{mode}");

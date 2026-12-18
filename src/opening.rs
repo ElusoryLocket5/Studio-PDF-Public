@@ -248,9 +248,6 @@ impl Studio {
                 if let Some(access) = access {
                     access.attach(&self.engine);
                 }
-                if !view.read_only && !view.encrypted {
-                    pages.prepare_edits(doc.history.current());
-                }
                 self.adopt_document(doc, *view);
                 self.ui.page_cache.reader = pages;
                 self.remember(job.path.clone());

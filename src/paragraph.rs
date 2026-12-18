@@ -698,6 +698,7 @@ impl Engine {
                 page,
                 indices,
                 grouped: false,
+                original_pixels: None,
             },
         )?;
         let mut result = old_marks.removed(self, saved, page)?;

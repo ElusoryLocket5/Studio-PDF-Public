@@ -211,6 +211,22 @@ impl Reader {
         Ok(reader)
     }
 
+    // A verified photo translation preserves all page sizes and rotations.
+    // Keep the viewport, discard old in-flight work and both affected rasters.
+    pub(super) fn moved_photo(&mut self, before: &Snapshot, next: &Snapshot, pages: [i32; 2]) {
+        if self.flow.is_none() || !self.same(Some(before)) {
+            return;
+        }
+        self.source = Some(Arc::downgrade(next));
+        self.pending = None;
+        self.failed_page = None;
+        for page in pages {
+            self.visible.remove(&(page as usize));
+            self.recent.retain(|(n, _)| *n != page as usize);
+        }
+        self.focus_without_scroll(pages[1]);
+    }
+
     pub(super) fn focus_without_scroll(&mut self, page: i32) {
         if self.flow.is_some() {
             self.expected = Some(page as usize);
@@ -622,7 +638,8 @@ impl Studio {
             reader.idle_after = now + QUIET;
         }
         reader.last_viewport = Some(viewport);
-        let auto = reader.following
+        let auto = self.photo_move.is_none()
+            && reader.following
             && current != active
             && action.is_none()
             && !self.ui.settings_open
@@ -680,7 +697,7 @@ impl Studio {
                 job = Some(Job::Activate(current));
             }
         }
-        if reader.pending.is_none() {
+        if reader.pending.is_none() && self.photo_move.is_none() {
             let mut following = Vec::new();
             if job.is_none() {
                 let mut batch = reader
@@ -753,7 +770,11 @@ impl Studio {
                 }
             }
         }
-        if ui.is_rect_visible(rect.expand(6.)) || self.edit.is_some() || self.drag_start.is_some() {
+        if self.photo_move.is_some()
+            || ui.is_rect_visible(rect.expand(6.))
+            || self.edit.is_some()
+            || self.drag_start.is_some()
+        {
             let neighbours = shown
                 .iter()
                 .filter(|(i, _)| *i != active)
@@ -858,7 +879,8 @@ impl Studio {
         if view.pages < 2 || view.read_only || view.encrypted || self.ui.compare {
             return;
         }
-        let paused = !idle
+        let paused = self.photo_move.is_some()
+            || !idle
             || self.drag_start.is_some()
             || self.edit.is_some()
             || self.ui.dialog.is_some()

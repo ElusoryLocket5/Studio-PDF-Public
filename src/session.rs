@@ -1295,6 +1295,9 @@ impl Studio {
     }
 
     pub(super) fn checkpoint_session(&mut self, arm: bool) -> Result<()> {
+        if self.photo_move.is_some() {
+            return Err(crate::photo_move::waiting().into());
+        }
         let mut store = self
             .session
             .take()

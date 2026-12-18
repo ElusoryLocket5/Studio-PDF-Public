@@ -1,6 +1,6 @@
 [package]
 name = "studio-pdf"
-version = "2.8.6"
+version = "2.8.7"
 edition = "2021"
 publish = false
 default-run = "studio-pdf"
@@ -17,6 +17,7 @@ desktop = ["dep:eframe", "dep:rfd"]
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_7881", "thread_safe", "image_025"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 flate2 = "1"
+memchr = "2"
 lopdf = { path = "vendor/lopdf", version = "=0.38.0", default-features = false }
 zip = { version = "4.6", default-features = false }
 serde = { version = "1.0", features = ["derive"] }

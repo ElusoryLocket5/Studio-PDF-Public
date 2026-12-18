@@ -449,7 +449,8 @@ impl Studio {
                 })
                 .flatten()
         });
-        let allowed = !self.ui.settings_open
+        let allowed = self.photo_move.is_none()
+            && !self.ui.settings_open
             && self.ui.dialog.is_none()
             && self.ui.photo_editor.is_none()
             && !self.ui.diagnostics.previewing()
@@ -799,6 +800,10 @@ impl Studio {
             .and_then(Edit::texture)
             .unwrap_or(&view.texture);
         paper(&p, rect, page, turn);
+        if let Some(job) = &self.photo_move {
+            job.paint(&p, view, &canvas, turn, neighbours);
+            return;
+        }
         let editable =
             self.modify && !view.read_only && self.ui.angle == 0 && self.ui.draw.is_empty();
         let outside = if editable {
@@ -1638,6 +1643,24 @@ impl Studio {
                         _ => None,
                     };
                     let moving = moving.filter(|_| a.distance(end) > threshold);
+                    let photo = match &press.target {
+                        DragTarget::Moving(s, _) => Some(s),
+                        DragTarget::Selected if graphic_index.is_none() => self.selected.as_ref(),
+                        _ => None,
+                    }
+                    .filter(|s| !s.is_group() && s.count() == 1)
+                    .map(|s| s.indices()[0]);
+                    let paint_photo = |to: Rect| {
+                        if let (Some(i), Some(from)) = (photo, moving) {
+                            view.request_photo(
+                                ui.ctx(),
+                                &self.docs[self.active],
+                                &self.ui.page_cache.reader,
+                                i,
+                            );
+                            view.paint_photo(&p, rect, turn, i, from, to);
+                        }
+                    };
                     let lift = if moving.is_some() && (!done || press.lifted_at.is_some()) {
                         press.lift(ui.ctx())
                     } else {
@@ -1666,6 +1689,7 @@ impl Studio {
                             StrokeKind::Inside,
                         );
                         let placed = bounds.translate(z - a);
+                        paint_photo(placed);
                         drag_outline(&p, placed, lift);
                         if done {
                             let items = |s: &Selection| {
@@ -1779,6 +1803,7 @@ impl Studio {
                         }
                     } else if let DragTarget::Moving(target, r) = &press.target {
                         let to = r.translate(end - a);
+                        paint_photo(to);
                         drag_outline(&p, to, lift);
                         if done && to != *r {
                             *action = Some(Action::MovePhoto(
@@ -1836,6 +1861,7 @@ impl Studio {
                         })
                     {
                         if to.is_positive() {
+                            paint_photo(to);
                             drag_outline(&p, to, lift);
                             if done && to != r {
                                 *action = Some(if let Some(i) = graphic_index {
@@ -2205,10 +2231,12 @@ fn foglio_e_colori_originali_in_entrambe_le_modalita() {
     assert!(uploaded);
 }
 
+#[derive(Clone)]
 enum DropItems {
     Objects(Vec<Element>),
     Signature(usize, Rect),
 }
+#[derive(Clone)]
 pub(super) struct PageDrop {
     page: i32,
     sheet: Rect,
@@ -2220,6 +2248,54 @@ pub(super) struct PageDrop {
 }
 
 impl PageDrop {
+    pub(super) fn object_destination(&self) -> Option<i32> {
+        matches!(self.payload, DropItems::Objects(_)).then_some(self.page)
+    }
+
+    pub(super) fn single_photo(&self) -> Option<(usize, i32)> {
+        let DropItems::Objects(elements) = &self.payload else {
+            return None;
+        };
+        let [Element::Item(i)] = elements.as_slice() else {
+            return None;
+        };
+        self.sheet.contains(self.pointer).then_some((*i, self.page))
+    }
+
+    pub(super) fn preview_at(&self, source: &Canvas, target: Rect, image: Rect) -> Rect {
+        let pos = target.min + (self.pointer - self.sheet.min) / self.sheet.size() * target.size();
+        image.translate(pos - source.project(self.anchor))
+    }
+
+    fn target(&self, upright: bool, origin: [f32; 2], points: [f32; 2], rotation: u8) -> Canvas {
+        let swap = upright && rotation % 2 == 1;
+        Canvas {
+            origin: origin.into(),
+            rotation: if upright { 0 } else { rotation },
+            rect: self.sheet,
+            scale: self.sheet.width() / points[usize::from(swap)],
+        }
+    }
+
+    pub(super) fn transfer(
+        &self,
+        engine: &Engine,
+        data: &Snapshot,
+        src: i32,
+        upright: bool,
+    ) -> Result<(Snapshot, Vec<Element>)> {
+        let DropItems::Objects(elements) = &self.payload else {
+            return Err("Selezione assente.".into());
+        };
+        engine.transfer_to_page(
+            data,
+            src,
+            self.page,
+            elements,
+            |origin, points, rotation| self.matrix(&self.target(upright, origin, points, rotation)),
+        )
+    }
+
     fn matrix(&self, target: &Canvas) -> [f64; 6] {
         let [x, y] = self.anchor.map(f64::from);
         let [u, v] = target.unproject(self.pointer).map(f64::from);
@@ -2243,34 +2319,39 @@ impl Studio {
         if self.ui.compare || src == dest || !drop.sheet.contains(drop.pointer) {
             return Ok(());
         }
-        let preview = self.engine.preview(snapshot, dest)?;
-        if preview.read_only {
-            return Err("Pagina in sola lettura.".into());
-        }
-        let upright = self.ui.upright && preview.rotation % 2 == 1;
-        let target = Canvas {
-            origin: Vec2::from(preview.origin),
-            rotation: if self.ui.upright { 0 } else { preview.rotation },
-            rect: drop.sheet,
-            scale: drop.sheet.width() / preview.points[usize::from(upright)],
-        };
-        let matrix = drop.matrix(&target);
-        let (next, moved, widget) = match drop.payload {
-            DropItems::Objects(elements) => {
-                let (data, moved) = self
-                    .engine
-                    .transfer_elements(snapshot, src, dest, &elements, matrix)?;
+        let (next, moved, widget) = match &drop.payload {
+            DropItems::Objects(_) => {
+                let (data, moved) = drop.transfer(&self.engine, snapshot, src, self.ui.upright)?;
                 (data, moved, None)
             }
             DropItems::Signature(index, rect) => {
+                let canvas = |origin, points, rotation| {
+                    drop.target(self.ui.upright, origin, points, rotation)
+                };
+                let cache = &self.ui.page_cache;
+                let target = match cache.view(current, dest) {
+                    Some(v) if !v.read_only => canvas(v.origin.into(), v.points.into(), v.rotation),
+                    Some(_) => return Err("Pagina in sola lettura.".into()),
+                    None => {
+                        let p = cache.reader.preview(&self.engine, snapshot, dest)?;
+                        if p.read_only {
+                            return Err("Pagina in sola lettura.".into());
+                        }
+                        canvas(p.origin, p.points, p.rotation)
+                    }
+                };
                 let field = self
                     .view
                     .as_ref()
-                    .and_then(|v| v.fields.get(index))
+                    .and_then(|v| v.fields.get(*index))
                     .ok_or("Pagina assente.")?;
-                let data =
-                    self.engine
-                        .transfer_signature(snapshot, src, dest, field, target.pdf(rect))?;
+                let data = self.engine.transfer_signature(
+                    snapshot,
+                    src,
+                    dest,
+                    field,
+                    target.pdf(*rect),
+                )?;
                 (data, vec![], Some(field.id))
             }
         };

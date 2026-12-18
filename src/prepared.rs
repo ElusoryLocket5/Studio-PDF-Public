@@ -188,6 +188,10 @@ impl Prepared {
             page,
             indices: indices.to_vec(),
             grouped: false,
+            original_pixels: match indices {
+                [i] => self.pixels(*i),
+                _ => None,
+            },
         })
     }
 

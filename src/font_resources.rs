@@ -68,6 +68,25 @@ fn font(dict: &Dictionary) -> bool {
             .is_ok_and(|v| matches!(v, b"TrueType" | b"Type1" | b"Type0"))
 }
 
+// A structural edit must reject private font aliases in an input file
+// even when the edit does not need a temporary PDFium font table.
+fn check_dict(dict: &Dictionary) -> Result<()> {
+    if dict.has(ORIGINAL) {
+        return Err("Risorsa font temporanea inattesa. Nessuna modifica applicata.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_original(doc: &mut Document) -> Result<()> {
+    if doc.is_encrypted() {
+        return Err("Decifra prima la copia di lavoro dei font protetti.".into());
+    }
+    for object in doc.objects.values_mut() {
+        walk(object, &mut |dict| check_dict(dict))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut doc = crate::pdf_index::load(bytes)?;
     if doc.is_encrypted() {
@@ -83,9 +102,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     let mut count = 0usize;
     for object in doc.objects.values_mut() {
         walk(object, &mut |dict| {
-            if dict.has(ORIGINAL) {
-                return Err("Risorsa font temporanea inattesa. Nessuna modifica applicata.".into());
-            }
+            check_dict(dict)?;
             if !font(dict) || !embedded(&original, dict, 0) {
                 return Ok(());
             }

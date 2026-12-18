@@ -220,6 +220,7 @@ impl Engine {
             page: sel.page,
             indices: sel.indices.clone(),
             grouped: false,
+            original_pixels: None,
         })?;
         if restored
             .pixels()

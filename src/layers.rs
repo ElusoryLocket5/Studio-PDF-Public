@@ -144,7 +144,7 @@ fn fingerprint(doc: &Document, page: ObjectId, mixed: &[Vec<Element>]) -> Result
 
 pub(super) fn may_have_groups(bytes: &[u8]) -> bool {
     crate::pdf_depth::group_hint(bytes, || {
-        bytes.split(|b| *b == b'/').any(|s| s.starts_with(KEY))
+        memchr::memmem::find(bytes, b"/StudioObjectGroups").is_some()
     })
 }
 
@@ -334,6 +334,7 @@ impl Engine {
             page,
             indices: indices.to_vec(),
             grouped: false,
+            original_pixels: None,
         };
         let expanded = self.expand_groups(selection)?;
         if expanded.indices != indices {
@@ -380,6 +381,9 @@ impl Engine {
         }
         drop(page);
         drop(doc);
+        if all.len() != 1 {
+            selection.original_pixels = None;
+        }
         selection.indices = all.into_iter().collect();
         selection.grouped = matched == Some(selection.indices.len());
         Ok(selection)
@@ -641,6 +645,7 @@ impl Engine {
             page: sel.page,
             indices,
             grouped: sel.grouped,
+            original_pixels: None,
         };
         Ok(OrderedObjects {
             snapshot,

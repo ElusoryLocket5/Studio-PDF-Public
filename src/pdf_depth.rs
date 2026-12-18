@@ -31,35 +31,68 @@ struct Input {
     digest: std::cell::OnceCell<[u8; 32]>,
     groups: std::cell::OnceCell<bool>,
 }
-thread_local! {
-    static INPUT: RefCell<Option<Input>> = const { RefCell::new(None) };
+impl Input {
+    fn new(snapshot: &crate::Snapshot) -> Self {
+        Self {
+            data: snapshot.clone(),
+            digest: Default::default(),
+            groups: Default::default(),
+        }
+    }
 }
-fn identical(input: &Input, bytes: &[u8]) -> bool {
-    std::ptr::eq(input.data.as_ref(), bytes)
+
+struct Inputs {
+    source: Input,
+    output: Option<Input>,
+}
+
+impl Inputs {
+    fn matching(&self, bytes: &[u8]) -> Option<&Input> {
+        std::iter::once(&self.source)
+            .chain(&self.output)
+            .find(|v| std::ptr::eq(v.data.as_ref(), bytes))
+    }
+}
+thread_local! {
+    static INPUT: RefCell<Option<Inputs>> = const { RefCell::new(None) };
+}
+
+// The new bytes need their own full validation. Hold on to that allocation
+// only within the command so subsequent checks need not hash it again.
+pub(super) fn track_output(data: &crate::Snapshot) {
+    if data.len() < 16 << 20 {
+        return;
+    }
+    INPUT.with_borrow_mut(|slot| {
+        if let Some(inputs) = slot {
+            if inputs.matching(data).is_none() {
+                inputs.output = Some(Input::new(data));
+            }
+        }
+    });
 }
 pub fn with_snapshot<T>(snapshot: &crate::Snapshot, run: impl FnOnce() -> T) -> T {
     if snapshot.len() < 4 << 20
-        || INPUT.with_borrow(|i| i.as_ref().is_some_and(|s| identical(s, snapshot)))
+        || INPUT.with_borrow(|i| i.as_ref().and_then(|s| s.matching(snapshot)).is_some())
     {
         return run();
     }
-    struct Restore(Option<Input>);
+    struct Restore(Option<Inputs>);
     impl Drop for Restore {
         fn drop(&mut self) {
             INPUT.set(self.0.take());
         }
     }
-    let previous = INPUT.replace(Some(Input {
-        data: snapshot.clone(),
-        digest: Default::default(),
-        groups: Default::default(),
+    let previous = INPUT.replace(Some(Inputs {
+        source: Input::new(snapshot),
+        output: None,
     }));
     let _reset = Restore(previous);
     run()
 }
 pub(super) fn group_hint(bytes: &[u8], scan: impl Fn() -> bool) -> bool {
     INPUT.with_borrow(
-        |state| match state.as_ref().filter(|s| identical(s, bytes)) {
+        |state| match state.as_ref().and_then(|s| s.matching(bytes)) {
             Some(s) => *s.groups.get_or_init(scan),
             None => scan(),
         },
@@ -72,7 +105,7 @@ fn key(bytes: &[u8]) -> Result<([u8; 32], bool)> {
     }
     let digest = || revision::digest(bytes);
     let id = INPUT.with_borrow(
-        |state| match state.as_ref().filter(|s| identical(s, bytes)) {
+        |state| match state.as_ref().and_then(|s| s.matching(bytes)) {
             Some(s) => *s.digest.get_or_init(digest),
             None => digest(),
         },
@@ -931,4 +964,28 @@ fn command_digest_only_matches_the_full_immutable_input() {
         assert_eq!(key(&a).unwrap().0, first);
     });
     INPUT.with_borrow(|i| assert!(i.is_none()));
+}
+
+#[test]
+fn command_separates_replaced_output_from_input_and_subslices() {
+    let a: crate::Snapshot = vec![0; 4 << 20].into();
+    let b: crate::Snapshot = vec![1; 16 << 20].into();
+    let c: crate::Snapshot = vec![2; 16 << 20].into();
+    with_snapshot(&a, || {
+        assert!(group_hint(&a, || true));
+        track_output(&b);
+        let id = key(&b).unwrap().0;
+        assert!(!group_hint(&b, || false));
+        track_output(&b);
+        assert!(!group_hint(&b, || panic!("duplicate scan")));
+        assert!(group_hint(&b[..b.len() - 1], || true));
+        assert!(group_hint(&a, || panic!("lost input")));
+        track_output(&c);
+        assert_ne!(id, key(&c).unwrap().0);
+        assert!(group_hint(&b, || true));
+        assert!(group_hint(&c, || true));
+        assert_eq!(std::sync::Arc::strong_count(&b), 1);
+    });
+    INPUT.with_borrow(|i| assert!(i.is_none()));
+    assert_eq!(std::sync::Arc::strong_count(&c), 1);
 }

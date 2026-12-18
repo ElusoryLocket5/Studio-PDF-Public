@@ -477,6 +477,7 @@ impl Engine {
             page,
             indices: vec![index],
             grouped: false,
+            original_pixels: None,
         };
         self.verify_selection_backdrop(&mut p, &saved, &sel, false)?;
         let saved = lines.follow(self, saved, page)?;

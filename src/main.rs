@@ -56,6 +56,7 @@ mod page_cache;
 mod photo_background;
 mod photo_detail;
 mod photo_editor;
+mod photo_move;
 mod preferences;
 mod review_ui;
 mod rotation_ui;
@@ -411,6 +412,8 @@ impl Document {
 }
 
 struct View {
+    drag_layers: Option<photo_move::Layers>,
+    solo_photo: photo_move::Solo,
     prepared: studio_pdf::Prepared,
     meta_bytes: usize,
     photo_frames: std::collections::BTreeMap<usize, studio_pdf::TextQuad>,
@@ -490,6 +493,10 @@ impl View {
         let texture = ctx.load_texture("Pagina", image, TextureOptions::LINEAR);
         let groups = info.groups;
         let mut view = Self {
+            solo_photo: Default::default(),
+            drag_layers: p
+                .drag_layers
+                .map(|layers| photo_move::Layers::new(ctx, layers)),
             prepared: p.prepared,
             meta_bytes: 0,
             group_targets: info.targets,
@@ -872,6 +879,7 @@ enum EditAt {
 }
 
 struct Studio {
+    photo_move: Option<photo_move::Job>,
     opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
@@ -926,6 +934,7 @@ impl Studio {
         Self {
             #[cfg(unix)]
             instance: None,
+            photo_move: None,
             opening: None,
             session: None,
             session_initialized: false,
@@ -1120,6 +1129,20 @@ impl Studio {
             requested,
         )?;
         let view = View::from_preview(ctx, &self.engine, &data, page, preview);
+        self.commit_view(data, page, view, reader, compact, message);
+        Ok(())
+    }
+
+    fn commit_view(
+        &mut self,
+        data: Snapshot,
+        page: i32,
+        view: View,
+        reader: studio_pdf::worker::PageReader,
+        compact: bool,
+        message: &str,
+    ) {
+        let doc = &mut self.docs[self.active];
         if compact {
             doc.history.apply_move(data, &doc.saved);
         } else {
@@ -1137,23 +1160,30 @@ impl Studio {
         self.selected = None;
         self.edit = None;
         self.status = message.into();
-        Ok(())
     }
 
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        if self.photo_move.is_some() {
+            return self.during_photo_move(ctx, action);
+        }
+        // Dispatch before edit_scope: even waiting for the first structural
+        // preflight must happen off the UI thread.
+        if self.start_photo_move(ctx, &action)? {
+            return Ok(());
+        }
         if let Some(data) = self
             .docs
             .get(self.active)
             .map(|d| d.history.current().clone())
         {
-            let page = matches!(
-                action,
+            let page = match &action {
                 Action::Transform(..)
-                    | Action::GraphicMove(..)
-                    | Action::MoveTogether(..)
-                    | Action::Nudge(..)
-            )
-            .then(|| self.current().page);
+                | Action::GraphicMove(..)
+                | Action::MoveTogether(..)
+                | Action::Nudge(..) => Some(self.current().page),
+                Action::DropOnPage(drop) => drop.object_destination(),
+                _ => None,
+            };
             self.ui
                 .page_cache
                 .reader
@@ -1588,6 +1618,12 @@ impl Studio {
                                 .into();
                     }
                     Kind::Image => {
+                        view.request_photo(
+                            ctx,
+                            &self.docs[self.active],
+                            &self.ui.page_cache.reader,
+                            index,
+                        );
                         self.prepare_image_editor()?;
                         if let Some(editor) = &mut self.ui.image_edit {
                             editor.open = true;
@@ -1718,11 +1754,12 @@ impl Studio {
                 }
                 self.ui.image_editors = locks;
                 if image {
-                    self.selected = Some(self.engine.select_item(
-                        self.current().history.current(),
-                        page,
-                        index,
-                    )?);
+                    let data = self.current().history.current();
+                    let view = self.view.as_ref().unwrap();
+                    self.selected = Some(match view.prepared.selection(data, page, &[index]) {
+                        Some(selection) => selection,
+                        None => self.engine.select_item(data, page, index)?,
+                    });
                     if let Some(e) = &mut editor {
                         e.sync_bounds(self.view.as_ref().unwrap().items[index].bounds);
                     }
@@ -1890,7 +1927,8 @@ impl Studio {
                 return None;
             }
             if i.key_pressed(Key::Escape) {
-                if self.ui.draw.is_empty()
+                if self.photo_move.is_none()
+                    && self.ui.draw.is_empty()
                     && self.edit.is_none()
                     && i.viewport().fullscreen.unwrap_or(false)
                 {
@@ -2433,6 +2471,7 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         if self.session.is_none()
+            || self.photo_move.is_some()
             || self.opening_busy()
             || self.session_restore_pending()
             || self.edit.is_some()
@@ -2487,7 +2526,7 @@ impl Studio {
     }
 
     fn ready_for_update(&mut self) -> bool {
-        if self.opening_busy() {
+        if self.photo_move.is_some() || self.opening_busy() {
             return false;
         }
         if self.ui.photo_editor.is_some() {
@@ -2536,6 +2575,12 @@ impl Studio {
         self.ui.diagnostics.tick(ctx);
         self.initialize_session(ctx);
         self.pause_update_installation();
+        if let Err(e) = self.collect_photo_move(ctx) {
+            self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
+            self.status = e.to_string();
+            self.error = true;
+            self.ui.tip = Some(ctx.input(|i| i.time) + 8.);
+        }
         let classic = self
             .ui
             .classic_visuals
@@ -2581,7 +2626,14 @@ impl Studio {
             self.ui.update_error = Some(self.status.clone());
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+        if let Some(job) = &mut self.photo_move {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                job.close_after = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
         if self.ui.capture.is_none()
+            && self.photo_move.is_none()
             && self.ui.photo_editor.is_none()
             && ctx.input(|i| i.viewport().close_requested())
         {
@@ -2646,7 +2698,11 @@ impl Studio {
             }
         });
         #[cfg(target_os = "macos")]
-        if !self.ui.capture_preferences && !report_active && !self.opening_busy() {
+        if !self.ui.capture_preferences
+            && !report_active
+            && !self.opening_busy()
+            && self.photo_move.is_none()
+        {
             self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
         }
         open_events::enqueue_paths(ctx.input(|i| {
@@ -2659,6 +2715,7 @@ impl Studio {
         self.receive_open_requests(
             ctx,
             !report_active
+                && self.photo_move.is_none()
                 && !opening_at_start
                 && !close_for_update
                 && !close_normally
@@ -2833,6 +2890,15 @@ impl Studio {
         }
         #[cfg(target_os = "macos")]
         sharing::sync(self);
+        // A release and a window-close request can share a frame.
+        if let Some(job) = &mut self.photo_move {
+            if close_normally || close_for_update {
+                job.close_after = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                close_normally = false;
+                close_for_update = false;
+            }
+        }
         if close_normally {
             match self.finish_normal_close(ctx) {
                 Ok(true) => return,

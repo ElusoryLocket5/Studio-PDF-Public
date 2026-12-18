@@ -14,10 +14,12 @@ pub use layers::{LayerOrder, OrderedObjects};
 mod font_resources;
 mod history_step;
 use history_step::Step as HistoryStep;
+mod drag_layers;
 pub mod fonts;
 mod form_text;
 mod graphic_detect;
 mod graphic_render;
+pub use drag_layers::DragLayers;
 mod graphic_stream;
 mod graphics;
 pub mod image_layout;
@@ -87,6 +89,9 @@ pub struct Selection {
     page: i32,
     indices: Vec<usize>,
     grouped: bool,
+    // Only Prepared::selection can supply these, after verifying the exact
+    // immutable snapshot, page and object. Never carry them to a new revision.
+    original_pixels: Option<[u32; 2]>,
 }
 
 impl Selection {
@@ -324,6 +329,8 @@ impl TextQuad {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Preview {
     #[serde(default)]
+    pub drag_layers: Option<DragLayers>,
+    #[serde(default)]
     pub prepared: Prepared,
     #[serde(default)]
     pub photo_frames: std::collections::BTreeMap<usize, TextQuad>,
@@ -541,6 +548,16 @@ impl Engine {
         let mut p = if let Some(mut worker) =
             worker::Session::with_password(self, bytes, Some(cancel), supplied)?
         {
+            if let Some((snapshot, reader)) = reuse {
+                if bytes.len() >= 16 << 20
+                    && supplied.is_none()
+                    && self.1.borrow().is_empty()
+                    && worker.prepare()?
+                {
+                    check()?;
+                    reader.prepare_edits(snapshot);
+                }
+            }
             let first = worker.preview(0, false)?.0;
             check()?;
             if supplied.is_none()
@@ -600,17 +617,7 @@ impl Engine {
         Self::preview_indexed(doc, &pdf_index::Inspection::new(bytes), page)
     }
 
-    fn preview_indexed(
-        doc: &PdfDocument<'_>,
-        source_index: &pdf_index::Inspection<'_>,
-        page: i32,
-    ) -> Result<Preview> {
-        let bytes = source_index.bytes();
-        let pages = doc.pages().len();
-        if !(0..pages).contains(&page) {
-            return Err("Pagina assente.".into());
-        }
-        let p = doc.pages().get(page)?;
+    fn page_dimensions(p: &PdfPage<'_>) -> Result<([f32; 2], u8)> {
         let points = [p.width().value, p.height().value];
         if !points.iter().all(|v| v.is_finite() && *v > 0.) {
             return Err("Dimensioni di pagina non valide.".into());
@@ -623,6 +630,21 @@ impl Engine {
             PdfPageRenderRotation::Degrees180 => 2,
             PdfPageRenderRotation::Degrees270 => 3,
         };
+        Ok((points, rotation))
+    }
+
+    fn preview_indexed(
+        doc: &PdfDocument<'_>,
+        source_index: &pdf_index::Inspection<'_>,
+        page: i32,
+    ) -> Result<Preview> {
+        let bytes = source_index.bytes();
+        let pages = doc.pages().len();
+        if !(0..pages).contains(&page) {
+            return Err("Pagina assente.".into());
+        }
+        let p = doc.pages().get(page)?;
+        let (points, rotation) = Self::page_dimensions(&p)?;
         let area = visible_box(&p);
         let origin = area.map_or([0., 0.], |[x, y, _, _]| [x, y]);
         let protected = !Self::unprotected(doc, bytes);
@@ -749,6 +771,7 @@ impl Engine {
             graphic_detect::detect(&p, &items).unwrap_or_default()
         };
         Ok(Preview {
+            drag_layers: None,
             prepared: Prepared::default(),
             inspection: None,
             photo_frames,
@@ -811,6 +834,7 @@ impl Engine {
             page,
             indices: vec![index],
             grouped: false,
+            original_pixels: None,
         })
     }
 
@@ -901,6 +925,7 @@ impl Engine {
             page,
             indices,
             grouped: false,
+            original_pixels: None,
         })
     }
 
@@ -1176,7 +1201,12 @@ impl Engine {
         let mut photo = source.objects().get(index)?;
         let mut saved = result.objects().get(index)?;
         let pixels = match change {
-            PhotoChange::Move { .. } => photo_size(&photo)?,
+            // The reader already decoded the source image for its size.
+            // Still inspect the serialized image independently below.
+            PhotoChange::Move { .. } => match sel.original_pixels {
+                Some(size) => size,
+                None => photo_size(&photo)?,
+            },
             PhotoChange::Edit { pixels, .. } => pixels,
         };
         if photo.object_type() != saved.object_type()
@@ -1287,14 +1317,23 @@ impl Engine {
             return Ok(());
         }
         let (w, h, reference) = render(&source)?;
-        let (width, height, image) = render(&result)?;
-        if (w, h, reference.len()) != (width, height, image.len())
-            || (reference != image
-                && reference
-                    .iter()
-                    .zip(&image)
-                    .any(|(a, b)| a.abs_diff(*b) > 1))
-        {
+        let matches = |size: [usize; 2], pixels: &[u8]| {
+            size == [w as usize, h as usize]
+                && reference.len() == pixels.len()
+                && (reference == pixels
+                    || reference
+                        .iter()
+                        .zip(pixels)
+                        .all(|(a, b)| a.abs_diff(*b) <= 1))
+        };
+        let same = match worker::staged_pixels(self, after, sel.page, matches)? {
+            Some(same) => same,
+            None => {
+                let (size, rgba) = Self::display_bitmap(&result)?;
+                matches(size, &rgba)
+            }
+        };
+        if !same {
             return Err(
                 "L’aspetto della foto spostata non corrisponde all’anteprima. Modifica annullata."
                     .into(),
@@ -1480,6 +1519,34 @@ mod image_appearance_tests {
                 .unwrap_err();
             assert!(err.to_string().contains("campi del modulo"), "{err}");
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn prepared_photo_size_belongs_only_to_its_original_selection() -> Result<()> {
+        let engine = engine()?;
+        let src = engine.add_image(&engine.blank()?, 0, FROM, &image())?;
+        let doc = engine.open(&src)?;
+        let mut preview = Engine::preview_page(&doc, &src, 0)?;
+        preview.inspection = Some(engine.inspect_page(&src, 0, &preview));
+        let mut hints = Prepared::read(&doc, 0, &preview);
+        assert!(hints.valid(&preview));
+        hints.bind(&src, 0);
+        let mut selection = hints.selection(&src, 0, &[0]).expect("prepared image");
+        assert_eq!(selection.original_pixels, Some([160, 80]));
+        assert!(hints.selection(&src, 1, &[0]).is_none());
+        assert!(hints.selection(&src, 0, &[1]).is_none());
+        let next = engine.transform(&src, &selection, FROM, TO)?;
+        assert!(hints.selection(&next, 0, &[0]).is_none());
+        let fresh = engine.select_item(&next, 0, 0)?;
+        assert_eq!(fresh.original_pixels, None);
+        assert_eq!(engine.selected_image_pixels(&fresh)?, [160, 80]);
+        // A bad hint must fail the independent check of the moved object.
+        selection.original_pixels = Some([80, 160]);
+        assert!(engine
+            .verify_image_appearance(&src, &next, &selection, FROM, TO)
+            .is_err());
         Ok(())
     }
 

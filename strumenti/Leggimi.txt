@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.8.6   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.7   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.7
+
+Nei PDF pesanti puoi trascinare una foto sulla stessa pagina o su quella accanto. L’anteprima segue il puntatore e Studio PDF verifica lo spostamento in background.
+
+Premi Esc per annullare uno spostamento in corso. Se premi Salva durante i controlli, Studio PDF scrive il file solo dopo l’esito positivo.
+
+Le foto sovrapposte hanno anteprime separate. Se l’anteprima non è disponibile, un contorno indica la nuova posizione. Se la verifica fallisce, il documento resta invariato.
 
 NOVITÀ DELLA VERSIONE 2.8.6
 

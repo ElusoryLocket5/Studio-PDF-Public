@@ -565,3 +565,47 @@ fn transfer_single_nested_logo_and_group_without_changing_shared_form() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn single_photo_drop_reads_rotated_target_without_a_cached_preview() -> Result<()> {
+    let (e, src) = sample()?;
+    let mut pdf = Document::load_mem(&src)?;
+    let dest = pdf.get_pages()[&2];
+    let d = pdf.get_dictionary_mut(dest)?;
+    d.set("Rotate", 90);
+    d.set("UserUnit", 2);
+    d.set("CropBox", vec![8.into(), 12.into(), 248.into(), 240.into()]);
+    let data = save(pdf)?;
+    let matrix = [0., 0.5, -0.5, 0., 150., 50.];
+    for index in [1, 2] {
+        let (next, moved) =
+            e.transfer_to_page(&data, 0, 1, &[Item(index)], |origin, size, turns| {
+                assert_eq!(origin, [8., 12.]);
+                assert_eq!(size, [228., 240.]);
+                assert_eq!(turns, 1);
+                matrix
+            })?;
+        let original = e.preview(&data, 1)?;
+        let result = e.preview(&next, 1)?;
+        assert_eq!(moved, vec![Item(original.items.len())]);
+        assert_eq!(result.items.len(), original.items.len() + 1);
+        assert_eq!(result.items[3].font, original.items[3].font);
+        if index == 2 {
+            assert_eq!(result.items.last().unwrap().bounds, [110., 95., 130., 115.]);
+        }
+    }
+    for bad in [[0.; 6], [1., 0., 0., 1., f64::NAN, 0.]] {
+        assert!(e
+            .transfer_to_page(&data, 0, 1, &[Item(2)], |_, _, _| bad)
+            .is_err());
+    }
+    let mut invalid = Document::load_mem(&data)?;
+    invalid
+        .get_dictionary_mut(dest)?
+        .set("StudioPDFOriginalBaseFont", "Foreign");
+    let err = e
+        .transfer_elements(&save(invalid)?, 0, 1, &[Item(2)], matrix)
+        .unwrap_err();
+    assert!(err.to_string().contains("Risorsa font temporanea inattesa"));
+    Ok(())
+}

@@ -64,7 +64,10 @@ pub(crate) fn render(
     configured(page, &config, x, y)
 }
 pub(crate) fn transparent(page: &PdfPage<'_>) -> Result<RgbaImage> {
-    let ([x, y], scale) = fit([page.width().value, page.height().value], 1280, 1280)?;
+    transparent_at(page, 1280)
+}
+pub(crate) fn transparent_at(page: &PdfPage<'_>, side: i32) -> Result<RgbaImage> {
+    let ([x, y], scale) = fit([page.width().value, page.height().value], side, side)?;
     let config = PdfRenderConfig::new()
         .limit_render_image_cache_size(true)
         .scale_page_by_factor(scale)

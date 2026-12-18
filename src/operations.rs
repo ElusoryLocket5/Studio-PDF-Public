@@ -230,10 +230,8 @@ fn units(bytes: &[u8]) -> Vec<f32> {
 }
 
 pub(super) fn inspected_units(source: &crate::pdf_index::Inspection<'_>) -> Vec<f32> {
-    if !source
-        .bytes()
-        .split(|&b| b == b'/')
-        .any(|s| s.starts_with(b"UserUnit") || s.starts_with(b"ObjStm"))
+    if memchr::memmem::find(source.bytes(), b"/UserUnit").is_none()
+        && memchr::memmem::find(source.bytes(), b"/ObjStm").is_none()
     {
         return vec![];
     }
@@ -257,9 +255,11 @@ impl Engine {
     }
     pub(super) fn checked(&self, bytes: Vec<u8>, expected: i32) -> Result<Snapshot> {
         let mut bytes: Snapshot = bytes.into();
+        crate::pdf_depth::track_output(&bytes);
         worker::stage(self, &bytes)?;
         if let Some(restored) = crate::font_resources::restored(&bytes)? {
             bytes = restored.into();
+            crate::pdf_depth::track_output(&bytes);
         }
         let saved = self.open(&bytes)?;
         if saved.pages().len() != expected || expected < 1 {
@@ -557,6 +557,7 @@ impl Engine {
                 page,
                 indices: vec![],
                 grouped: false,
+                original_pixels: None,
             },
         )
     }

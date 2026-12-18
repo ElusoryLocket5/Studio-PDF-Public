@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.7
+
+**English**
+
+- Drag a photo within a large PDF page or onto a neighbouring page. A preview follows the pointer while Studio PDF checks the move in the background.
+- Press Esc to cancel a pending move. If you choose Save while checks are running, Studio PDF waits for them to pass before writing the file.
+- Overlapping photos get separate previews. If a preview is unavailable, an outline shows the proposed position. A failed check leaves the previous version intact.
+
+**Italiano**
+
+- Nei PDF pesanti puoi trascinare una foto sulla stessa pagina o su quella accanto. L’anteprima segue il puntatore e Studio PDF verifica lo spostamento in background.
+- Premi Esc per annullare uno spostamento in corso. Se premi Salva durante i controlli, Studio PDF scrive il file solo dopo l’esito positivo.
+- Le foto sovrapposte hanno anteprime separate. Se l’anteprima non è disponibile, un contorno indica la nuova posizione. Se la verifica fallisce, il documento resta invariato.
+
 ## 2.8.6
 
 **English**

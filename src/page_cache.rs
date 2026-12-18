@@ -10,6 +10,10 @@ const MAX_METADATA: usize = 64 * 1024 * 1024;
 impl View {
     // Measured once, never on a scroll frame. A dense page can stay while
     // many small ones still fit. Include nested clip paths and glyph stops.
+    fn texture_bytes(&self) -> usize {
+        self.texture.byte_size() + self.drag_layers.as_ref().map_or(0, |layers| layers.bytes())
+    }
+
     pub(super) fn page_storage(&self) -> usize {
         fn bytes<T>(v: &Vec<T>) -> usize {
             v.capacity() * size_of::<T>()
@@ -119,8 +123,9 @@ impl Cache {
         self.source = doc.map(|d| (d.id, Arc::downgrade(d.history.current())));
     }
 
-    pub(super) fn remember(&mut self, page: i32, view: View) {
-        let bytes = view.texture.byte_size();
+    pub(super) fn remember(&mut self, page: i32, mut view: View) {
+        view.solo_photo = Default::default();
+        let bytes = view.texture_bytes();
         if view.read_only
             || view.encrypted
             || bytes == 0
@@ -138,7 +143,7 @@ impl Cache {
                 + self
                     .pages
                     .iter()
-                    .map(|(_, v)| v.texture.byte_size())
+                    .map(|(_, v)| v.texture_bytes())
                     .sum::<usize>()
                 > MAX_TEXTURES
         {
@@ -253,7 +258,7 @@ mod tests {
         let bytes = cache
             .pages
             .iter()
-            .map(|(_, v)| v.texture.byte_size())
+            .map(|(_, v)| v.texture_bytes())
             .sum::<usize>();
         assert!(bytes <= MAX_TEXTURES);
         assert_eq!(studio.view.as_ref().unwrap().texture.id(), first);
@@ -294,13 +299,7 @@ mod tests {
             studio.action(&ctx, Action::Page(page))?;
             let saved = &studio.ui.page_cache.pages;
             assert!(saved.len() <= MAX_PAGES);
-            assert!(
-                saved
-                    .iter()
-                    .map(|(_, v)| v.texture.byte_size())
-                    .sum::<usize>()
-                    <= MAX_TEXTURES
-            );
+            assert!(saved.iter().map(|(_, v)| v.texture_bytes()).sum::<usize>() <= MAX_TEXTURES);
         }
         assert!(!studio.ui.page_cache.ready(studio.current(), 0));
         let page = studio.current().page - 1;

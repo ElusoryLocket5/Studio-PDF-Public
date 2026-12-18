@@ -285,6 +285,9 @@ impl Studio {
     }
 
     fn save_with_suffix(&mut self, index: usize, mode: Mode, suffix: &str) -> Result<bool> {
+        if self.photo_move.is_some() {
+            return Err(crate::photo_move::waiting().into());
+        }
         let doc = &self.docs[index];
         let path = match (&doc.path, mode) {
             (Some(p), Mode::Save) => p.clone(),
@@ -322,6 +325,9 @@ impl Studio {
     }
 
     pub(super) fn finish_normal_close(&mut self, ctx: &Context) -> Result<bool> {
+        if self.photo_move.is_some() {
+            return Ok(false);
+        }
         if self.ui.photo_editor.is_some() {
             return Err(
                 crate::language::tr("Applica o annulla l’editor foto prima di chiudere.").into(),

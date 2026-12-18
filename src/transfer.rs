@@ -175,6 +175,11 @@ fn split_forms(
     Ok((resources, transfer))
 }
 
+fn valid_matrix(matrix: [f64; 6]) -> bool {
+    let [a, b, c, d, _, _] = matrix;
+    matrix.iter().all(|v| v.is_finite() && v.abs() < 1e10) && a * d - b * c > 0.
+}
+
 impl Engine {
     /// Matrix maps original PDF points to destination PDF points and includes
     /// the two visible origins, physical unit ratio and any quarter turn.
@@ -186,26 +191,57 @@ impl Engine {
         elements: &[Element],
         matrix: [f64; 6],
     ) -> Result<(Snapshot, Vec<Element>)> {
-        let [a, b, c, d, _, _] = matrix;
-        if from < 0
-            || to < 0
-            || from == to
-            || elements.is_empty()
-            || !matrix.iter().all(|v| v.is_finite() && v.abs() < 1e10)
-            || a * d - b * c <= 0.
-            || !self.allows_replacement(bytes)?
+        if !valid_matrix(matrix) {
+            return Err(INVALID.into());
+        }
+        self.transfer_to_page(bytes, from, to, elements, |_, _, _| matrix)
+    }
+
+    /// The drop needs only the target crop origin, rotated dimensions in points
+    /// and clockwise quarter turns. Read them from the document opened for the
+    /// transfer itself, even when the passive page has left the preview cache.
+    pub fn transfer_to_page(
+        &self,
+        bytes: &Snapshot,
+        from: i32,
+        to: i32,
+        elements: &[Element],
+        placement: impl FnOnce([f32; 2], [f32; 2], u8) -> [f64; 6],
+    ) -> Result<(Snapshot, Vec<Element>)> {
+        if from < 0 || to < 0 || from == to || elements.is_empty() {
+            return Err(INVALID.into());
+        }
+        let source = self.open(bytes)?;
+        if !Self::unprotected(&source, bytes)
+            || !source.permissions().can_extract_text_and_graphics()?
         {
             return Err(INVALID.into());
         }
-        let original = self.editable(bytes)?;
-        if !original.permissions().can_extract_text_and_graphics()? {
-            return Err(INVALID.into());
-        }
+        // Moving a single photo copies its drawing operators. No PDFium text
+        // regeneration is involved, so keep the original embedded fonts.
+        let photo_only = if let [Element::Item(i)] = elements {
+            let page = source.pages().get(from)?;
+            let obj = page.objects().get(*i)?;
+            obj.as_image_object().is_some() || photo_form(&obj)
+        } else {
+            false
+        };
+        let original = if photo_only {
+            source
+        } else {
+            drop(source);
+            self.editable(bytes)?
+        };
         let mut src = original.pages().get(from)?;
         let dest = original.pages().get(to)?;
         let start = dest.objects().len();
         let bounds = visible_box(&src).ok_or(INVALID)?;
-        visible_box(&dest).ok_or(INVALID)?;
+        let [x, y, _, _] = visible_box(&dest).ok_or(INVALID)?;
+        let (points, rotation) = Self::page_dimensions(&dest)?;
+        let matrix = placement([x, y], points, rotation);
+        if !valid_matrix(matrix) {
+            return Err(INVALID.into());
+        }
         let groups = self.element_groups(bytes, from)?;
         if elements.len() > 1 {
             layers::validate_complete_groups(&groups, elements)?;
@@ -293,9 +329,13 @@ impl Engine {
             page: from,
             indices: ids.iter().copied().collect(),
             grouped: false,
+            original_pixels: None,
         };
         let kinds = text_stream::kinds(&src);
         let mut pdf = pdf_index::load(bytes)?;
+        if photo_only {
+            font_resources::check_original(&mut pdf)?;
+        }
         let old = structure::page_id(&pdf, from)?;
         let new = structure::page_id(&pdf, to)?;
         let pages = pdf.get_pages();
@@ -306,6 +346,7 @@ impl Engine {
             snapshot: bytes.clone(),
             page: from,
             grouped: false,
+            original_pixels: None,
             indices: sel
                 .indices
                 .iter()
@@ -345,6 +386,7 @@ impl Engine {
                 page: to,
                 indices: (start..start + sel.count()).collect(),
                 grouped: false,
+                original_pixels: None,
             };
             for (pos, &i) in sel.indices.iter().enumerate() {
                 let original = src.objects().get(i)?;
