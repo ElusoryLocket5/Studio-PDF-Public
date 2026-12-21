@@ -1,18 +1,20 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.7</title><pubDate>Fri, 18 Dec 2026 00:56:45 GMT</pubDate><description>Studio PDF 2.8.7 · Build 79
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.8</title><pubDate>Mon, 21 Dec 2026 14:06:02 GMT</pubDate><description>Studio PDF 2.8.8 · Build 80
 
 English
 
-- Drag a photo within a large PDF page or onto a neighbouring page. A preview follows the pointer while Studio PDF checks the move in the background.
-- Press Esc to cancel a pending move. If you choose Save while checks are running, Studio PDF waits for them to pass before writing the file.
-- Overlapping photos get separate previews. If a preview is unavailable, an outline shows the proposed position. A failed check leaves the previous version intact.
+- Grab a photo again immediately after dropping it, including on a neighbouring page in a large PDF.
+- The arrow keys and alignment guides use the position on screen. Hold Option to move freely.
+- Rapid adjustments to one photo are combined. Save waits for the final position to pass the document checks.
+- Opening from a disk image also works through macOS temporary folder aliases.
 
 Italiano
 
-- Nei PDF pesanti puoi trascinare una foto sulla stessa pagina o su quella accanto. L’anteprima segue il puntatore e Studio PDF verifica lo spostamento in background.
-- Premi Esc per annullare uno spostamento in corso. Se premi Salva durante i controlli, Studio PDF scrive il file solo dopo l’esito positivo.
-- Le foto sovrapposte hanno anteprime separate. Se l’anteprima non è disponibile, un contorno indica la nuova posizione. Se la verifica fallisce, il documento resta invariato.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7-aggiornamento.zip" length="35370295" type="application/octet-stream" sparkle:version="79" sparkle:shortVersionString="2.8.7" sparkle:edSignature="qy9COvKuVBRTjwwEg6uJjBUqQTd/F5CgKv+quGl9PlpCaHle9R4N1O/J8nL5ZbqkyFb0oGO0g/uHUf9S3cu0BA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: IWM9MSS3q8XG0j8doQVVKLqrp3gvctKd9APhXc5+aMrBPAoHAzaB8jBwtlAq8b8bRiOsXum+2A/evBRW1HEJCg==
-length: 2184
+- Nei PDF pesanti puoi riprendere una foto appena la lasci, anche sulla pagina accanto.
+- Frecce e guide di allineamento seguono la posizione visibile. Tieni premuto Opzione per spostare liberamente la foto.
+- Le correzioni ravvicinate sulla stessa foto si possono annullare insieme. Salva attende i controlli sulla posizione definitiva.
+- Il lettore si avvia anche dai dischi di installazione montati tramite i percorsi temporanei di macOS.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-aggiornamento.zip" length="35392798" type="application/octet-stream" sparkle:version="80" sparkle:shortVersionString="2.8.8" sparkle:edSignature="hFeZbrbOmdIJsCaA8QSAO4/joE+QmrTNdKQ/n+cW86/r3b+Vv94+/IW0k9AEgWCSTNa8v0r4ziTtmfMoE6kaCg==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 7tAV58nrzc/uB4wmdru40Ys9nP+2knir06S/Urz9ji3LgIiY0DN5m7PBO8gC7XOBNYyGgWHV9DJN/uVnSIW6DQ==
+length: 2062
 -->
