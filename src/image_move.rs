@@ -5,6 +5,7 @@ use lopdf::{Document, Object, ObjectId, Stream};
 use std::ops::Range;
 
 pub(crate) mod cache;
+pub(crate) mod snapshot;
 
 const UNSAFE: &str = "Impossibile isolare questa foto in sicurezza. Documento invariato.";
 
@@ -185,7 +186,7 @@ impl PageDraw {
         })
     }
 
-    fn read(
+    pub(super) fn read(
         ids: Vec<ObjectId>,
         ordinal: usize,
         count: usize,
@@ -296,8 +297,8 @@ impl Engine {
         sel: &Selection,
         from: [f32; 4],
         to: [f32; 4],
-        p: &PdfPage<'_>,
-        pages: i32,
+        p: &mut PdfPage<'_>,
+        (pages, background): (i32, Option<image::RgbaImage>),
     ) -> Result<Snapshot> {
         let &[index] = sel.indices() else {
             return Err(UNSAFE.into());
@@ -355,11 +356,17 @@ impl Engine {
 
         // A hit supplies only the input to the same drawing and validation
         // path. Never use a partial index when detaching clips or rewriting.
-        let cache = (detach.is_none() && bytes.len() >= 16 << 20)
+        let prepared = detach
+            .is_none()
+            .then(|| pdf_depth::append::page(bytes, sel.page))
+            .flatten();
+        let cache = (prepared.is_none() && detach.is_none() && bytes.len() >= 16 << 20)
             .then(|| crate::pdf_depth::photo_index(bytes))
             .flatten();
-        let next = if let Some((mut delta, page, streams)) =
-            cache.as_ref().and_then(|c| c.page(sel.page))
+        let next = if let Some((mut delta, page, streams)) = prepared
+            .as_ref()
+            .map(|(d, p)| (d.clone(), p.id, p.streams.as_slice()))
+            .or_else(|| cache.as_ref().and_then(|c| c.page(sel.page)))
         {
             let ids = streams.iter().map(|(id, _)| *id).collect();
             let mut target =
@@ -374,7 +381,7 @@ impl Engine {
                 target.data,
                 source,
             )?;
-            self.append_page(bytes, delta, pages)?
+            self.append_photo(bytes, delta, pages)?
         } else {
             // Clone only the affected stream. Other pages can use the very same
             // image, content stream or indirect /Contents array.
@@ -408,8 +415,14 @@ impl Engine {
             }
         };
         let next = self.carry_groups(bytes, next, sel.page, None)?;
-        self.verify_transform_geometry(bytes, &next, sel, from, to)?;
-        self.verify_image_appearance(bytes, &next, sel, from, to)?;
+        self.verify_photo_pages(
+            p,
+            pages,
+            &next,
+            sel,
+            PhotoChange::Move { from, to },
+            background,
+        )?;
         Ok(next)
     }
 }
@@ -476,14 +489,25 @@ mod tests {
         std::thread::spawn(move || bg.prepare(&input))
             .join()
             .unwrap();
-        let changed = checks.scope(|| -> Result<_> {
-            assert!(crate::pdf_depth::photo_index(&source)
-                .and_then(|i| i.page(0).map(|p| p.1))
-                .is_some());
-            let next = engine.transform(&source, &selected, bounds, wanted)?;
-            assert!(crate::pdf_depth::photo_index(&next).is_some());
-            assert!(crate::pdf_depth::photo_index(&source).is_none());
-            Ok(next)
+        let changed = checks.scope(|| {
+            crate::with_snapshot(&source, || -> Result<_> {
+                assert!(pdf_depth::append::page(&source, 0).is_some());
+                let copy: Snapshot = source.as_ref().into();
+                assert!(pdf_depth::append::page(&copy, 0).is_none());
+                assert!(pdf_depth::append::page(&source[1..], 0).is_none());
+                let next = engine.transform(&source, &selected, bounds, wanted)?;
+                assert!(pdf_depth::append::page(&next, 0).is_some());
+                assert!(pdf_depth::append::page(&source, 0).is_none());
+                assert!(pdf_depth::append::extension(&source, &next));
+                assert!(!pdf_depth::append::extension(&copy, &next));
+                let mut h = History::new(source.clone());
+                h.apply_move(next.clone(), &source);
+                assert!(h.undo());
+                assert_eq!(h.current(), &source);
+                assert!(h.redo());
+                assert_eq!(h.current(), &next);
+                Ok(next)
+            })
         })?;
         assert!(changed.as_ref() == reference.as_ref());
         assert!(changed.starts_with(&source));

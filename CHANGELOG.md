@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 3.0.3
+
+**English**
+
+- Moving photos within a page or across pages in large PDFs is faster. Studio PDF reuses data from the verified document and checks the edited pages before applying the move.
+- When you drop a photo onto a blank page, a first preview can appear while the full-resolution image loads. The PDF retains the original image data.
+- Selection outlines now follow the edges of the photo with square corners, even while dragging.
+
+**Italiano**
+
+- Spostare le foto nei PDF pesanti è più veloce, anche tra pagine diverse. Studio PDF riutilizza i dati già verificati e controlla le pagine interessate prima di applicare lo spostamento.
+- Quando trascini una foto su una pagina vuota, puoi già vederla mentre si completa la visualizzazione a piena risoluzione. Il PDF conserva i dati originali della foto.
+- Il contorno della selezione segue i bordi della foto con angoli retti anche durante il trascinamento.
+
 ## 3.0.2
 
 **English**

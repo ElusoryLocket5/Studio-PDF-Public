@@ -73,8 +73,24 @@ impl<'a> Inspection<'a> {
         self.bytes
     }
 
+    pub(crate) fn has_deferred(&self) -> bool {
+        let doc = self.deferred.take();
+        let ready = doc.is_some();
+        self.deferred.set(doc);
+        ready
+    }
+
+    pub(crate) fn take_deferred(&self) -> Option<Document> {
+        self.deferred
+            .take()
+            .and_then(|(doc, input)| std::ptr::eq(self.bytes, input).then_some(doc))
+    }
+    pub(crate) fn resume(&self, doc: Document) {
+        self.deferred.set(Some((doc, self.bytes)));
+    }
+
     pub(super) fn prepare(&self) -> crate::Result<()> {
-        if self.bytes.len() >= 16 << 20 {
+        if self.bytes.len() >= 16 << 20 && !self.has_deferred() {
             if let Some(index) = crate::pdf_depth::validated_index(self.bytes, None)? {
                 self.deferred.set(Some(index));
             }
@@ -446,6 +462,15 @@ mod tests {
         assert!(std::ptr::eq(input, bytes.as_slice()));
         let index = doc.get_object(data)? as *const _;
         cache.deferred.set(Some((doc, input)));
+        // A live index survives prepare, whereas a restored copy gets its own
+        // deferred streams even when the file digest was already checked.
+        cache.prepare()?;
+        let restored = bytes.clone();
+        let other = Inspection::new(&restored);
+        other.prepare()?;
+        let (second, backing) = other.deferred.take().ok_or("missing restored index")?;
+        assert!(std::ptr::eq(backing, restored.as_slice()));
+        assert!(!std::ptr::eq(index, second.get_object(data)?));
         cache.with_document(Some(0), |d| {
             assert!(std::ptr::eq(index, d.get_object(data)?));
             assert!(d.get_object(data)?.as_stream()?.content.is_empty());

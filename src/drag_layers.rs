@@ -17,6 +17,25 @@ pub struct DragLayers {
 }
 
 impl DragLayers {
+    /// Temporary display only. Both surfaces share a size and the lower
+    /// layer is opaque. Never use these pixels to verify or serialize a PDF.
+    pub(crate) fn composite(&self) -> Vec<u8> {
+        let mut frame = self.below.clone();
+        for (dst, src) in frame
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.photos.as_chunks::<4>().0)
+        {
+            let a = u32::from(src[3]);
+            for i in 0..3 {
+                dst[i] =
+                    ((u32::from(src[i]) * a + u32::from(dst[i]) * (255 - a) + 127) / 255) as u8;
+            }
+        }
+        frame
+    }
+
     pub(crate) fn length(&self, items: &[Item]) -> Option<usize> {
         if self.indices.is_empty()
             || self.indices.len() > MAX_IMAGES
@@ -143,6 +162,21 @@ impl DragLayers {
 mod tests {
     use super::*;
     #[test]
+    fn temporary_photo_frame_keeps_clear_and_translucent_pixels() {
+        let layers = DragLayers {
+            indices: vec![0],
+            size: [3, 1],
+            below: vec![255; 12],
+            photos: vec![17, 30, 0, 0, 255, 0, 0, 128, 0, 12, 72, 255],
+        };
+        assert_eq!(
+            layers.composite(),
+            [255, 255, 255, 255, 255, 127, 127, 255, 0, 12, 72, 255]
+        );
+        assert_eq!(layers.below, [255; 12]);
+    }
+
+    #[test]
     fn rejects_invalid_frames_before_allocation() {
         for size in [[0, 1], [769, 1], [1, 769], [usize::MAX, usize::MAX]] {
             assert!(DragLayers::frame_size(size).is_none());
@@ -164,9 +198,22 @@ mod tests {
         };
         let blank = e.blank()?;
         let first = e.add_image(&blank, 0, [100., 300., 300., 400.], &image([255, 0, 0]))?;
+        let first_doc = e.open(&first)?;
+        let info = pdf_index::Inspection::new(&first);
+        let frame = Engine::preview_indexed(&first_doc, &info, 0, true)?;
+        assert!(frame.size.iter().all(|n| *n <= SIDE as usize));
+        assert_eq!(frame.drag_layers.as_ref().unwrap().composite(), frame.rgba);
+        let detail = Engine::preview_indexed(&first_doc, &info, 0, false)?;
+        assert!(detail.size.iter().any(|n| *n > SIDE as usize));
+        assert_eq!(detail.items[0].bounds, frame.items[0].bounds);
+        assert_eq!(detail.points, frame.points);
+        drop(first_doc);
         let bytes = e.add_image(&first, 0, [200., 310., 360., 390.], &image([0, 0, 255]))?;
         let preview = e.preview(&bytes, 0)?;
         let doc = e.open(&bytes)?;
+        let complex = Engine::preview_indexed(&doc, &pdf_index::Inspection::new(&bytes), 0, true)?;
+        assert_eq!(complex.size, preview.size);
+        assert!(complex.rgba == preview.rgba);
         let before = Engine::render_open_page(&doc, 0, 600)?;
         let common = DragLayers::prepare(&doc, 0, &preview).unwrap();
         assert_eq!(common.indices, [0]);

@@ -77,6 +77,25 @@ fn check_dict(dict: &Dictionary) -> Result<()> {
     Ok(())
 }
 
+// Incremental photo edits never call the font alias writer. Check the
+// unchanged prefix once, then every dictionary read back from each suffix.
+pub(crate) fn clean_for_append(doc: &mut Document) -> Result<()> {
+    for object in doc.objects.values_mut() {
+        walk(object, &mut |dict| {
+            check_dict(dict)?;
+            if dict
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name.windows(SUFFIX.len()).any(|part| part == SUFFIX))
+            {
+                return Err("Identità del font temporaneo non verificabile.".into());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_original(doc: &mut Document) -> Result<()> {
     if doc.is_encrypted() {
         return Err("Decifra prima la copia di lavoro dei font protetti.".into());

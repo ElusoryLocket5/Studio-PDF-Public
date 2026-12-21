@@ -90,7 +90,7 @@ impl Job {
             if let Some(work) = self.work.as_ref() {
                 work.cancel.store(true, Ordering::Release);
             }
-            self.ready_at = Instant::now() + QUIET_TIME;
+            self.ready_at = Instant::now();
         } else if let Some(p) = self.queue.iter_mut().find(|p| p.index == index) {
             p.dest = dest;
             p.target = target;
@@ -381,9 +381,9 @@ impl Job {
                 if i == selected || layers.is_none() {
                     p.rect_stroke(
                         to,
-                        1,
+                        0,
                         Stroke::new(1.5_f32, appearance::accent(p.ctx())),
-                        StrokeKind::Outside,
+                        StrokeKind::Inside,
                     );
                 }
             }
@@ -405,7 +405,7 @@ impl Job {
             if let Some(rect) = rect {
                 p.rect_stroke(
                     rect,
-                    1,
+                    0,
                     Stroke::new(1.5_f32, appearance::accent(p.ctx())),
                     StrokeKind::Inside,
                 );

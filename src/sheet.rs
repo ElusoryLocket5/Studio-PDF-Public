@@ -119,7 +119,7 @@ fn handle_at(r: Rect, pos: Pos2) -> Option<usize> {
     if core.contains(pos) {
         return None;
     }
-    handles(r.expand(3.))
+    handles(r)
         .into_iter()
         .enumerate()
         .map(|(i, point)| (i, point.distance_sq(pos)))
@@ -181,32 +181,14 @@ impl PagePress {
 // La texture del foglio include sfondi, annotazioni e campi. Un ritaglio
 // trascinerebbe anche quelli nell'anteprima. Si anima solo la sagoma,
 // senza interpolare la posizione del puntatore o rileggere il PDF.
+// The selection is a measuring aid, not a glass control. Keep the
+// stroke inside the exact projected bounds at every animation frame.
 fn drag_outline(p: &Painter, r: Rect, lift: Option<f32>) {
-    let Some(t) = lift else {
-        p.rect_stroke(r, 1, Stroke::new(1.5_f32, BLUE), StrokeKind::Outside);
-        return;
-    };
-    let radius = (4. + t * 7.).min(r.width().min(r.height()) * 0.25);
-    let corner = CornerRadius::same(radius.round() as u8);
-    p.add(
-        epaint::Shadow {
-            offset: [0, (1. + 4. * t) as i8],
-            blur: (3. + 11. * t) as u8,
-            spread: 0,
-            color: Color32::from_black_alpha((8. + 20. * t) as u8),
-        }
-        .as_shape(r, corner),
-    );
     let edge = appearance::accent(p.ctx());
-    let tint = edge.gamma_multiply((12. + t * 21.) / 255.);
-    p.rect(
-        r,
-        corner,
-        tint,
-        Stroke::new(1.5_f32, edge),
-        StrokeKind::Outside,
-    );
-    appearance::glass_edge(p, r, radius);
+    if let Some(t) = lift {
+        p.rect_filled(r, 0, edge.gamma_multiply((12. + t * 21.) / 255.));
+    }
+    p.rect_stroke(r, 0, Stroke::new(1.5_f32, edge), StrokeKind::Inside);
 }
 
 // Molte cornici sovrapposte coprirebbero il disegno. Mantieni la sola
@@ -1117,7 +1099,7 @@ impl Studio {
                         return;
                     }
                 }
-                p.rect_stroke(bounds, 1, Stroke::new(1_f32, SLATE), StrokeKind::Outside);
+                p.rect_stroke(bounds, 0, Stroke::new(1_f32, SLATE), StrokeKind::Inside);
             };
             if let Some(group) = self
                 .selected
@@ -1134,10 +1116,10 @@ impl Studio {
                 }
             }
             for bounds in rows.values() {
-                p.rect_stroke(*bounds, 1, Stroke::new(1_f32, SLATE), StrokeKind::Outside);
+                p.rect_stroke(*bounds, 0, Stroke::new(1_f32, SLATE), StrokeKind::Inside);
             }
-            let border = r.expand(3.);
-            p.rect_stroke(border, 1, Stroke::new(1_f32, BLUE), StrokeKind::Outside);
+            let border = r;
+            p.rect_stroke(border, 0, Stroke::new(1_f32, BLUE), StrokeKind::Inside);
             if !size_locked && mix.is_empty() && !partial {
                 for xy in handles(border) {
                     p.circle(xy, 3., WHITE, Stroke::new(1_f32, BLUE));
@@ -1819,9 +1801,9 @@ impl Studio {
                                 if let Some(r) = view.element_rect(element, &canvas) {
                                     p.rect_stroke(
                                         r.translate(shift),
-                                        1,
+                                        0,
                                         Stroke::new(1_f32, SLATE),
-                                        StrokeKind::Outside,
+                                        StrokeKind::Inside,
                                     );
                                 }
                             }
@@ -2182,7 +2164,14 @@ fn il_sollevamento_cambia_solo_la_sagoma_e_rispetta_riduci_movimento() {
         assert!(output
             .shapes
             .iter()
-            .any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == to)));
+            .any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == to && r.stroke_kind==StrokeKind::Inside && r.stroke.width>0.)));
+        for s in &output.shapes {
+            if let Shape::Rect(r) = &s.shape {
+                assert_eq!(r.rect, to);
+                assert_eq!(r.corner_radius, CornerRadius::ZERO);
+                assert_eq!(r.blur_width, 0.);
+            }
+        }
         assert!(!output
             .shapes
             .iter()
@@ -2208,7 +2197,7 @@ fn il_centro_di_un_simbolo_piccolo_resta_trascinabile() {
             drag_to(r, press, press + delta, Some(1.), false),
             Some(r.translate(delta))
         );
-        for (i, pos) in handles(r.expand(3.)).iter().enumerate() {
+        for (i, pos) in handles(r).iter().enumerate() {
             assert_eq!(handle_at(r, *pos), Some(i));
         }
     }
@@ -2353,15 +2342,17 @@ impl PageDrop {
         data: &Snapshot,
         src: i32,
         upright: bool,
+        warm: Option<studio_pdf::worker::PhotoSource<'_>>,
     ) -> Result<(Snapshot, Vec<Element>)> {
         let DropItems::Objects(elements) = &self.payload else {
             return Err("Selezione assente.".into());
         };
-        engine.transfer_to_page(
+        engine.transfer_prepared(
             data,
             src,
             self.page,
             elements,
+            warm,
             |origin, points, rotation| self.matrix(&self.target(upright, origin, points, rotation)),
         )
     }
@@ -2391,7 +2382,8 @@ impl Studio {
         }
         let (next, moved, widget) = match &drop.payload {
             DropItems::Objects(_) => {
-                let (data, moved) = drop.transfer(&self.engine, snapshot, src, self.ui.upright)?;
+                let (data, moved) =
+                    drop.transfer(&self.engine, snapshot, src, self.ui.upright, None)?;
                 (data, moved, None)
             }
             DropItems::Signature(index, rect) => {

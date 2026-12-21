@@ -31,7 +31,12 @@ impl Step {
         }
         let mut changed = Vec::new();
         let mut size = 0;
-        for offset in (0..longer).step_by(BLOCK) {
+        let first = if crate::pdf_depth::append::extension(&previous, current) {
+            target / BLOCK * BLOCK
+        } else {
+            0
+        };
+        for offset in (first..longer).step_by(BLOCK) {
             let end = (offset + BLOCK).min(longer);
             let block = |data: &Snapshot| offset.min(data.len())..end.min(data.len());
             let left = &previous[block(&previous)];

@@ -208,6 +208,18 @@ impl Engine {
         elements: &[Element],
         placement: impl FnOnce([f32; 2], [f32; 2], u8) -> [f64; 6],
     ) -> Result<(Snapshot, Vec<Element>)> {
+        self.transfer_prepared(bytes, from, to, elements, None, placement)
+    }
+
+    pub fn transfer_prepared(
+        &self,
+        bytes: &Snapshot,
+        from: i32,
+        to: i32,
+        elements: &[Element],
+        warm: Option<worker::PhotoSource<'_>>,
+        placement: impl FnOnce([f32; 2], [f32; 2], u8) -> [f64; 6],
+    ) -> Result<(Snapshot, Vec<Element>)> {
         if from < 0 || to < 0 || from == to || elements.is_empty() {
             return Err(INVALID.into());
         }
@@ -233,7 +245,7 @@ impl Engine {
             self.editable(bytes)?
         };
         let mut src = original.pages().get(from)?;
-        let dest = original.pages().get(to)?;
+        let mut dest = original.pages().get(to)?;
         let start = dest.objects().len();
         let bounds = visible_box(&src).ok_or(INVALID)?;
         let [x, y, _, _] = visible_box(&dest).ok_or(INVALID)?;
@@ -332,16 +344,26 @@ impl Engine {
             original_pixels: None,
         };
         let kinds = text_stream::kinds(&src);
-        let mut pdf = pdf_index::load(bytes)?;
-        if photo_only {
-            font_resources::check_original(&mut pdf)?;
-        }
-        let old = structure::page_id(&pdf, from)?;
-        let new = structure::page_id(&pdf, to)?;
-        let pages = pdf.get_pages();
-        if old == new || pages.values().filter(|&&id| id == old || id == new).count() != 2 {
-            return Err(INVALID.into());
-        }
+        let prepared = photo_only
+            .then(|| pdf_depth::append::spread(bytes, from, to))
+            .flatten();
+        let incremental = prepared.is_some();
+        let (mut pdf, old, new) = if let Some(spread) = prepared {
+            spread
+        } else {
+            let mut pdf = pdf_index::load(bytes)?;
+            if photo_only {
+                font_resources::check_original(&mut pdf)?;
+            }
+            let old = structure::page_id(&pdf, from)?;
+            let new = structure::page_id(&pdf, to)?;
+            let pages = pdf.get_pages();
+            if old == new || pages.values().filter(|&&id| id == old || id == new).count() != 2 {
+                return Err(INVALID.into());
+            }
+            (pdf, old, new)
+        };
+        let last = pdf.max_id;
         let removed = Selection {
             snapshot: bytes.clone(),
             page: from,
@@ -371,15 +393,29 @@ impl Engine {
             })?;
         }
         append(&mut pdf, new, &resources, &transfer, matrix)?;
-        let next = self.write_structured(pdf, original.pages().len())?;
+        let next = if incremental {
+            pdf.objects
+                .retain(|&id, _| id == old || id == new || id.0 > last);
+            self.append_photo(bytes, pdf, original.pages().len())?
+        } else {
+            self.write_structured(pdf, original.pages().len())?
+        };
         // Both page backgrounds must be identical after hiding the transferred
         // objects. No save, history mutation or clipboard operation on failure.
         for g in partial.values() {
             graphic_render::hidden(&mut src, g)?;
         }
-        self.verify_selection_backdrop(&mut src, &next, &removed, true)?;
         {
             let checked = self.open(&next)?;
+            if checked.pages().len() != original.pages().len() {
+                return Err(INVALID.into());
+            }
+            let mut emptied = checked.pages().get(from)?;
+            let background = warm
+                .filter(|_| photo_only && partial.is_empty())
+                .and_then(|prepared| prepared.backdrop(&removed));
+            Self::verify_loaded_backdrop(&mut src, &mut emptied, &removed, true, background)?;
+            drop(emptied);
             let mut placed = checked.pages().get(to)?;
             let added = Selection {
                 snapshot: next.clone(),
@@ -407,10 +443,14 @@ impl Engine {
                     }
                 }
             }
-            self.verify_selection_backdrop(&mut placed, bytes, &added, true)?;
+            Self::verify_loaded_backdrop(&mut placed, &mut dest, &added, true, None)?;
         }
         let next = lines.removed(self, next, from)?;
-        let next = self.copy_line_marks(&sel, next, to, start)?;
+        let next = if photo_only && lines.is_empty() {
+            next
+        } else {
+            self.copy_line_marks(&sel, next, to, start)?
+        };
         self.transfer_groups(&sel, next, to, start, elements, &partial)
     }
 }

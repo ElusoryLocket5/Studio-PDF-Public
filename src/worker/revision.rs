@@ -4,8 +4,8 @@ use super::*;
 use std::cell::RefCell;
 
 enum Stage {
-    Ready(PageReader, Weak<[u8]>, i32),
-    Waiting(Weak<[u8]>, i32, Session<'static>, bool),
+    Ready(PageReader, Weak<[u8]>, i32, Option<i32>),
+    Waiting(Weak<[u8]>, i32, Incoming),
     Rendered(Weak<[u8]>, i32, Session<'static>, Box<Preview>),
 }
 thread_local! {
@@ -18,6 +18,16 @@ impl PageReader {
     }
 
     pub fn edit_scope<T>(&self, bytes: &Snapshot, page: Option<i32>, f: impl FnOnce() -> T) -> T {
+        self.photo_scope(bytes, page, None, f)
+    }
+
+    pub fn photo_scope<T>(
+        &self,
+        bytes: &Snapshot,
+        page: Option<i32>,
+        source: Option<i32>,
+        f: impl FnOnce() -> T,
+    ) -> T {
         struct Reset(Option<Stage>);
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -27,7 +37,12 @@ impl PageReader {
         }
         let _reset = page.filter(|_| bytes.len() >= 16 << 20).map(|p| {
             self.finish_preparation(bytes);
-            Reset(STAGE.replace(Some(Stage::Ready(self.clone(), Arc::downgrade(bytes), p))))
+            Reset(STAGE.replace(Some(Stage::Ready(
+                self.clone(),
+                Arc::downgrade(bytes),
+                p,
+                source.filter(|&src| src != p),
+            ))))
         });
         self.1.scope(|| crate::with_snapshot(bytes, f))
     }
@@ -48,12 +63,43 @@ impl PageReader {
         next: &Snapshot,
         requested: i32,
     ) -> Result<(Self, Preview, i32)> {
+        self.finish_edit(engine, before, next, requested, false)
+    }
+
+    /// Undo and Redo only restore revisions already accepted by this document.
+    /// Rebuild the edit index in parallel with the isolated reader, as at open.
+    pub fn restore_revision(
+        &self,
+        engine: &Engine,
+        before: &Snapshot,
+        next: &Snapshot,
+        requested: i32,
+    ) -> Result<(Self, Preview, i32)> {
+        self.finish_edit(engine, before, next, requested, true)
+    }
+
+    fn finish_edit(
+        &self,
+        engine: &Engine,
+        before: &Snapshot,
+        next: &Snapshot,
+        requested: i32,
+        restored: bool,
+    ) -> Result<(Self, Preview, i32)> {
         let reader = Self(Default::default(), self.1.clone());
         let eligible = eligible(engine, next);
+        if eligible && restored {
+            reader.prepare_edits(next);
+        }
         let stage = STAGE.take();
         if let Some(job) = stage.filter(|j| j.matches(next, requested)) {
             if eligible {
-                let (session, mut preview, page) = job.finish(engine, next)?;
+                let (session, mut preview, page, other) = job.finish(engine, next)?;
+                if let Some((source, frame)) = other {
+                    if let Ok(mut pool) = reader.0.lock() {
+                        pool.transferred = Some((Arc::downgrade(next), source, frame));
+                    }
+                }
                 preview.prepared.bind(next, page);
                 reader.park(next, session);
                 return Ok((reader, preview, page));
@@ -76,17 +122,35 @@ fn eligible(engine: &Engine, data: &Snapshot) -> bool {
 // marks or group metadata can produce a *different* final allocation. Such
 // a response is discarded and the final bytes are rendered normally.
 pub(crate) fn stage(engine: &Engine, data: &Snapshot) -> Result<()> {
+    stage_append(engine, &[], data)
+}
+
+pub(crate) fn stage_append(engine: &Engine, parent: &[u8], data: &Snapshot) -> Result<()> {
     if !eligible(engine, data) {
         return Ok(());
     }
     STAGE.with_borrow_mut(|slot| {
-        let Some(Stage::Ready(reader, old, page)) = slot else {
+        let Some(Stage::Ready(reader, old, page, source)) = slot else {
             return Ok(());
         };
         let Some(before) = old.upgrade() else {
             return Ok(());
         };
-        let (mut session, reused) = match reader.handoff(&before, data)? {
+        let reuse = if std::ptr::eq(parent, before.as_ref())
+            && data.len() > parent.len()
+            && data.len() - parent.len() <= crate::pdf_depth::append::MAX_PATCH
+        {
+            if let Some(mut session) = reader.take(&before) {
+                session.send(&serde_json::to_vec(&Request::Append(parent.len()))?)?;
+                session.send(&data[parent.len()..])?;
+                Some(session)
+            } else {
+                None
+            }
+        } else {
+            reader.handoff(&before, data)?
+        };
+        let (mut session, reused) = match reuse {
             Some(active) => (active, true),
             None => {
                 let Some(fresh) = Session::start(engine, data, None)? else {
@@ -95,8 +159,20 @@ pub(crate) fn stage(engine: &Engine, data: &Snapshot) -> Result<()> {
                 (fresh, false)
             }
         };
-        session.send(&serde_json::to_vec(&Request::Preview(*page, true))?)?;
-        *slot = Some(Stage::Waiting(Arc::downgrade(data), *page, session, reused));
+        session.send(&serde_json::to_vec(&Request::Preview(
+            *page,
+            true,
+            if source.is_some() && !parent.is_empty() {
+                Frame::PhotoDrop
+            } else {
+                Frame::Full
+            },
+        ))?)?;
+        *slot = Some(Stage::Waiting(
+            Arc::downgrade(data),
+            *page,
+            Incoming::start(session, *page, *source, reused)?,
+        ));
         Ok(())
     })
 }
@@ -111,32 +187,107 @@ impl Stage {
         }
     }
 
-    fn finish(self, engine: &Engine, next: &[u8]) -> Result<(Session<'static>, Preview, i32)> {
-        let (page, mut session, reused) = match self {
-            Self::Waiting(_, page, session, reused) => (page, session, reused),
-            Self::Rendered(_, page, session, preview) => return Ok((session, *preview, page)),
-            Self::Ready(..) => return Err(BAD.into()),
-        };
-        let receive = |worker: &mut Session<'_>| -> Result<_> {
-            let reply = worker.receive(META, false)?;
-            let response =
-                serde_json::from_slice::<Reply>(&reply)?.result(&Request::Preview(page, true))?;
-            worker.read_preview(response, page, true)
-        };
-        let (preview, actual) = match receive(&mut session) {
-            // Same single retry and deadline as a normal navigation read.
-            Err(error) if reused && error.is::<MemoryLimit>() => {
-                let end = session.deadline;
-                drop(session);
-                if Instant::now() >= end {
-                    return Err(error);
+    fn finish(self, engine: &Engine, next: &[u8]) -> Result<Finished> {
+        match self {
+            Self::Waiting(_, page, pending) => pending.finish(engine, next, page),
+            Self::Rendered(_, page, session, preview) => Ok((session, *preview, page, None)),
+            Self::Ready(..) => Err(BAD.into()),
+        }
+    }
+}
+
+type Neighbour = Option<(i32, Box<Preview>)>;
+type Finished = (Session<'static>, Preview, i32, Neighbour);
+
+// Receive while the host compares both full-resolution backgrounds. Waiting
+// until after verification can leave the isolated reader blocked on the socket.
+// Keep the original deadline and allow cancellation to close a partial frame.
+struct Incoming {
+    abort: Option<UnixStream>,
+    task: Option<std::thread::JoinHandle<std::result::Result<Finished, ReadError>>>,
+}
+
+enum ReadError {
+    Retry(Instant),
+    Failed(String, Option<crate::Incident>),
+}
+impl Incoming {
+    fn start(
+        mut session: Session<'static>,
+        page: i32,
+        source: Option<i32>,
+        reused: bool,
+    ) -> Result<Self> {
+        let abort = session.connection.io.try_clone()?;
+        let task = std::thread::Builder::new()
+            .name("PDF photo frames".into())
+            .spawn(move || {
+                let receive = |session: &mut Session<'static>| -> Result<_> {
+                    let reply = session.receive(META, false)?;
+                    let response = serde_json::from_slice::<Reply>(&reply)?
+                        .result(&Request::Preview(page, true, Frame::Full))?;
+                    let (p, actual) = session.read_preview(response, page, true)?;
+                    let other = if let Some(n) = source {
+                        session.retry_until = Some(session.deadline);
+                        let response =
+                            session.request(Request::Preview(n, false, Frame::Neighbour))?;
+                        let (frame, at) = session.read_preview(response, n, false)?;
+                        if at != n {
+                            return Err(BAD.into());
+                        }
+                        Some((n, Box::new(frame)))
+                    } else {
+                        None
+                    };
+                    Ok((p, actual, other))
+                };
+                match receive(&mut session) {
+                    Ok((p, at, other)) => Ok((session, p, at, other)),
+                    Err(error) if reused && error.is::<MemoryLimit>() => {
+                        Err(ReadError::Retry(session.deadline))
+                    }
+                    Err(error) => Err(ReadError::Failed(
+                        error.to_string(),
+                        crate::Incident::from_error(error.as_ref()),
+                    )),
                 }
-                session = Session::connect(engine, next, None, None, Some(end))?.ok_or(BAD)?;
-                session.preview(page, true)?
+            })?;
+        Ok(Self {
+            abort: Some(abort),
+            task: Some(task),
+        })
+    }
+
+    fn finish(mut self, engine: &Engine, next: &[u8], page: i32) -> Result<Finished> {
+        let reply = self.task.take().ok_or(BAD)?.join().map_err(|_| BAD)?;
+        self.abort.take();
+        match reply {
+            Ok(out) => Ok(out),
+            // Same single retry as a normal navigation read. The other page
+            // will be requested normally if it hasn't been prefetched.
+            Err(ReadError::Retry(end)) => {
+                if Instant::now() >= end {
+                    return Err(MemoryLimit.into());
+                }
+                let mut session =
+                    Session::connect(engine, next, None, None, Some(end))?.ok_or(BAD)?;
+                let (p, actual) = session.preview(page, true)?;
+                Ok((session, p, actual, None))
             }
-            result => result?,
-        };
-        Ok((session, preview, actual))
+            Err(ReadError::Failed(text, Some(code))) => Err(code.classify(text)),
+            Err(ReadError::Failed(text, None)) => Err(text.into()),
+        }
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        if let Some(socket) = self.abort.take() {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.join();
+        }
     }
 }
 
@@ -158,7 +309,7 @@ pub(crate) fn staged_pixels<T>(
             Stage::Waiting(id, ..) | Stage::Rendered(id, ..) => id.clone(),
             Stage::Ready(..) => return Err(BAD.into()),
         };
-        let (session, preview, actual) = job.finish(engine, bytes)?;
+        let (session, preview, actual, _) = job.finish(engine, bytes)?;
         if actual != page {
             return Err(BAD.into());
         }
@@ -184,7 +335,11 @@ fn staged_frame_is_private_to_the_exact_page_revision_and_edit() -> Result<()> {
     };
     reader.edit_scope(&source, Some(1), || {
         assert!(reader.movement_pending());
-        let job = Stage::Waiting(Arc::downgrade(&output), 1, session, true);
+        let job = Stage::Waiting(
+            Arc::downgrade(&output),
+            1,
+            Incoming::start(session, 1, None, true).unwrap(),
+        );
         assert!(job.matches(&output, 1));
         assert!(!job.matches(&output, 2));
         assert!(!job.matches(&output[..41], 1));

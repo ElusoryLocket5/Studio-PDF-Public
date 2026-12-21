@@ -142,6 +142,11 @@ impl Engine {
         mut delta: Document,
         count: i32,
     ) -> Result<Snapshot> {
+        let next = Self::page_bytes(bytes, &mut delta)?;
+        self.checked_snapshot(next, count)
+    }
+
+    pub(super) fn page_bytes(bytes: &[u8], delta: &mut Document) -> Result<Snapshot> {
         // The new cross-reference stream is written unfiltered.
         delta.trailer.remove(b"DecodeParms");
         let mut suffix = Vec::new();
@@ -150,19 +155,7 @@ impl Engine {
             delta.reference_table.cross_reference_type,
             &mut suffix,
         )?;
-        drop(delta);
-        // Allocate the new immutable revision just once. The prefix is not
-        // copied into an intermediate file-sized Vec before conversion to Arc.
-        let len = bytes
-            .len()
-            .checked_add(suffix.len())
-            .filter(|n| *n <= crate::worker::MAX_INPUT)
-            .ok_or("PDF non valido.")?;
-        let mut next: Snapshot = std::iter::repeat_n(0u8, len).collect();
-        let data = std::sync::Arc::get_mut(&mut next).ok_or("PDF non valido.")?;
-        data[..bytes.len()].copy_from_slice(bytes);
-        data[bytes.len()..].copy_from_slice(&suffix);
-        self.checked_snapshot(next, count)
+        crate::image_move::snapshot::extend(bytes, &suffix)
     }
 
     /// I nomi dei campi sono condivisi fra tutte le pagine del documento.

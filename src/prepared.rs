@@ -26,12 +26,65 @@ struct Row {
     stops: Vec<f32>,
 }
 
+fn single_image_size(source: &pdf_index::Inspection<'_>, index: i32) -> Option<[u32; 2]> {
+    source
+        .with_document(None, |doc| {
+            // Keep the live index even if the shortcut is not applicable.
+            Ok((|| -> Result<[u32; 2]> {
+                let id = structure::page_id(doc, index)?;
+                let p =
+                    image_move::cache::Page::capture(doc, Some(source.bytes()), id, &mut (2 << 20))
+                        .ok_or("page")?;
+                let ids = p.streams.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+                if overlays::streams(doc, id)?
+                    != ids
+                        .iter()
+                        .copied()
+                        .map(lopdf::Object::Reference)
+                        .collect::<Vec<_>>()
+                {
+                    return Err("contents".into());
+                }
+                let draw = image_move::PageDraw::read(ids, 0, 1, |i, _| {
+                    image_move::content(&p.streams[i].1)
+                })?;
+                let resources = overlays::resources(doc, id)?;
+                let (_, key) = photo_object::xobject(doc, &resources, &draw.data[draw.draw.call])?;
+                let dict = &doc.get_object(key)?.as_stream()?.dict;
+                if dict.get(b"Subtype")?.as_name()? != b"Image"
+                    || dict.has(b"ImageMask")
+                    || dict.has(b"F")
+                {
+                    return Err("image".into());
+                }
+                let side = |key: &[u8]| -> Result<i32> {
+                    Ok(dict.get_deref(key, doc)?.as_i64()?.try_into()?)
+                };
+                let (w, h) = (side(b"Width")?, side(b"Height")?);
+                pdf_pixels::checked(w, h)?;
+                Ok([w.try_into()?, h.try_into()?])
+            })()
+            .ok())
+        })
+        .ok()
+        .flatten()
+}
+
 impl Prepared {
+    #[cfg(test)]
     pub(crate) fn read(doc: &PdfDocument<'_>, index: i32, preview: &Preview) -> Self {
+        Self::indexed(doc, index, preview, None)
+    }
+
+    pub(crate) fn indexed(
+        doc: &PdfDocument<'_>,
+        index: i32,
+        preview: &Preview,
+        source: Option<&pdf_index::Inspection<'_>>,
+    ) -> Self {
         let mut result = Self::default();
         if preview.read_only
             || preview.encrypted
-            || preview.may_have_fields
             || !doc
                 .permissions()
                 .can_extract_text_and_graphics()
@@ -42,7 +95,7 @@ impl Prepared {
         let Ok(page) = doc.pages().get(index) else {
             return result;
         };
-        let lines = !structure::line_marks::has_marks(&page);
+        let lines = !preview.may_have_fields && !structure::line_marks::has_marks(&page);
         let text = std::cell::OnceCell::new();
         // PDFium walks the whole character array to obtain the glyphs of
         // one row. Bound the total work, including pages made of single letters.
@@ -62,7 +115,17 @@ impl Prepared {
                 continue;
             }
             if matches!(item.kind, Kind::Image) {
-                if let Ok(pixels) = photo_size(&object) {
+                // Only use the direct resource when this page has exactly one
+                // object and one unambiguous Do. Metadata from PDFium can
+                // decode a large cover four times for just width and height.
+                let hint = source
+                    .filter(|s| {
+                        preview.items.len() == 1
+                            && object.as_image_object().is_some()
+                            && s.has_deferred()
+                    })
+                    .and_then(|s| single_image_size(s, index));
+                if let Some(pixels) = hint.or_else(|| photo_size(&object).ok()) {
                     if !pixels.contains(&0) {
                         result.images.insert(i, pixels);
                     }
@@ -113,6 +176,11 @@ impl Prepared {
                 },
             );
         }
+        if preview.may_have_fields {
+            // Fields can overlap text. The measured dimensions of an image
+            // object remain unambiguous and are verified again on commit.
+            return result;
+        }
         let mut budget = MAX_INKS;
         for (i, g) in preview.graphics.iter().enumerate().take(MAX_INKS) {
             let cost = g.indices.len() + g.children.len();
@@ -150,7 +218,7 @@ impl Prepared {
         };
         !p.read_only
             && !p.encrypted
-            && !p.may_have_fields
+            && (!p.may_have_fields || (self.rows.is_empty() && self.colors.is_empty()))
             && p.inspection
                 .as_ref()
                 .is_some_and(|info| info.groups.is_empty())

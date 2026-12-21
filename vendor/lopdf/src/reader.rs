@@ -240,6 +240,43 @@ impl Reader<'_> {
         self.read_impl(None, true)
     }
 
+    /// Studio PDF: parse just the direct objects of a locally generated
+    /// incremental section. The caller retains the verified previous index.
+    /// No recovery, hybrid entries, encryption or references into the prefix.
+    pub fn read_delta(mut self, prefix: usize, previous: usize) -> Result<Document> {
+        let start = Self::get_xref_start(self.buffer)?;
+        if previous >= prefix || start < prefix || start >= self.buffer.len() {
+            return Err(Error::Xref(XrefError::Start));
+        }
+        let (xref, mut trailer) =
+            parser::xref_and_trailer(ParserInput::new_extra(&self.buffer[start..], "xref"), &self)?;
+        if trailer.remove(b"Prev").and_then(|v| v.as_i64().ok()) != Some(previous as i64)
+            || trailer.has(b"XRefStm") || trailer.has(b"Encrypt") || xref.entries.len() > 512
+            || xref.max_id().checked_add(1) != Some(xref.size) {
+            return Err(Error::Xref(XrefError::PrevStart));
+        }
+        for (&id, entry) in &xref.entries {
+            match entry {
+                XrefEntry::Normal { offset, .. } if (prefix..=start).contains(&(*offset as usize)) => (),
+                XrefEntry::Free | XrefEntry::UnusableFree if id == 0 => (),
+                _ => return Err(Error::Parse(ParseError::InvalidXref)),
+            }
+        }
+        self.document.xref_start = start;
+        self.document.max_id = xref.max_id();
+        self.document.trailer = trailer;
+        self.document.reference_table = xref;
+        self.load_objects_raw(None, true)?;
+        for (&id, entry) in &self.document.reference_table.entries {
+            if let XrefEntry::Normal { generation, .. } = entry {
+                if !self.document.objects.contains_key(&(id, *generation)) {
+                    return Err(Error::Parse(ParseError::InvalidXref));
+                }
+            }
+        }
+        Ok(self.document)
+    }
+
     fn read_impl(mut self, filter_func: Option<FilterFunc>, defer: bool) -> Result<Document> {
         let offset = self.buffer.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
         self.buffer = &self.buffer[offset..];

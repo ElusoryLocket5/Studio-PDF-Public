@@ -1036,6 +1036,11 @@ impl Studio {
                     previous.clone(),
                 );
             }
+            if sel.count() == 1 && self.current().history.current().len() >= 16 << 20 {
+                if let Ok(path) = library() {
+                    self.ui.page_cache.reader.prepare_photo(path, sel);
+                }
+            }
             let cached = self
                 .ui
                 .image_editors

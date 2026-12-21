@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.2/Studio-PDF-3.0.2-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 3.0.2 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-302"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 3.0.2"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.3/Studio-PDF-3.0.3-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 3.0.3 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-303"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 3.0.3"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.2/Studio-PDF-3.0.2-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.3/Studio-PDF-3.0.3-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.2/Studio-PDF-3.0.2.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.3/Studio-PDF-3.0.3.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Switch to English.** Choose **Studio PDF → Impostazioni… → Aspetto → English**. System dialogs follow macOS language settings.
@@ -57,11 +57,11 @@ Switch under **Studio PDF → Settings… → Appearance**. Both styles put the 
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 3.0.2
+## What's new in 3.0.3
 
-- Studio PDF uses Metal to display pages during scrolling and zooming and to draw Liquid Glass. All controls stay in place.
-- The photo editor accelerates sharpening, noise reduction and color adjustments on larger images using the GPU. Small photos stay on the CPU.
-- The app uses OpenGL if Metal is unavailable. PDFium continues to process documents in its own isolated process.
+- Moving photos within a page or across pages in large PDFs is faster. Studio PDF reuses data from the verified document and checks the edited pages before applying the move.
+- When you drop a photo onto a blank page, a first preview can appear while the full-resolution image loads. The PDF retains the original image data.
+- Selection outlines now follow the edges of the photo with square corners, even while dragging.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

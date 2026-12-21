@@ -196,7 +196,7 @@ pub(super) fn joined_transform_streams(bytes: &[u8], page: i32) -> Result<Option
     Ok(Some(prepared))
 }
 
-fn transform_matrix(from: [f32; 4], to: [f32; 4]) -> Result<PdfMatrix> {
+pub(super) fn transform_matrix(from: [f32; 4], to: [f32; 4]) -> Result<PdfMatrix> {
     if !inside(from) || !inside(to) {
         return Err("Trasformazione non valida.".into());
     }
@@ -232,7 +232,8 @@ fn units(bytes: &[u8]) -> Vec<f32> {
 }
 
 pub(super) fn inspected_units(source: &crate::pdf_index::Inspection<'_>) -> Vec<f32> {
-    if memchr::memmem::find(source.bytes(), b"/UserUnit").is_none()
+    if !source.has_deferred()
+        && memchr::memmem::find(source.bytes(), b"/UserUnit").is_none()
         && memchr::memmem::find(source.bytes(), b"/ObjStm").is_none()
     {
         return vec![];
@@ -655,10 +656,19 @@ impl Engine {
         sel: &Selection,
         removed: bool,
     ) -> Result<()> {
-        const ERROR: &str =
-            "La modifica altererebbe altri elementi. Il documento è rimasto invariato.";
         let doc = self.open(saved)?;
         let mut after = doc.pages().get(sel.page)?;
+        Self::verify_loaded_backdrop(before, &mut after, sel, removed, None)
+    }
+    pub(super) fn verify_loaded_backdrop(
+        before: &mut PdfPage<'_>,
+        after: &mut PdfPage<'_>,
+        sel: &Selection,
+        removed: bool,
+        warm: Option<image::RgbaImage>,
+    ) -> Result<()> {
+        const ERROR: &str =
+            "La modifica altererebbe altri elementi. Il documento è rimasto invariato.";
         let removed_count = if removed { sel.count() } else { 0 };
         if before.objects().len() != after.objects().len() + removed_count {
             return Err(ERROR.into());
@@ -691,7 +701,14 @@ impl Engine {
             }
             old.set_inactive()?;
         }
-        if Self::display_bitmap(before)? != Self::display_bitmap(&after)? {
+        let background = match warm {
+            Some(image) => (
+                [image.width() as usize, image.height() as usize],
+                image.into_raw(),
+            ),
+            None => Self::display_bitmap(before)?,
+        };
+        if background != Self::display_bitmap(after)? {
             return Err(ERROR.into());
         }
         Ok(())
@@ -705,7 +722,9 @@ impl Engine {
         from: [f32; 4],
         to: [f32; 4],
     ) -> Result<Snapshot> {
-        if bytes != sel.snapshot.as_ref() || sel.indices.is_empty() {
+        if (!std::ptr::eq(bytes, sel.snapshot.as_ref()) && bytes != sel.snapshot.as_ref())
+            || sel.indices.is_empty()
+        {
             return Err("Trasformazione non valida.".into());
         }
         let matrix = transform_matrix(from, to)?;
@@ -717,7 +736,8 @@ impl Engine {
                 continue;
             }
             if sel.count() == 1 {
-                return self.transform_image(bytes, sel, from, to, &p, d.pages().len());
+                drop(o);
+                return self.transform_image(bytes, sel, from, to, &mut p, (d.pages().len(), None));
             }
             if photo_form(&o) || o.get_clip_path().is_some_and(|clip| !clip.is_empty()) {
                 return Err(
@@ -775,12 +795,25 @@ impl Engine {
         from: [f32; 4],
         to: [f32; 4],
     ) -> Result<()> {
-        const ERROR: &str = "La trasformazione altererebbe la pagina. Documento invariato.";
-        let matrix = transform_matrix(from, to)?;
         let original = self.open(before)?;
         let saved = self.open(after)?;
         let a = original.pages().get(sel.page)?;
         let b = saved.pages().get(sel.page)?;
+        if original.pages().len() != saved.pages().len() {
+            return Err("Numero di pagine inatteso.".into());
+        }
+        Self::verify_page_geometry(&a, &b, sel, from, to)
+    }
+
+    pub(super) fn verify_page_geometry(
+        a: &PdfPage<'_>,
+        b: &PdfPage<'_>,
+        sel: &Selection,
+        from: [f32; 4],
+        to: [f32; 4],
+    ) -> Result<()> {
+        const ERROR: &str = "La trasformazione altererebbe la pagina. Documento invariato.";
+        let matrix = transform_matrix(from, to)?;
         let geometry = || {
             let code = if matches!(sel.indices.as_slice(), [index] if a.objects().get(*index).is_ok_and(|o| o.as_text_object().is_some()))
             {
@@ -791,8 +824,7 @@ impl Engine {
             code.classify(ERROR)
         };
         let count = a.objects().len();
-        if original.pages().len() != saved.pages().len()
-            || a.width() != b.width()
+        if a.width() != b.width()
             || a.height() != b.height()
             || a.rotation()? != b.rotation()?
             || count != b.objects().len()
@@ -837,7 +869,7 @@ impl Engine {
             }
         }
         if sel.count() > 1 {
-            Self::verify_group_appearance(&a, &b, sel)?;
+            Self::verify_group_appearance(a, b, sel)?;
         }
         Ok(())
     }

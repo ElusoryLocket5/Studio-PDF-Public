@@ -3,9 +3,11 @@
 use crate::{
     pdf_pixels, Element, Engine, Field, Graphic, Office, PageOp, Preview, Result, Snapshot,
 };
+mod photo;
 mod revision;
 use image::RgbaImage;
-pub(super) use revision::{stage, staged_pixels};
+pub use photo::PhotoSource;
+pub(super) use revision::{stage, stage_append, staged_pixels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
@@ -201,12 +203,21 @@ pub fn packaged() -> Result<bool> {
     Ok(executable()?.is_some())
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Full,
+    PhotoDrop,
+    // Preserve full resolution, defer optional drag layers on the passive sheet.
+    Neighbour,
+}
+
 #[derive(Serialize, Deserialize)]
 enum Request {
     Prepare,
     Revision,
+    Append(usize),
     Find(String),
-    Preview(i32, bool),
+    Preview(i32, bool, Frame),
     Lift(i32, usize),
     Render(i32, i32),
     Layer(i32, Vec<Element>, [f32; 4], bool),
@@ -448,6 +459,28 @@ impl<'a> Session<'a> {
             return Err(INVALID.into());
         }
         let (io, other) = UnixStream::pair()?;
+        #[cfg(target_os = "macos")]
+        if bytes.len() >= 16 << 20 {
+            use std::os::fd::AsRawFd;
+            // Keep the same memory and deadline checks on each read. A
+            // larger local queue avoids thousands of small socket transfers.
+            for stream in [&io, &other] {
+                for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+                    let size: libc::c_int = 512 * 1024;
+                    // SAFETY: both descriptors and the correctly sized option
+                    // live through the call. A rejected hint keeps the default.
+                    unsafe {
+                        libc::setsockopt(
+                            stream.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            option,
+                            std::ptr::from_ref(&size).cast(),
+                            std::mem::size_of_val(&size) as libc::socklen_t,
+                        );
+                    }
+                }
+            }
+        }
         let interval = Some(Duration::from_millis(50));
         io.set_read_timeout(interval)?;
         io.set_write_timeout(interval)?;
@@ -575,7 +608,7 @@ impl<'a> Session<'a> {
         Ok(allowed)
     }
     pub(crate) fn preview(&mut self, page: i32, clamp: bool) -> Result<(Preview, i32)> {
-        let reply = self.request(Request::Preview(page, clamp))?;
+        let reply = self.request(Request::Preview(page, clamp, Frame::Full))?;
         self.read_preview(reply, page, clamp)
     }
     fn read_preview(&mut self, reply: Reply, page: i32, clamp: bool) -> Result<(Preview, i32)> {
@@ -675,7 +708,10 @@ pub struct PageReader(Arc<Mutex<Pool>>, crate::pdf_depth::Checks);
 
 #[derive(Default)]
 struct Pool {
+    transferred: Option<(Weak<[u8]>, i32, Box<Preview>)>,
+    photo: Option<photo::Warm>,
     preparing: Option<(Weak<[u8]>, std::sync::mpsc::Receiver<()>)>,
+    borrowed: Option<(Weak<[u8]>, std::sync::mpsc::Receiver<()>)>,
     idle: Option<Idle>,
     watching: bool,
 }
@@ -815,6 +851,18 @@ impl PageReader {
         let reuse = engine.1.borrow().is_empty();
         let mut session: Option<Session<'a>> = reuse.then(|| self.take(bytes)).flatten();
         let reused = session.is_some();
+        // Keep the sender until the checked session is parked or discarded.
+        // Only a cancellable read that actually borrowed the warm connection
+        // can delay an edit, and only on the same immutable document.
+        let _loan = if reused && cancel.is_some() && bytes.len() >= 16 << 20 {
+            let (done, ready) = std::sync::mpsc::channel();
+            if let Ok(mut pool) = self.0.lock() {
+                pool.borrowed = Some((Arc::downgrade(bytes), ready));
+            }
+            Some(done)
+        } else {
+            None
+        };
         if let Some(worker) = &mut session {
             worker.cancel = cancel;
         } else {
@@ -844,6 +892,17 @@ impl PageReader {
     }
 
     pub fn preview(&self, engine: &Engine, bytes: &Snapshot, page: i32) -> Result<Preview> {
+        if let Some((id, n, mut p)) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.transferred.take())
+        {
+            if n == page && id.ptr_eq(&Arc::downgrade(bytes)) {
+                p.prepared.bind(bytes, page);
+                return Ok(*p);
+            }
+        }
         self.preview_until(engine, bytes, page, None)
     }
 
@@ -1007,21 +1066,24 @@ fn process<'a>(
                 && crate::visible_box(&doc.pages().get(0)?).is_some();
             Ok((Reply::Editable(allowed), vec![]))
         }
-        Request::Revision => Err(BAD.into()),
+        Request::Revision | Request::Append(_) => Err(BAD.into()),
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
-        Request::Preview(requested, clamp) => {
+        Request::Preview(requested, clamp, frame) => {
             let doc = strip.as_ref().ok_or(BAD)?;
             let page = if clamp {
                 requested.min(doc.pages().len() - 1).max(0)
             } else {
                 requested
             };
-            let mut preview = Engine::preview_indexed(doc, &info.source, page)?;
+            let mut preview =
+                Engine::preview_indexed(doc, &info.source, page, frame == Frame::PhotoDrop)?;
             preview.inspection = Some(e.inspect_with(Some(doc), page, &preview, info));
             if bytes.len() >= 4 << 20 && info.groups.get() == Some(&false) {
-                preview.prepared = crate::Prepared::read(doc, page, &preview);
+                preview.prepared =
+                    crate::Prepared::indexed(doc, page, &preview, Some(&info.source));
             }
-            if bytes.len() >= 4 << 20 {
+            if bytes.len() >= 4 << 20 && preview.drag_layers.is_none() && frame != Frame::Neighbour
+            {
                 preview.drag_layers = crate::DragLayers::prepare(doc, page, &preview);
             }
             let rgba = std::mem::take(&mut preview.rgba);
@@ -1120,33 +1182,72 @@ pub fn serve() -> Result<()> {
     let e = Engine::load(&lib)?;
     let checks = crate::pdf_depth::Checks::default();
     let mut pass = Some(password);
+    let mut pending: Option<PendingRevision> = None;
     loop {
-        let mut size = [0; 4];
-        io.read_exact(&mut size)?;
-        let len = u32::from_le_bytes(size) as usize;
-        if !(1..=MAX_INPUT).contains(&len) {
-            return Err(BAD.into());
-        }
-        let mut bytes: Snapshot = std::iter::repeat_n(0u8, len).collect();
-        io.read_exact(Arc::get_mut(&mut bytes).ok_or(BAD)?)?;
+        let (bytes, deferred) = if let Some(patch) = pending.take() {
+            (patch.data, patch.index)
+        } else {
+            let mut size = [0; 4];
+            io.read_exact(&mut size)?;
+            let len = u32::from_le_bytes(size) as usize;
+            if !(1..=MAX_INPUT).contains(&len) {
+                return Err(BAD.into());
+            }
+            let mut bytes: Snapshot = std::iter::repeat_n(0u8, len).collect();
+            io.read_exact(Arc::get_mut(&mut bytes).ok_or(BAD)?)?;
+            (bytes, None)
+        };
         if let Some(password) = pass.take().filter(|s| !s.is_empty()) {
             e.1.borrow_mut()
                 .insert(Sha256::digest(&bytes).into(), password);
         }
-        // All PDFium handles and index offsets die before the next input.
-        // Only this worker's own checks on identical streams can be reused.
-        let again = checks
-            .scope(|| crate::with_snapshot(&bytes, || serve_revision(&e, &bytes, &mut io)))?;
+        // All PDFium handles die before the next input. A section can
+        // extend only this reader's own independently validated table.
+        let again = checks.scope(|| {
+            crate::with_snapshot(&bytes, || {
+                let info = PageInfo::new(&bytes);
+                if let Some((doc, cost)) = deferred {
+                    crate::pdf_depth::append::mark(&bytes, cost);
+                    info.source.resume(doc);
+                }
+                serve_revision(&e, &info, &mut io, &mut pending)
+            })
+        })?;
         if !again {
             return Ok(());
         }
     }
 }
 
-fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool> {
+struct PendingRevision {
+    data: Snapshot,
+    index: Option<(lopdf::Document, crate::pdf_depth::append::Cost)>,
+}
+
+fn serve_revision<'a>(
+    e: &'a Engine,
+    info: &PageInfo<'a>,
+    io: &mut UnixStream,
+    pending: &mut Option<PendingRevision>,
+) -> Result<bool> {
     let mut strip = None;
-    let info = PageInfo::new(bytes);
     while let Some(req) = next_request(io)? {
+        if let Request::Append(prefix) = req {
+            let bytes = info.source.bytes();
+            if prefix != bytes.len() || strip.is_none() || !e.1.borrow().is_empty() {
+                return Err(BAD.into());
+            }
+            drop(strip);
+            let section = read_frame(io, crate::pdf_depth::append::MAX_PATCH)?;
+            let data = crate::image_move::snapshot::extend(bytes, &section)?;
+            let index = if let Some(mut doc) = info.source.take_deferred() {
+                crate::pdf_depth::append::advance(&mut doc, bytes, &data)?.map(|cost| (doc, cost))
+            } else {
+                None
+            };
+            *pending = Some(PendingRevision { data, index });
+            return Ok(true);
+        }
         if matches!(req, Request::Revision) {
             if strip.is_none() || !e.1.borrow().is_empty() {
                 return Err(BAD.into());
@@ -1162,7 +1263,7 @@ fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool>
         if matches!(req, Request::Batch(..) | Request::Find(..)) {
             PROGRESS.set(Some(io.try_clone()?));
         }
-        let (mut reply, payload) = match process(e, req, &mut strip, &info) {
+        let (mut reply, payload) = match process(e, req, &mut strip, info) {
             Ok(ok) => ok,
             Err(error) => (Reply::failure(opening, preview, error.as_ref()), Vec::new()),
         };
@@ -1273,7 +1374,7 @@ mod tests {
     fn preview_failure_preserves_only_the_code_and_password_has_priority() -> Result<()> {
         use crate::Incident;
         let error = Incident::Preview.classify("File riservato /esempio/privato.pdf");
-        let preview = Request::Preview(0, false);
+        let preview = Request::Preview(0, false, Frame::Full);
         let wire = serde_json::to_vec(&Reply::failure(false, true, error.as_ref()))?;
         assert_eq!(wire, br#""PreviewFailed""#);
         let from_wire = || serde_json::from_slice::<Reply>(&wire).unwrap();
@@ -1340,7 +1441,10 @@ mod tests {
         ] {
             let failed = Reply::failure(true, true, error.as_ref());
             assert!(matches!(failed, Reply::UnsupportedProtection));
-            let message = failed.result(&Request::Preview(0, false)).err().unwrap();
+            let message = failed
+                .result(&Request::Preview(0, false, Frame::Full))
+                .err()
+                .unwrap();
             assert!(message.is::<UnsupportedProtection>());
         }
         for error in [

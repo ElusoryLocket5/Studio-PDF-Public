@@ -10,15 +10,15 @@ pub(crate) struct Index {
     pages: Vec<Option<Page>>,
 }
 
-struct Page {
-    id: ObjectId,
-    object: Object,
-    streams: Vec<(ObjectId, Stream)>,
+pub(crate) struct Page {
+    pub(crate) id: ObjectId,
+    pub(crate) object: Object,
+    pub(crate) streams: Vec<(ObjectId, Stream)>,
 }
 
 // Bound copies *before* cloning nested metadata. Very large resources,
 // aliased pages and unusual streams use the ordinary checked path.
-fn charge(dict: &Dictionary, left: &mut usize) -> Option<()> {
+pub(crate) fn charge(dict: &Dictionary, left: &mut usize) -> Option<()> {
     fn item(o: &Object, left: &mut usize) -> Option<()> {
         *left = left.checked_sub(128)?;
         match o {
@@ -43,7 +43,7 @@ fn charge(dict: &Dictionary, left: &mut usize) -> Option<()> {
 }
 
 impl Page {
-    fn capture(
+    pub(crate) fn capture(
         doc: &Document,
         input: Option<&[u8]>,
         id: ObjectId,

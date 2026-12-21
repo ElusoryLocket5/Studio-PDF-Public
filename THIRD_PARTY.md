@@ -7,7 +7,10 @@
   per ogni voce dell’indice. Restano invariati gli offset assoluti dei flussi.
   Il nuovo metodo di sola lettura `Reader::read_index` in `src/reader.rs`
   consente di consultare i flussi dal PDF in memoria senza duplicarli.
-  Salvataggi e documenti cifrati usano il caricamento completo.
+  Per gli spostamenti di foto, `Reader::read_delta` rilegge solo la nuova
+  sezione prodotta dall’app e verifica il riferimento all’indice precedente.
+  Il controllo delle risorse usa poi l’intero documento aggiornato.
+  I documenti cifrati richiedono la lettura completa.
   In `src/object.rs` dizionari e flussi hanno memoria separata, così anche
   le tabelle con milioni di celle vuote occupano meno spazio. Il parser
   legge in blocco le sequenze di valori nulli e riduce la capacità inutilizzata

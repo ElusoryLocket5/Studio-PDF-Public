@@ -1,4 +1,12 @@
-STUDIO PDF   /   3.0.2   /   macOS 13 o successivo
+STUDIO PDF   /   3.0.3   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 3.0.3
+
+Spostare le foto nei PDF pesanti è più veloce, anche tra pagine diverse. Studio PDF riutilizza i dati già verificati e controlla le pagine interessate prima di applicare lo spostamento.
+
+Quando trascini una foto su una pagina vuota, puoi già vederla mentre si completa la visualizzazione a piena risoluzione. Il PDF conserva i dati originali della foto.
+
+Il contorno della selezione segue i bordi della foto con angoli retti anche durante il trascinamento.
 
 NOVITÀ DELLA VERSIONE 3.0.2
 

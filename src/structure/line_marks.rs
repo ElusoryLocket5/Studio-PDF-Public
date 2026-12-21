@@ -239,6 +239,9 @@ pub(crate) struct Lines {
 }
 
 impl Lines {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
     pub(crate) fn capture(p: &PdfPage<'_>, indices: &[usize]) -> Result<Self> {
         if !has_marks(p) {
             return Ok(Self::default());

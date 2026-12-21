@@ -89,6 +89,7 @@ impl Studio {
         std::thread::Builder::new().name("Revisione PDF".into()).spawn(move||{
             let run=|| -> Result<Ready>{
                 let engine=Engine::load(&library()?)?;
+                let restoring = turn.is_none() && clip.is_none();
                 let message=if let Some(op)=turn{
                     let next=reader.edit_scope(&data,None,|| engine.page_op(&data,page,op))?;
                     history.apply_move(next,&saved);
@@ -102,7 +103,11 @@ impl Studio {
                     if undo{crate::language::tr("Modifica annullata.")}else{crate::language::tr("Modifica ripetuta.")}.to_owned()
                 };
                 let next=history.current();
-                let (reader,preview,page)=reader.after_edit(&engine,&data,next,page)?;
+                let (reader,preview,page)=if restoring {
+                    reader.restore_revision(&engine,&data,next,page)?
+                }else {
+                    reader.after_edit(&engine,&data,next,page)?
+                };
                 let view=View::from_preview(&context,&engine,next,page,preview);
                 Ok(Ready{history,page,view,reader,message})
             };

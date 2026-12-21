@@ -833,6 +833,8 @@ pub(super) struct Ahead {
     anchor: Option<i32>,
     reverse: bool,
     after: f64,
+    photo: Option<(i32, usize)>,
+    reserved_until: f64,
     attempts: Vec<i32>,
     budget: usize,
     pending: Option<(Pending, Arc<AtomicBool>)>,
@@ -845,6 +847,17 @@ impl Drop for Ahead {
     }
 }
 impl Ahead {
+    // Leave the verified reader available for a newly selected image. Only
+    // speculative off-screen work pauses. Reading resumes even if the user
+    // leaves the photo selected, and visible pages keep their own priority.
+    fn ready_at(&mut self, now: f64, photo: Option<(i32, usize)>) -> f64 {
+        if self.photo != photo {
+            self.photo = photo;
+            self.reserved_until = if photo.is_some() { now + 1.0 } else { now };
+        }
+        self.after.max(self.reserved_until)
+    }
+
     fn prioritize(&self, visible: Range<usize>) {
         if let Some((
             Pending {
@@ -929,14 +942,22 @@ impl Studio {
             return;
         };
         cache.ahead.budget = cache.prefetch_budget();
-        let Some(page) = cache.ahead.target(now, anchor, view.pages, paused, |p| {
+        let photo = self
+            .ui
+            .image_edit
+            .as_ref()
+            .filter(|_| doc.history.current().len() >= 16 << 20 && self.selected.is_some())
+            .map(|edit| (doc.page, edit.object));
+        let target = cache.ahead.target(now, anchor, view.pages, paused, |p| {
             p == doc.page || recent.contains(&p)
-        }) else {
+        });
+        let after = cache.ahead.ready_at(now, photo);
+        let Some(page) = target else {
             return;
         };
-        if cache.ahead.after > now {
+        if after > now {
             ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(cache.ahead.after - now));
+                .request_repaint_after(Duration::from_secs_f64(after - now));
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -956,6 +977,20 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_photo_gets_priority_without_starving_prefetch() {
+        let mut a = super::Ahead::default();
+        let photo = Some((8, 136));
+        let first = a.ready_at(2., photo);
+        assert!(first > 2.2);
+        assert_eq!(a.ready_at(2.5, photo), first);
+        assert!(a.ready_at(3.1, photo) <= 3.1);
+        assert!(a.ready_at(3.2, Some((9, 136))) > 3.2);
+        assert!(a.ready_at(3.3, None) <= 3.3);
+        a.after = 6.;
+        assert_eq!(a.ready_at(4., photo), 6.);
+    }
+
     #[test]
     fn prefetch_changes_direction_and_skips_visible_or_prepared_pages() {
         let mut a = super::Ahead::default();

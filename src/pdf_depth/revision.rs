@@ -29,7 +29,57 @@ pub(super) fn digest(data: &[u8]) -> Digest256 {
 
 type Calls = Vec<Vec<u8>>;
 #[derive(Ord, PartialOrd, PartialEq, Eq)]
-struct StreamKey(Digest256, [u8; 8]);
+enum StreamKey {
+    Whole(Digest256, [u8; 8]),
+    Original(Digest256, usize, usize, [u8; 8]),
+}
+
+// Only the immutable initial prefix is shared by all descendants. Siblings
+// can have different bytes at the very same offset after that prefix.
+#[derive(Clone, Copy)]
+pub(super) struct Prefix {
+    digest: Digest256,
+    len: usize,
+}
+
+thread_local! {
+    static PREFIX: std::cell::Cell<Option<(Prefix,usize)>>=const{std::cell::Cell::new(None)};
+}
+
+impl Prefix {
+    pub(super) fn new(bytes: &[u8], digest: Digest256) -> Self {
+        Self {
+            digest,
+            len: bytes.len(),
+        }
+    }
+    pub(super) fn inspect<T>(self, bytes: &[u8], read: impl FnOnce() -> T) -> T {
+        struct Restore(Option<(Prefix, usize)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PREFIX.set(self.0.take());
+            }
+        }
+        let _restore = Restore(
+            PREFIX.replace((self.len <= bytes.len()).then_some((self, bytes.as_ptr() as usize))),
+        );
+        read()
+    }
+}
+
+fn stream_key(payload: &[u8], recipe: [u8; 8]) -> StreamKey {
+    if let Some((prefix, base)) = PREFIX.get() {
+        if let Some(offset) = (payload.as_ptr() as usize).checked_sub(base) {
+            if offset
+                .checked_add(payload.len())
+                .is_some_and(|end| end <= prefix.len)
+            {
+                return StreamKey::Original(prefix.digest, offset, payload.len(), recipe);
+            }
+        }
+    }
+    StreamKey::Whole(digest(payload), recipe)
+}
 struct Cost {
     bytes: usize,
     tokens: usize,
@@ -37,6 +87,7 @@ struct Cost {
 }
 #[derive(Default)]
 struct Facts {
+    base: Option<super::append::Base>,
     checked: VecDeque<Digest256>,
     photos: Option<(Digest256, Arc<crate::image_move::cache::Index>)>,
     streams: BTreeMap<StreamKey, Cost>,
@@ -66,13 +117,23 @@ impl Checks {
             super::with_snapshot(bytes, || {
                 // Callers only schedule this for unprotected, editable snapshots.
                 if let Ok(Some((mut doc, input))) = super::validated_index(bytes, None) {
-                    if crate::font_resources::check_original(&mut doc).is_ok() {
-                        cache_photos(bytes, &doc, Some(input));
+                    if crate::font_resources::clean_for_append(&mut doc).is_ok() {
+                        if super::append::eligible(bytes, &doc) {
+                            super::append::keep(bytes, doc);
+                        } else {
+                            cache_photos(bytes, &doc, Some(input));
+                        }
                     }
                 }
             })
         })
     }
+}
+
+pub(super) fn with_base<T>(f: impl FnOnce(&mut Option<super::append::Base>) -> T) -> Option<T> {
+    let cache = CURRENT.with_borrow(Clone::clone)?;
+    let mut facts = cache.0.lock().ok()?;
+    Some(f(&mut facts.base))
 }
 
 pub(super) fn checked(id: Digest256) -> bool {
@@ -134,7 +195,7 @@ pub(super) fn inspect(
     let Some(cache) = CURRENT.with_borrow(Clone::clone) else {
         return decode(budget);
     };
-    if payload.len() < 512 || filters.len() > 8 {
+    if (payload.len() < 512 && filters.is_empty()) || filters.len() > 8 {
         return decode(budget);
     }
     let mut recipe = [0; 8];
@@ -145,7 +206,7 @@ pub(super) fn inspect(
             _ => return decode(budget),
         };
     }
-    let key = StreamKey(digest(payload), recipe);
+    let key = stream_key(payload, recipe);
     if let Ok(facts) = cache.0.lock() {
         if let Some(cost) = facts.streams.get(&key) {
             // Charge all intermediate decodings as well as the final tokens.
@@ -182,6 +243,22 @@ mod tests {
     use super::*;
     use lopdf::{dictionary, Stream};
     use std::io::Write;
+
+    #[test]
+    fn sibling_edits_never_reuse_calls_outside_the_immutable_prefix() {
+        let start = b"q /A Do Q";
+        let a = [start.as_slice(), b" /B Do"].concat();
+        let b = [start.as_slice(), b" /C Do"].concat();
+        let prefix = Prefix::new(start, digest(start));
+        let key = |input: &[u8], range: std::ops::Range<usize>| {
+            prefix.inspect(input, || stream_key(&input[range], [0; 8]))
+        };
+        assert!(key(&a, 0..9) == key(&b, 0..9));
+        assert!(key(&a, 9..a.len()) != key(&b, 9..b.len()));
+        assert!(key(&a, 1..a.len()) != key(&b, 1..b.len()));
+        assert!(key(&a, 0..8) != key(&b, 0..9));
+        assert!(key(&a, 0..9) != stream_key(start, [0; 8]));
+    }
 
     #[test]
     fn native_hash_matches_sha256_on_empty_and_unaligned_inputs() {

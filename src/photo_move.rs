@@ -253,7 +253,7 @@ struct Failure(String, Option<Incident>);
 
 // The picture is already on screen. Only serialization waits briefly for
 // rapid corrections, so a burst of input can produce a single PDF revision.
-const QUIET_TIME: Duration = Duration::from_millis(45);
+const QUIET_TIME: Duration = Duration::from_millis(3);
 
 pub(super) struct Job {
     plan: Plan,
@@ -305,6 +305,7 @@ impl Plan {
         cancel: &AtomicBool,
         mut history: History,
         saved: Snapshot,
+        warm: Option<studio_pdf::worker::PhotoSource<'_>>,
     ) -> Result<Checked> {
         let check = || {
             if cancel.load(Ordering::Acquire) {
@@ -315,66 +316,133 @@ impl Plan {
         };
         check()?;
         let engine = Engine::load(&library()?)?;
-        reader.edit_scope(&self.data, Some(self.dest), || {
-            check()?;
-            let (next, index) = match &self.target {
-                Target::Here(sel, from, to) => {
-                    let fresh;
-                    let sel = match sel {
-                        Some(sel) => sel,
-                        None => {
-                            fresh = engine.select_item(&self.data, self.source, self.index)?;
-                            &fresh
-                        }
-                    };
-                    (engine.transform(&self.data, sel, *from, *to)?, self.index)
+        let refinement = (self.source != self.dest)
+            .then(Refinement::reserve)
+            .flatten();
+        reader.photo_scope(
+            &self.data,
+            Some(self.dest),
+            refinement.as_ref().map(|_| self.source),
+            || {
+                check()?;
+                let (next, index) = match &self.target {
+                    Target::Here(sel, from, to) => {
+                        let fresh;
+                        let sel = match sel {
+                            Some(sel) => sel,
+                            None => {
+                                fresh = engine.select_item(&self.data, self.source, self.index)?;
+                                &fresh
+                            }
+                        };
+                        let next = match warm {
+                            Some(source) => {
+                                source.transform(&engine, &self.data, sel, *from, *to)?
+                            }
+                            None => engine.transform(&self.data, sel, *from, *to)?,
+                        };
+                        (next, self.index)
+                    }
+                    Target::Across(drop) => {
+                        let (next, moved) =
+                            drop.transfer(&engine, &self.data, self.source, self.upright, warm)?;
+                        let [Element::Item(index)] = moved.as_slice() else {
+                            return Err(unchanged().into());
+                        };
+                        (next, *index)
+                    }
+                };
+                check()?;
+                let (reader, preview, page) =
+                    reader.after_edit(&engine, &self.data, &next, self.dest)?;
+                if page != self.dest
+                    || preview.read_only
+                    || !matches!(preview.items.get(index).map(|o| &o.kind), Some(Kind::Image))
+                {
+                    return Err(unchanged().into());
                 }
-                Target::Across(drop) => {
-                    let (next, moved) =
-                        drop.transfer(&engine, &self.data, self.source, self.upright)?;
-                    let [Element::Item(index)] = moved.as_slice() else {
-                        return Err(unchanged().into());
-                    };
-                    (next, *index)
+                let view = View::from_preview(ctx, &engine, &next, page, preview);
+                let selection = view.pick_item(&engine, &next, page, index)?;
+                let pixels = match view.prepared.pixels(index) {
+                    Some(size) => size,
+                    None => engine.selected_image_pixels(&selection)?,
+                };
+                check()?;
+                // Both sheets can be visible. Never flash the old photograph on
+                // the source page while loading the other side of a spread.
+                let previous_page = if self.source != self.dest {
+                    let p = reader.preview(&engine, &next, self.source)?;
+                    Some(View::from_preview(ctx, &engine, &next, self.source, p))
+                } else {
+                    None
+                };
+                check()?;
+                if let Some(token) =
+                    refinement.filter(|_| view.texture.size().iter().all(|n| *n <= 768))
+                {
+                    token.start(ctx, &reader, &next, page, &view.texture)?;
                 }
-            };
-            check()?;
-            let (reader, preview, page) =
-                reader.after_edit(&engine, &self.data, &next, self.dest)?;
-            if page != self.dest
-                || preview.read_only
-                || !matches!(preview.items.get(index).map(|o| &o.kind), Some(Kind::Image))
-            {
-                return Err(unchanged().into());
-            }
-            let view = View::from_preview(ctx, &engine, &next, page, preview);
-            let selection = view.pick_item(&engine, &next, page, index)?;
-            let pixels = match view.prepared.pixels(index) {
-                Some(size) => size,
-                None => engine.selected_image_pixels(&selection)?,
-            };
-            check()?;
-            // Both sheets can be visible. Never flash the old photograph on
-            // the source page while loading the other side of a spread.
-            let previous_page = if self.source != self.dest {
-                let p = reader.preview(&engine, &next, self.source)?;
-                Some(View::from_preview(ctx, &engine, &next, self.source, p))
-            } else {
-                None
-            };
-            check()?;
-            history.apply_move(next.clone(), &saved);
-            check()?;
-            Ok(Checked {
-                next,
-                history,
-                reader,
-                view,
-                previous_page,
-                selection,
-                pixels,
-            })
-        })
+                history.apply_move(next.clone(), &saved);
+                check()?;
+                Ok(Checked {
+                    next,
+                    history,
+                    reader,
+                    view,
+                    previous_page,
+                    selection,
+                    pixels,
+                })
+            },
+        )
+    }
+}
+
+// One optional refinement in flight. If busy the next transfer requests
+// the normal full-size frame immediately. A texture is unique to its own
+// immutable View, so a late render can never overwrite another revision.
+struct Refinement;
+static REFINING: AtomicBool = AtomicBool::new(false);
+impl Drop for Refinement {
+    fn drop(&mut self) {
+        REFINING.store(false, Ordering::Release);
+    }
+}
+impl Refinement {
+    fn reserve() -> Option<Self> {
+        REFINING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+    fn start(
+        self,
+        ctx: &Context,
+        reader: &PageReader,
+        data: &Snapshot,
+        page: i32,
+        texture: &TextureHandle,
+    ) -> Result<()> {
+        let ctx = ctx.clone();
+        let data = Arc::downgrade(data);
+        let reader = reader.clone();
+        let mut texture = texture.clone();
+        let path = library()?;
+        std::thread::Builder::new()
+            .name("PDF photo detail".into())
+            .spawn(move || {
+                let _slot = self;
+                let Some(data) = data.upgrade() else { return };
+                let Ok(engine) = Engine::load(&path) else {
+                    return;
+                };
+                if let Ok(p) = reader.preview(&engine, &data, page) {
+                    let image = ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
+                    texture.set(image, TextureOptions::LINEAR);
+                    ctx.request_repaint();
+                }
+            })?;
+        Ok(())
     }
 }
 
@@ -389,11 +457,11 @@ impl Work {
         let stop = cancel.clone();
         let work = plan.clone();
         let context = ctx.clone();
-        std::thread::Builder::new()
-            .name("PDF photo move".into())
-            .spawn(move || {
+        reader
+            .clone()
+            .start_photo(&plan.data, plan.source, move |warm| {
                 let reply = work
-                    .run(&context, reader, &stop, history, saved)
+                    .run(&context, reader, &stop, history, saved, warm)
                     .map_err(|e| Failure(e.to_string(), Incident::from_error(e.as_ref())));
                 let _ = tx.send(reply);
                 context.request_repaint();
@@ -472,7 +540,9 @@ impl Studio {
             upright: self.ui.upright,
         };
         self.pause_update_installation();
-        self.ui.page_cache.ahead = Default::default();
+        // An existing prefetch can return the shared reader. Cancelling it
+        // here would close its socket and force a full reload on drop.
+        // editing_busy pauses new prefetches, and bind retires the old cache.
         self.photo_move = Some(Job {
             plan,
             queue: VecDeque::new(),
@@ -556,7 +626,7 @@ impl Studio {
         }
         let reply = job.work.as_ref().map(|w| w.result.try_recv());
         if matches!(reply, Some(Err(mpsc::TryRecvError::Empty))) {
-            ctx.request_repaint_after(Duration::from_millis(40));
+            ctx.request_repaint_after(Duration::from_millis(8));
             return Ok(());
         }
         let mut job = self.photo_move.take().unwrap();

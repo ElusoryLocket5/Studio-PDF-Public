@@ -619,7 +619,7 @@ impl Engine {
     }
 
     fn preview_page(doc: &PdfDocument<'_>, bytes: &[u8], page: i32) -> Result<Preview> {
-        Self::preview_indexed(doc, &pdf_index::Inspection::new(bytes), page)
+        Self::preview_indexed(doc, &pdf_index::Inspection::new(bytes), page, false)
     }
 
     fn page_dimensions(p: &PdfPage<'_>) -> Result<([f32; 2], u8)> {
@@ -642,6 +642,7 @@ impl Engine {
         doc: &PdfDocument<'_>,
         source_index: &pdf_index::Inspection<'_>,
         page: i32,
+        transfer: bool,
     ) -> Result<Preview> {
         let bytes = source_index.bytes();
         let pages = doc.pages().len();
@@ -769,14 +770,39 @@ impl Engine {
                         )
                     })
                 }));
-        let (size, rgba) = Self::display_bitmap(&p).map_err(|e| Incident::Preview.classify(e))?;
+        // Only a cross-page drop onto an empty sheet can use the interactive
+        // image layer for the first frame. Both full background checks run
+        // independently. Same-page verification always uses display_bitmap.
+        let drag_layers = if transfer
+            && !read_only
+            && annotations.is_empty()
+            && matches!(
+                items.as_slice(),
+                [Item {
+                    kind: Kind::Image,
+                    ..
+                }]
+            )
+            && doc
+                .permissions()
+                .can_extract_text_and_graphics()
+                .unwrap_or(false)
+        {
+            DragLayers::render(doc, page, vec![0]).ok()
+        } else {
+            None
+        };
+        let (size, rgba) = match &drag_layers {
+            Some(layers) => (layers.size, layers.composite()),
+            None => Self::display_bitmap(&p).map_err(|e| Incident::Preview.classify(e))?,
+        };
         let graphics = if read_only {
             Vec::new()
         } else {
             graphic_detect::detect(&p, &items).unwrap_or_default()
         };
         Ok(Preview {
-            drag_layers: None,
+            drag_layers,
             prepared: Prepared::default(),
             inspection: None,
             photo_frames,
@@ -1073,6 +1099,7 @@ impl History {
         // rewrite (e.g. photo move, resize, then rotate). Navigation restores
         // the saved Arc after reconstructing the exact original bytes.
         let compact = !Arc::ptr_eq(&self.current, saved)
+            || pdf_depth::append::extension(&self.current, &next)
             || (saved.len() >= 16 << 20 && next.len() > saved.len() && next.starts_with(saved));
         self.push(next, compact)
     }
@@ -1169,6 +1196,7 @@ impl Engine {
     /// Confronta solo copie temporanee, senza rigenerare o salvare i contenuti
     /// PDFium. I campi e le annotazioni devono rimanere visibili in entrambe
     /// le prove, anche dove l'immagine copre il foglio.
+    #[cfg(test)]
     fn verify_image_appearance(
         &self,
         before: &[u8],
@@ -1190,23 +1218,49 @@ impl Engine {
         sel: &Selection,
         change: PhotoChange,
     ) -> Result<()> {
-        let &[index] = sel.indices() else {
-            return Err("Seleziona una sola immagine.".into());
-        };
-        if before != sel.snapshot.as_ref() {
+        if !std::ptr::eq(before, sel.snapshot.as_ref()) && before != sel.snapshot.as_ref() {
             return Err("Selezione immagine o posizione non valida.".into());
         }
         let original = self.open(before)?;
-        let candidate = self.open(after)?;
         let mut source = original.pages().get(sel.page)?;
+        self.verify_photo_pages(
+            &mut source,
+            original.pages().len(),
+            after,
+            sel,
+            change,
+            None,
+        )
+    }
+
+    fn verify_photo_pages(
+        &self,
+        source: &mut PdfPage<'_>,
+        count: i32,
+        after: &[u8],
+        sel: &Selection,
+        change: PhotoChange,
+        background: Option<image::RgbaImage>,
+    ) -> Result<()> {
+        let &[index] = sel.indices() else {
+            return Err("Seleziona una sola immagine.".into());
+        };
+        let candidate = self.open(after)?;
         let mut result = candidate.pages().get(sel.page)?;
-        if original.pages().len() != candidate.pages().len()
+        if count < 1
+            || count != candidate.pages().len()
             || source.width() != result.width()
             || source.height() != result.height()
             || source.rotation()? != result.rotation()?
             || source.objects().len() != result.objects().len()
         {
             return Err("La struttura della pagina è cambiata. Modifica annullata.".into());
+        }
+        if let PhotoChange::Move { from, to } = change {
+            if !operations::inside(from) || !operations::inside(to) {
+                return Err("Posizione non valida.".into());
+            }
+            Self::verify_page_geometry(source, &result, sel, from, to)?;
         }
         source.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         result.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
@@ -1235,9 +1289,16 @@ impl Engine {
             let image = pdf_pixels::render(page, 1654, 2048, true)?;
             Ok((image.width(), image.height(), image.into_raw()))
         };
-        photo.set_inactive()?;
+        let before = if let Some(b) = background {
+            (b.width(), b.height(), b.into_raw())
+        } else {
+            photo.set_inactive()?;
+            let frame = render(source)?;
+            photo.set_active()?;
+            frame
+        };
         saved.set_inactive()?;
-        if render(&source)? != render(&result)? {
+        if before != render(&result)? {
             return Err(Incident::GraphicBackdrop.classify(
                 "La modifica altererebbe la pagina o i campi del modulo. Operazione annullata.",
             ));
@@ -1247,7 +1308,7 @@ impl Engine {
         // prima la destinazione richiesta, poi allinea gli ultimi decimali alla
         // matrice serializzata. Un bordo a cavallo di un pixel può altrimenti
         // cambiare di un pixel intero per un arrotondamento inferiore a 0,01 pt.
-        photo.set_active()?;
+        drop(before);
         saved.set_active()?;
         let (from, to) = match change {
             PhotoChange::Move { from, to } => (from, to),
@@ -1328,7 +1389,7 @@ impl Engine {
             }
             return Ok(());
         }
-        let (w, h, reference) = render(&source)?;
+        let (w, h, reference) = render(source)?;
         let matches = |size: [usize; 2], pixels: &[u8]| {
             size == [w as usize, h as usize]
                 && reference.len() == pixels.len()

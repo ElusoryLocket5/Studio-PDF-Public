@@ -2,6 +2,7 @@
 //! I grafi di esecuzione non includono i rimandi inversi /Parent e /P.
 use crate::Result;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+pub(crate) mod append;
 mod revision;
 mod sync_xref;
 pub(super) use revision::{cache_photos, photo_index, Checks};
@@ -31,6 +32,9 @@ struct Input {
     data: crate::Snapshot,
     digest: std::cell::OnceCell<[u8; 32]>,
     groups: std::cell::OnceCell<bool>,
+    raw: std::cell::OnceCell<append::Cost>,
+    verified: std::cell::Cell<bool>,
+    appended: std::cell::Cell<bool>,
 }
 impl Input {
     fn new(snapshot: &crate::Snapshot) -> Self {
@@ -38,6 +42,9 @@ impl Input {
             data: snapshot.clone(),
             digest: Default::default(),
             groups: Default::default(),
+            raw: Default::default(),
+            verified: Default::default(),
+            appended: Default::default(),
         }
     }
 }
@@ -150,7 +157,14 @@ pub(crate) fn before_pdfium(bytes: &[u8]) -> Result<()> {
 }
 
 pub(crate) fn before_open(bytes: &[u8], password: Option<&str>) -> Result<()> {
-    validated_index(bytes, password).map(drop)
+    if password.is_none() && append::known(bytes) {
+        return Ok(());
+    }
+    let (id, known) = key(bytes)?;
+    if known {
+        return Ok(());
+    }
+    inspect_snapshot(bytes, password, id).map(drop)
 }
 
 // Only the read-only, deferred index belongs to the immutable preview.
@@ -159,21 +173,33 @@ pub(super) fn validated_index<'a>(
     bytes: &'a [u8],
     password: Option<&str>,
 ) -> Result<Option<(Document, &'a [u8])>> {
-    let (id, known) = key(bytes)?;
-    if known {
-        return Ok(None);
-    }
+    // A cached validation can authorize opening, but it does not contain
+    // an editable object table. Undo can revisit the same bytes after the
+    // old table has advanced to another revision. Recreate it in that case.
+    let (id, _) = key(bytes)?;
+    inspect_snapshot(bytes, password, id)
+}
+
+fn inspect_snapshot<'a>(
+    bytes: &'a [u8],
+    password: Option<&str>,
+    id: [u8; 32],
+) -> Result<Option<(Document, &'a [u8])>> {
     let mut budget = Budget::new();
     budget.password = password;
     syntax(bytes, true, &mut budget)?;
     if budget.locked {
         return Err(crate::worker::Locked.into());
     }
+    let cost = append::Cost::initial(&budget, bytes, id);
     let (doc, input) = crate::pdf_index::parse_structure(bytes)?;
-    inspect_index(&doc, input, &mut budget)?;
+    cost.inspect(&doc, input, bytes, &mut budget)?;
     remember(id);
     if password.is_none() && !doc.is_encrypted() && doc.encryption_state.is_none() {
         revision::remember(id);
+        if input.is_some() {
+            append::mark(bytes, cost);
+        }
         return Ok(input.map(|data| (doc, data)));
     }
     Ok(None)
