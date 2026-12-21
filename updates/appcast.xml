@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 3.0.3</title><pubDate>Mon, 21 Dec 2026 18:24:15 GMT</pubDate><description>Studio PDF 3.0.3 · Build 89
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 3.0.4</title><pubDate>Mon, 21 Dec 2026 20:19:15 GMT</pubDate><description>Studio PDF 3.0.4 · Build 90
 
 English
 
-- Moving photos within a page or across pages in large PDFs is faster. Studio PDF reuses data from the verified document and checks the edited pages before applying the move.
-- When you drop a photo onto a blank page, a first preview can appear while the full-resolution image loads. The PDF retains the original image data.
-- Selection outlines now follow the edges of the photo with square corners, even while dragging.
+- Studio PDF now reuses verified page data for more edits, including object rotation, resizing, text, vector graphics, groups, annotations and page rotation. Complex changes still go through a full rewrite when required.
+- Undo and Redo can reuse recent verified changes. A typing preview has its own working data until you confirm it.
+- Save, Save As and Save a Copy run in the background for large documents. When replacing an original, Studio PDF checks the file for external changes before committing. Later edits remain unsaved.
 
 Italiano
 
-- Spostare le foto nei PDF pesanti è più veloce, anche tra pagine diverse. Studio PDF riutilizza i dati già verificati e controlla le pagine interessate prima di applicare lo spostamento.
-- Quando trascini una foto su una pagina vuota, puoi già vederla mentre si completa la visualizzazione a piena risoluzione. Il PDF conserva i dati originali della foto.
-- Il contorno della selezione segue i bordi della foto con angoli retti anche durante il trascinamento.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.3/Studio-PDF-3.0.3-aggiornamento.zip" length="39735647" type="application/octet-stream" sparkle:version="89" sparkle:shortVersionString="3.0.3" sparkle:edSignature="kNgDcmmm27uNc46JQZRtNpqBfk+EKQa4szM5EY77w0OEjZofIRChY8Qop2xikES7E26FjWb0ytTeceFuElU1CA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: NEuqrXSddHUjd7STcTiO6/4G5QTliHyznxLxJ93rHznSa9H7HrC/8xIlgSzqfAJ7WSkPZMXBa3TetwPoLs6zDQ==
-length: 2123
+- Studio PDF riutilizza i dati verificati delle pagine per più operazioni, tra cui rotazione e ridimensionamento degli oggetti, testo, grafica vettoriale, gruppi, annotazioni e rotazione delle pagine. Quando serve, continua a riscrivere e verificare il documento completo.
+- Annulla e Ripeti possono riutilizzare i dati delle modifiche recenti già verificate. L’anteprima del testo resta separata fino alla conferma.
+- Salva, Salva con nome e Salva una copia lavorano in background sui PDF pesanti. Prima di sostituire l’originale, Studio PDF verifica che il file non sia cambiato sul disco. Le modifiche successive restano da salvare.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.4/Studio-PDF-3.0.4-aggiornamento.zip" length="39906668" type="application/octet-stream" sparkle:version="90" sparkle:shortVersionString="3.0.4" sparkle:edSignature="HPmxsptTomtmxdEVFXe/CCsWELNEFEK0Gg+AmtVj/wKaHllHZFcvs9n1ZpfrzL/JuVA2nOoVA2QRHTJ/xUU+Dw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 4IBF+ULyBKyX3X6vCFtIKNCQHPNnnzEYCSFHThNRUM2LYYopGwB7fnLK5jnc4d+W/yb08bWo3nuRQVkj8Ll7BA==
+length: 2412
 -->
