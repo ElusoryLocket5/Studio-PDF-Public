@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.3</title><pubDate>Mon, 21 Dec 2026 14:56:09 GMT</pubDate><description>Studio PDF 2.9.3 · Build 85
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 3.0.0</title><pubDate>Mon, 21 Dec 2026 15:27:51 GMT</pubDate><description>Studio PDF 3.0.0 · Build 86
 
 English
 
-- Save an existing large document in the background. The file receives the exact confirmed revision, and later edits remain marked as unsaved.
-- Recovery keeps the previous checkpoint during replacement. A conflicting change on disk stops the save without overwriting the external file.
-- Open PDFs whose last compressed index ends at a flush boundary when the full table is present. Incomplete tables are rejected and the original file stays untouched.
-- A more compact representation reduces memory use in tagged PDFs with large sparse tables, preserving each entry and its position.
+- Move a photo, change its size and rotate it in sequence. Repeated size changes waiting for the same selection use the latest dimensions.
+- Large documents prepare history changes in the background. Results are accepted only for the matching document and revision, with the same toolbar layout.
+- Choose Edit → Rotate Page to turn the current page left or right by 90°, or by 180°. Undo and redo are available. Save to keep the new orientation.
+- Move and resize photos in large tagged PDFs with less memory. Previews defer font matching until you edit text. Cropped photos keep their clipping masks.
 
 Italiano
 
-- Salva i documenti pesanti già aperti da disco in sottofondo. Il file riceve la versione confermata e le modifiche successive restano contrassegnate come da salvare.
-- Il recupero conserva la bozza precedente durante la sostituzione. Se il file cambia sul disco, il salvataggio si interrompe senza sovrascrivere le modifiche esterne.
-- Si aprono anche i PDF il cui ultimo indice compresso termina senza chiusura standard, dopo la verifica di tutte le righe. Le tabelle incomplete vengono respinte e l’originale resta intatto.
-- I PDF con tabelle di accessibilità molto estese usano meno memoria. Ogni voce della tabella mantiene la propria posizione.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.3/Studio-PDF-2.9.3-aggiornamento.zip" length="35524249" type="application/octet-stream" sparkle:version="85" sparkle:shortVersionString="2.9.3" sparkle:edSignature="NcZ983cLEwKsufAiewSfPaaP88Sdgm+DgtVx0hMVJYRWCTWEyC6SzDhvKWLWm5T245Q/YGAyKOYBpmerzQ1cAQ==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 4L1kD+RuJGQgP62vo16UDd1r/o/jtRlfgyBMsNEfuDyxqpNghqg5Ru3Puu+JqzYJA8B21C1Qd5keHCDHxEk8Aw==
-length: 2478
+- Sposta una foto, cambiane le dimensioni e ruotala in sequenza. Se modifichi più volte le misure in attesa sulla stessa selezione vengono usate le ultime impostate.
+- Nei documenti pesanti la cronologia delle modifiche viene preparata in sottofondo. I risultati si applicano solo al documento e alla revisione corretti. La disposizione dei comandi resta invariata.
+- Con Modifica → Ruota pagina puoi ruotare il foglio di 90° a sinistra o a destra, oppure di 180°. Puoi annullare o ripetere l’operazione. Salva il PDF per mantenere l’orientamento.
+- Spostare e ridimensionare le foto nei cataloghi complessi richiede meno memoria. La ricerca del font sul Mac avviene quando modifichi il testo. Le foto ritagliate conservano la maschera.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.0/Studio-PDF-3.0.0-aggiornamento.zip" length="35458592" type="application/octet-stream" sparkle:version="86" sparkle:shortVersionString="3.0.0" sparkle:edSignature="mdzuYtMWlWkxc12z2UktK+tuo15LOoUDeAVIcgxeLgcFdXOevmD1AeYCyNpejb4rX6OpCegPvs34hfG+ByZyAQ==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: Noms/lkwjx4iQGOzEGDXQOrh5RD/6VI9uV/bPDDx0K6AnCwfLvBR+Pn8JlYyxkHX4gLeZjAvCl8HOfUk9WECDQ==
+length: 2588
 -->
