@@ -5793,3 +5793,62 @@ fn large_save_keeps_later_changes_dirty_and_detects_conflicts() -> Result<()> {
     assert!(t.studio.current().dirty());
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn chained_move_resize_rotate_and_history_on_one_selection() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let original = t.studio.current().history.current().clone();
+    let other = t.studio.view.as_ref().unwrap().items[1].bounds;
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.studio.action(
+        &t.ctx,
+        Action::Transform([100., 550., 300., 650.], [115., 550., 315., 650.]),
+    )?;
+    assert!(t.studio.photo_move.is_some());
+    t.studio.action(&t.ctx, Action::ImageResize([120., 60.]))?;
+    t.studio.action(&t.ctx, Action::ImageResize([100., 50.]))?;
+    t.studio.action(&t.ctx, Action::RotateSelection(90.))?;
+    wait_geometry(&mut t);
+    assert_photo_position(selected_image_bounds(&t), [140., 575., 190., 675.]);
+    assert_photo_position(t.studio.view.as_ref().unwrap().items[1].bounds, other);
+    for _ in 0..3 {
+        t.studio.action(&t.ctx, Action::Undo)?;
+        wait_geometry(&mut t);
+    }
+    assert_eq!(t.studio.current().history.current(), &original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn permanent_page_rotation_distinct_from_view_and_undoable() -> Result<()> {
+    let mut t = image_test_pilot()?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::Cmd("rotate"))?;
+    assert_eq!(t.studio.ui.angle, 1);
+    assert!(!t.studio.current().history.can_undo());
+    assert_eq!(t.studio.engine.page_rotations(&original)?, [0]);
+    t.studio.ui.upright = true;
+    for (action, angle) in [
+        (Action::Cmd("rotpage-left"), 3),
+        (Action::Undo, 0),
+        (Action::Redo, 3),
+        (Action::Cmd("rotpage-half"), 1),
+        (Action::Cmd("rotpage"), 2),
+        (Action::Cmd("rotpage-half"), 0),
+    ] {
+        t.studio.action(&t.ctx, action)?;
+        assert_eq!(t.studio.ui.angle, 0);
+        assert!(!t.studio.ui.upright);
+        assert_eq!(t.studio.view.as_ref().unwrap().rotation, angle);
+        let bytes = t.studio.current().history.current();
+        assert_eq!(t.studio.engine.page_rotations(bytes)?, [angle]);
+    }
+    let active = t.studio.active;
+    t.studio.docs[active].locked = true;
+    let before = t.studio.current().history.current().clone();
+    assert!(t.studio.action(&t.ctx, Action::Cmd("rotpage")).is_err());
+    assert!(t.studio.current().history.current() == &before);
+    Ok(())
+}

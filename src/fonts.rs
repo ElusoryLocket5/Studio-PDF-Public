@@ -71,8 +71,15 @@ fn original_label(id: u32) -> &'static str {
         .unwrap_or(crate::localization::tr("Carattere originale"))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FONT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Typeface {
     pub fn from_name(name: &str) -> Self {
+        #[cfg(test)]
+        FONT_LOOKUPS.set(FONT_LOOKUPS.get() + 1);
         match normalized(name).as_str() {
             "helvetica" => Self::Regular,
             "helveticabold" => Self::Bold,

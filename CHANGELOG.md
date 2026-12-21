@@ -4,6 +4,22 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 3.0.0
+
+**English**
+
+- Move a photo, change its size and rotate it in sequence. Repeated size changes waiting for the same selection use the latest dimensions.
+- Large documents prepare history changes in the background. Results are accepted only for the matching document and revision, with the same toolbar layout.
+- Choose Edit → Rotate Page to turn the current page left or right by 90°, or by 180°. Undo and redo are available. Save to keep the new orientation.
+- Move and resize photos in large tagged PDFs with less memory. Previews defer font matching until you edit text. Cropped photos keep their clipping masks.
+
+**Italiano**
+
+- Sposta una foto, cambiane le dimensioni e ruotala in sequenza. Se modifichi più volte le misure in attesa sulla stessa selezione vengono usate le ultime impostate.
+- Nei documenti pesanti la cronologia delle modifiche viene preparata in sottofondo. I risultati si applicano solo al documento e alla revisione corretti. La disposizione dei comandi resta invariata.
+- Con Modifica → Ruota pagina puoi ruotare il foglio di 90° a sinistra o a destra, oppure di 180°. Puoi annullare o ripetere l’operazione. Salva il PDF per mantenere l’orientamento.
+- Spostare e ridimensionare le foto nei cataloghi complessi richiede meno memoria. La ricerca del font sul Mac avviene quando modifichi il testo. Le foto ritagliate conservano la maschera.
+
 ## 2.9.3
 
 **English**

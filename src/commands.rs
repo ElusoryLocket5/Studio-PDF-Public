@@ -2,6 +2,34 @@ use super::*;
 pub(super) mod batch;
 use std::io::{Cursor, Write};
 use studio_pdf::{PageOp as Op, SignatureFieldEdit};
+pub(super) const PAGE_TURNS: [(&str, &str, Op); 3] = [
+    ("Ruota a sinistra di 90°", "rotpage-left", Op::RotateLeft),
+    ("Ruota a destra di 90°", "rotpage", Op::Rotate),
+    ("Ruota di 180°", "rotpage-half", Op::RotateHalf),
+];
+
+pub(super) fn page_rotation(cmd: &str) -> Option<Op> {
+    PAGE_TURNS.iter().find(|(_, id, _)| *id == cmd).map(|p| p.2)
+}
+
+pub(super) fn page_rotated() -> String {
+    studio_pdf::localized!("Pagina ruotata. Salva il PDF per mantenere la modifica." => "Page rotated. Save the PDF to keep this change.")
+}
+
+impl Studio {
+    pub(super) fn can_rotate_page(&self) -> bool {
+        !self.ui.empty
+            && !self.ui.home
+            && !self.ui.compare
+            && !self.opening_busy()
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|v| v.pages_editable && !v.read_only)
+            && !self.current().locked
+    }
+}
+
 pub(super) fn store(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut f = fs::OpenOptions::new()
         .create_new(true)
@@ -374,6 +402,19 @@ impl Studio {
     }
     pub(super) fn command(&mut self, ctx: &Context, c: &'static str) -> Result<()> {
         if self.ui.empty && !Action::Cmd(c).available_on_empty_home() {
+            return Ok(());
+        }
+        if let Some(op) = page_rotation(c) {
+            if !self.can_rotate_page() {
+                return Err(studio_pdf::localized!("Questa pagina non è modificabile." => "This page cannot be edited.").into());
+            }
+            // A temporary upright view must not mask a successful PDF edit.
+            let upright = std::mem::take(&mut self.ui.upright);
+            if let Err(error) = self.op(ctx, op) {
+                self.ui.upright = upright;
+                return Err(error);
+            }
+            self.status = page_rotated();
             return Ok(());
         }
         if let Some(i) = self.ui.signature_widget {
@@ -753,7 +794,6 @@ impl Studio {
                 self.selected = None;
                 self.ui.draw = "";
             }
-            "rotpage" => self.op(ctx, Op::Rotate)?,
             "cropimage" => {
                 // Il ritaglio rapido lavora in coordinate di pagina e rigenera
                 // il contenuto. Per una cornice esistente usa i pixel originali.

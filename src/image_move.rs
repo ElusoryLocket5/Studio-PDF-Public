@@ -26,6 +26,9 @@ fn clip_insertion(data: &[u8], draw: &Draw) -> Result<usize> {
         match op.operator.as_str() {
             "q" if !painted => depth += 1,
             "Q" if depth > 0 => depth -= 1,
+            // Tagged PDFs can switch logical spans before restoring the clip.
+            // These operators neither paint nor change the graphics matrix.
+            "BMC" | "BDC" | "EMC" | "MP" | "DP" => {}
             "W" | "W*" if !painted => mask = true,
             "Do" if mask && !painted && depth > 0 => painted = true,
             "m" | "l" | "c" | "v" | "y" | "h" | "re" | "n" | "cm" | "gs" | "g" | "G" | "k"
@@ -212,12 +215,27 @@ impl PageDraw {
 pub(super) fn commit_stream(
     pdf: &mut Document,
     page: ObjectId,
-    mut ids: Vec<ObjectId>,
+    ids: Vec<ObjectId>,
     slot: usize,
     data: Vec<u8>,
 ) -> Result<()> {
     let old_id = ids[slot];
-    let mut updated = pdf.get_object(old_id)?.as_stream()?.clone();
+    let source = pdf.get_object(old_id)?.as_stream()?.clone();
+    install_stream(pdf, page, ids, slot, data, source)?;
+    if !pdf.traverse_objects(|_| {}).contains(&old_id) {
+        pdf.objects.remove(&old_id);
+    }
+    Ok(())
+}
+
+fn install_stream(
+    pdf: &mut Document,
+    page: ObjectId,
+    mut ids: Vec<ObjectId>,
+    slot: usize,
+    data: Vec<u8>,
+    mut updated: Stream,
+) -> Result<()> {
     updated.set_plain_content(data);
     updated.compress()?;
     ids[slot] = pdf.add_object(updated);
@@ -227,9 +245,6 @@ pub(super) fn commit_stream(
         Object::Array(ids.into_iter().map(Object::Reference).collect())
     };
     pdf.get_dictionary_mut(page)?.set("Contents", contents);
-    if !pdf.traverse_objects(|_| {}).contains(&old_id) {
-        pdf.objects.remove(&old_id);
-    }
     Ok(())
 }
 
@@ -313,6 +328,7 @@ impl Engine {
         // image, content stream or indirect /Contents array.
         let mut pdf = crate::pdf_index::load(bytes)?;
         let page = structure::page_id(&pdf, sel.page)?;
+        let within_page = detach.is_none();
         if let Some((area, kinds)) = detach {
             graphics::edit_streams(&mut pdf, page, |data| {
                 Ok(graphic_stream::isolate_page_clip(data, &kinds, &[index], area).into_owned())
@@ -333,8 +349,21 @@ impl Engine {
                 .data
                 .splice(call.start..call.start, format!("\nq {matrix} cm\n").bytes());
         }
-        target.commit(&mut pdf, page)?;
-        let next = self.write_structured(pdf, pages)?;
+        // Preserve the original stream and all other pages. Avoid expanding
+        // compressed object trees for a single photo in a large document.
+        // Detaching a page clip can already have edited several streams.
+        let next = if bytes.len() >= 16 << 20 && within_page {
+            let source = pdf
+                .get_object(target.ids[target.slot])?
+                .as_stream()?
+                .clone();
+            self.write_page_patch(bytes, pdf, page, pages, |output| {
+                install_stream(output, page, target.ids, target.slot, target.data, source)
+            })?
+        } else {
+            target.commit(&mut pdf, page)?;
+            self.write_structured(pdf, pages)?
+        };
         let next = self.carry_groups(bytes, next, sel.page, None)?;
         self.verify_transform_geometry(bytes, &next, sel, from, to)?;
         self.verify_image_appearance(bytes, &next, sel, from, to)?;
@@ -345,6 +374,77 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_photo_clip_admits_markers_but_never_a_second_paint() -> Result<()> {
+        let data = b"/Figure BMC q 0 0 40 30 re W n q 40 0 0 30 0 0 cm /Im Do Q EMC /Artifact <</MCID 2>> BDC Q EMC";
+        let draws = draw_ranges(data)?;
+        assert_eq!(clip_insertion(data, &draws[0])?, 13);
+        for more in ["0 0 1 1 re f", "/Other Do", "BT (Text) Tj ET"] {
+            let raw = format!("q 0 0 1 1 re W n /Im Do /Span BMC {more} EMC Q");
+            assert!(clip_insertion(raw.as_bytes(), &draw_ranges(raw.as_bytes())?[0]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "richiede PDFIUM_LIB"]
+    fn large_photo_move_preserves_shared_stream_and_widget() -> Result<()> {
+        use lopdf::dictionary;
+        let path = std::env::var_os("PDFIUM_LIB").unwrap();
+        let engine = Engine::load(std::path::Path::new(&path))?;
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            32,
+            16,
+            image::Rgb([25, 100, 150]),
+        ));
+        let two = engine.page_op(&engine.blank()?, 0, PageOp::Blank)?;
+        let bounds = [100., 550., 300., 650.];
+        let two = engine.add_image(&two, 0, bounds, &image)?;
+        let mut d = crate::pdf_index::load(&two)?;
+        let a = structure::page_id(&d, 0)?;
+        let b = structure::page_id(&d, 1)?;
+        for key in ["Contents", "Resources"] {
+            let item = d.get_dictionary(a)?.get(key.as_bytes())?.clone();
+            d.get_dictionary_mut(b)?.set(key, item);
+        }
+        let widget = d.add_object(dictionary! {
+            "Type"=>"Annot", "Subtype"=>"Widget", "FT"=>"Tx", "P"=>a,
+            "T"=>Object::string_literal("Example"),"V"=>Object::string_literal("Value"),
+            "Rect"=>vec![10.into(),10.into(),90.into(),30.into()]
+        });
+        d.get_dictionary_mut(a)?
+            .set("Annots", vec![Object::Reference(widget)]);
+        d.catalog_mut()?.set(
+            "AcroForm",
+            dictionary! {"Fields"=>vec![Object::Reference(widget)]},
+        );
+        let padding = d.add_object(
+            Stream::new(lopdf::Dictionary::new(), vec![0; 16 << 20]).with_compression(false),
+        );
+        d.catalog_mut()?.set("TestPadding", padding);
+        let source = engine.write_structured(d, 2)?;
+        let selected = engine.select_item(&source, 0, 0)?;
+        let changed = engine.transform(&source, &selected, bounds, [80., 560., 240., 640.])?;
+        assert!(changed.starts_with(&source));
+        assert!(changed.len() - source.len() < 64 * 1024);
+        let after = crate::pdf_index::exact(&changed)?;
+        let before = crate::pdf_index::exact(&source)?;
+        assert_eq!(
+            before.get_dictionary(widget)?,
+            after.get_dictionary(widget)?
+        );
+        assert_eq!(before.get_page_content(b)?, after.get_page_content(b)?);
+        assert_ne!(before.get_page_content(a)?, after.get_page_content(a)?);
+        let preview = engine.preview(&changed, 0)?;
+        assert_eq!(
+            engine.inspect_page(&changed, 0, &preview).fields[0].value,
+            "Value"
+        );
+        let blank_neighbour = engine.render_page(&source, 1, 400)?;
+        assert!(blank_neighbour == engine.render_page(&changed, 1, 400)?);
+        Ok(())
+    }
 
     #[test]
     fn only_real_draw_operators_identify_photos() -> Result<()> {

@@ -1210,6 +1210,17 @@ impl Studio {
         } else {
             doc.history.apply(data);
         }
+        self.finish_view(page, view, reader, message);
+    }
+
+    fn finish_view(
+        &mut self,
+        page: i32,
+        view: View,
+        reader: studio_pdf::worker::PageReader,
+        message: &str,
+    ) {
+        let doc = &mut self.docs[self.active];
         // Gli indici possono cambiare dopo rimozioni o sostituzioni di oggetti.
         // Le trasformazioni, che mantengono gli indici, conservano la cache sotto.
         self.ui.image_editors.retain(|(id, _, _), _| *id != doc.id);

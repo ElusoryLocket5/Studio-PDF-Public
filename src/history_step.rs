@@ -107,6 +107,28 @@ mod tests {
     use super::*;
     use crate::History;
     #[test]
+    fn incremental_moves_keep_the_savepoint_across_a_full_rewrite() {
+        let base: Snapshot = vec![3; 16 << 20].into();
+        let mut history = History::new(base.clone());
+        for v in [4, 5] {
+            let mut next = history.current().to_vec();
+            next.extend_from_slice(&[v; 400]);
+            history.apply_move(next.into(), &base);
+        }
+        let rewritten: Snapshot = vec![7; 16 << 20].into();
+        history.apply_move(rewritten.clone(), &base);
+        history.trim(base.len() + 128 * 1024, 64);
+        for _ in 0..3 {
+            assert!(history.navigate(true, &base));
+        }
+        assert!(Arc::ptr_eq(history.current(), &base));
+        for _ in 0..3 {
+            assert!(history.navigate(false, &base));
+        }
+        assert!(history.current() == &rewritten);
+    }
+
+    #[test]
     fn large_moves_round_trip_through_growth_truncation_and_branching() {
         let base: Snapshot = vec![42u8; (16 << 20) + 3].into();
         let mut h = History::new(base.clone());

@@ -168,6 +168,10 @@ impl Job {
         });
         if let Some(origin) = press.filter(|&pos| over(pos)) {
             if let Some((index, rect)) = self.hit(origin, view, canvas, neighbours) {
+                // A queued transform is attached to the original selection.
+                if self.follow.adjusting() && index != self.plan.index {
+                    return;
+                }
                 view.request_photo(ctx, doc, reader, index);
                 self.grab = Some(Grab {
                     index,

@@ -97,6 +97,46 @@ impl Engine {
         drop(d);
         self.checked(data, count)
     }
+    /// Only for a non-destructive change to one page dictionary and optional
+    /// new objects. Never use incremental output for deletion or redaction.
+    pub(super) fn write_page_patch(
+        &self,
+        bytes: &[u8],
+        mut doc: Document,
+        page: ObjectId,
+        count: i32,
+        patch: impl FnOnce(&mut Document) -> Result<()>,
+    ) -> Result<Snapshot> {
+        if doc.page_iter().filter(|&kid| kid == page).count() != 1 {
+            return Err(crate::localized!("La pagina è condivisa da più posizioni nel PDF." => "This page occurs more than once in the PDF.").into());
+        }
+        crate::font_resources::check_original(&mut doc)?;
+        // Reference only an original, unambiguous index. A displaced index
+        // or hybrid trailer needs a normal, self-contained rewrite.
+        let offset = memchr::memmem::rfind(bytes, b"startxref")
+            .and_then(|i| bytes[i + 9..].split(|b| *b == b'%').next())
+            .and_then(|s| std::str::from_utf8(s.trim_ascii()).ok())
+            .and_then(|s| s.parse::<usize>().ok());
+        if !bytes.starts_with(b"%PDF-")
+            || offset != Some(doc.xref_start)
+            || doc.xref_start == 0
+            || doc.trailer.has(b"XRefStm")
+            || doc.max_id > 2_000_000
+        {
+            patch(&mut doc)?;
+            return self.write_structured(doc, count);
+        }
+        let mut delta = lopdf::IncrementalDocument::create_from(bytes.to_vec(), doc);
+        delta.opt_clone_object_to_new_document(page)?;
+        patch(&mut delta.new_document)?;
+        // The new cross-reference stream is written unfiltered.
+        delta.new_document.trailer.remove(b"DecodeParms");
+        let mut out = Vec::with_capacity(bytes.len().saturating_add(4096));
+        delta.save_to(&mut out)?;
+        drop(delta);
+        self.checked(out, count)
+    }
+
     /// I nomi dei campi sono condivisi fra tutte le pagine del documento.
     pub fn unused_field_name(&self, bytes: &[u8], base: &str) -> Result<String> {
         let doc = crate::pdf_index::load(bytes)?;
@@ -127,7 +167,13 @@ impl Engine {
         fields(&doc, page)
     }
     pub fn page_op(&self, bytes: &[u8], page: i32, op: PageOp) -> Result<Snapshot> {
-        let mut original = self.editable(bytes)?;
+        // A dictionary-only rotation never regenerates PDFium font tables.
+        let mut original = if matches!(op, PageOp::Rotate | PageOp::RotateLeft | PageOp::RotateHalf)
+        {
+            self.open_for_edit(bytes)?
+        } else {
+            self.editable(bytes)?
+        };
         let n = original.pages().len();
         if !(0..n).contains(&page) {
             return Err("Pagina non valida.".into());
@@ -195,14 +241,38 @@ impl Engine {
                 pg.set("MediaBox", array([0., 0., w, h]));
                 pg.set("CropBox", array([0., 0., w, h]));
             }
-            PageOp::Rotate => {
-                let rot = match p.rotation()? {
-                    PdfPageRenderRotation::None => 90,
-                    PdfPageRenderRotation::Degrees90 => 180,
-                    PdfPageRenderRotation::Degrees180 => 270,
-                    _ => 0,
+            PageOp::Rotate | PageOp::RotateLeft | PageOp::RotateHalf => {
+                // PDFium resolves /Rotate inherited from a /Pages ancestor.
+                // Override it on this leaf only. Never transform the contents,
+                // annotation rectangles, shared resources or the parent tree.
+                let (size, current) = Self::page_dimensions(&p)?;
+                let step = match op {
+                    PageOp::RotateLeft => 3,
+                    PageOp::RotateHalf => 2,
+                    _ => 1,
                 };
-                d.get_dictionary_mut(id)?.set("Rotate", rot);
+                let expected = (current + step) % 4;
+                let degrees = i64::from(expected) * 90;
+                drop(p);
+                drop(original);
+                let next = self.write_page_patch(bytes, d, id, n, |output| {
+                    output.get_dictionary_mut(id)?.set("Rotate", degrees);
+                    Ok(())
+                })?;
+                let check = self.open(&next)?;
+                let observed = Self::page_dimensions(&check.pages().get(page)?)?;
+                let wanted = if step == 2 { size } else { [size[1], size[0]] };
+                if observed.1 != expected
+                    || observed
+                        .0
+                        .into_iter()
+                        .zip(wanted)
+                        .any(|(a, b)| (a - b).abs() > 0.01)
+                {
+                    return Err(crate::localized!("Rotazione non verificata. Documento invariato." => "Could not verify the rotation. The document is unchanged.").into());
+                }
+                drop(check);
+                return Ok(next);
             }
             PageOp::Crop(rect) => {
                 let [l, b, r, t] =
@@ -728,4 +798,47 @@ fn compressione_non_unisce_spazi_colore_o_identita_diversi() {
     share_images(&mut d);
     d.prune_objects();
     assert_eq!(d.objects.len(), 4);
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn permanent_page_inherited_rotation_keeps_sibling_annotations_and_crop() -> Result<()> {
+    let path = std::env::var_os("PDFIUM_LIB").unwrap();
+    let engine = Engine::load(Path::new(&path))?;
+    let two = engine.page_op(&engine.blank()?, 0, PageOp::Blank)?;
+    let two = engine.insert_text(&two, 0, [80., 600.], "A4", Style::default())?;
+    let two = engine.attach(&two, 0, "sample.txt", b"Example".to_vec())?;
+    let mut doc = crate::pdf_index::load(&two)?;
+    let a = page_id(&doc, 0)?;
+    let b = page_id(&doc, 1)?;
+    let parent = doc.get_dictionary(a)?.get(b"Parent")?.as_reference()?;
+    assert_eq!(
+        doc.get_dictionary(b)?.get(b"Parent")?.as_reference()?,
+        parent
+    );
+    for id in [a, b] {
+        doc.get_dictionary_mut(id)?.remove(b"Rotate");
+    }
+    doc.get_dictionary_mut(a)?
+        .set("CropBox", array([12., 18., 550., 780.]));
+    doc.get_dictionary_mut(parent)?.set("Rotate", 90);
+    let source = engine.write_structured(doc, 2)?;
+    assert_eq!(engine.page_rotations(&source)?, [1, 1]);
+    let turned = engine.page_op(&source, 0, PageOp::RotateLeft)?;
+    assert_eq!(engine.page_rotations(&turned)?, [0, 1]);
+    assert!(turned.starts_with(&source));
+    let before = crate::pdf_index::exact(&source)?;
+    let after = crate::pdf_index::exact(&turned)?;
+    let mut expected = before.get_dictionary(a)?.clone();
+    expected.set("Rotate", 0);
+    assert_eq!(after.get_dictionary(a)?, &expected);
+    assert_eq!(before.get_dictionary(b)?, after.get_dictionary(b)?);
+    assert_eq!(
+        before.get_dictionary(parent)?,
+        after.get_dictionary(parent)?
+    );
+    assert_eq!(before.get_page_content(a)?, after.get_page_content(a)?);
+    let back = engine.page_op(&turned, 0, PageOp::Rotate)?;
+    assert!(engine.render_page(&source, 0, 460)? == engine.render_page(&back, 0, 460)?);
+    Ok(())
 }

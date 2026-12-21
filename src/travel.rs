@@ -23,6 +23,7 @@ pub(super) struct Job {
     data: Weak<[u8]>,
     queue: VecDeque<Action>,
     draw: &'static str,
+    rotating: bool,
 }
 
 fn interrupted() -> String {
@@ -31,7 +32,11 @@ fn interrupted() -> String {
 
 impl Studio {
     pub(super) fn start_revision(&mut self, ctx: &Context, action: &Action) -> Result<bool> {
-        if !matches!(action, Action::Paste | Action::Undo | Action::Redo)
+        let turn = match action {
+            Action::Cmd(cmd) => commands::page_rotation(cmd).filter(|_| self.can_rotate_page()),
+            _ => None,
+        };
+        if (turn.is_none() && !matches!(action, Action::Paste | Action::Undo | Action::Redo))
             || self.ui.empty
             || self.ui.home
             || self.ui.compare
@@ -57,6 +62,7 @@ impl Studio {
             }
             Action::Undo if doc.history.can_undo() => None,
             Action::Redo if doc.history.can_redo() => None,
+            _ if turn.is_some() => None,
             _ => return Ok(false),
         };
         let draw = if clip.is_none() && commands::repeatable(self.ui.draw) {
@@ -78,11 +84,16 @@ impl Studio {
             data: Arc::downgrade(&data),
             queue: VecDeque::new(),
             draw,
+            rotating: turn.is_some(),
         };
         std::thread::Builder::new().name("Revisione PDF".into()).spawn(move||{
             let run=|| -> Result<Ready>{
                 let engine=Engine::load(&library()?)?;
-                let message=if let Some(sel)=clip{
+                let message=if let Some(op)=turn{
+                    let next=reader.edit_scope(&data,None,|| engine.page_op(&data,page,op))?;
+                    history.apply_move(next,&saved);
+                    commands::page_rotated()
+                }else if let Some(sel)=clip{
                     let next=engine.paste(&data,page,&sel,studio_pdf::Offset{x:12.,y:-12.})?;
                     history.apply(next);
                     studio_pdf::localized!("Oggetti incollati: {}. Seleziona l'immagine per spostarla." => "Pasted {} objects. Select the image to move it.",sel.count())
@@ -119,11 +130,17 @@ impl Studio {
             | Action::Undo
             | Action::Redo
             | Action::Paste
+            | Action::Cmd("rotpage" | "rotpage-left" | "rotpage-half")
                 if job.queue.len() < 64
-                    && job
-                        .queue
-                        .iter()
-                        .all(|a| matches!(a, Action::Undo | Action::Redo | Action::Paste)) =>
+                    && job.queue.iter().all(|a| {
+                        matches!(
+                            a,
+                            Action::Undo
+                                | Action::Redo
+                                | Action::Paste
+                                | Action::Cmd("rotpage" | "rotpage-left" | "rotpage-half")
+                        )
+                    }) =>
             {
                 job.queue.push_back(action)
             }
@@ -163,18 +180,12 @@ impl Studio {
             }
             Err(_) => return Err(interrupted().into()),
         };
-        self.ui.image_editors.retain(|(id, _, _), _| *id != job.tab);
         doc.history = ready.history;
-        doc.revision = doc.revision.wrapping_add(1);
-        doc.page = ready.page;
-        self.ui.page_cache.bind(Some(doc));
-        self.ui.page_cache.reader = ready.reader;
-        self.reset_page();
-        self.view = Some(ready.view);
-        self.selected = None;
-        self.edit = None;
+        if job.rotating {
+            self.ui.upright = false;
+        }
+        self.finish_view(ready.page, ready.view, ready.reader, &ready.message);
         self.ui.draw = job.draw;
-        self.status = ready.message;
         for action in job.queue {
             self.action(ctx, action)?;
         }

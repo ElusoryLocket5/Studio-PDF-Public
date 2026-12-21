@@ -15,8 +15,59 @@ enum EditKind {
     Group(bool),
 }
 
+// Intents carry no PDF indices. Reapply them to the selection reconstructed
+// from the checked result. A failed operation drops the rest, including Save.
+#[derive(Default)]
+pub(super) struct Follow {
+    steps: std::collections::VecDeque<Action>,
+    save: Option<Action>,
+    navigation: Option<Action>,
+}
+impl Follow {
+    pub(super) fn adjusting(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    pub(super) fn enqueue(&mut self, action: Action) -> Result<()> {
+        match (self.steps.back_mut(), action) {
+            (_, cmd @ (Action::Save | Action::SaveAs | Action::SaveCopy)) => self.save = Some(cmd),
+            (_, cmd @ (Action::Page(_) | Action::Home | Action::Close | Action::Switch(_))) => {
+                self.navigation = Some(cmd)
+            }
+            (Some(Action::RotateSelection(old)), Action::RotateSelection(angle)) => {
+                *old = (*old + angle) % 360.;
+                if *old == 0. {
+                    self.steps.pop_back();
+                }
+            }
+            (Some(Action::ImageResize(old)), Action::ImageResize(size)) => *old = size,
+            (_, cmd @ (Action::ImageResize(_) | Action::RotateSelection(_))) => {
+                if self.steps.len() >= 32 {
+                    return Err(working().into());
+                }
+                self.steps.push_back(cmd);
+            }
+            _ => return Err(working().into()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self, studio: &mut Studio, ctx: &Context) -> Result<()> {
+        for action in self
+            .steps
+            .into_iter()
+            .chain(self.save)
+            .chain(self.navigation)
+        {
+            studio.action(ctx, action)?;
+        }
+        Ok(())
+    }
+}
+
 struct Prepared {
     data: Snapshot,
+    history: History,
     reader: PageReader,
     view: View,
     selection: Option<Selection>,
@@ -41,8 +92,7 @@ pub(super) struct Job {
     delta: [f32; 2],
     grab: Option<Pos2>,
     preview_shift: Vec2,
-    deferred: Option<Action>,
-    follow: Option<Action>,
+    follow: crate::pending::Follow,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -256,6 +306,8 @@ impl Studio {
         let source = doc.history.current().clone();
         let data = source.clone();
         let reader = self.ui.page_cache.reader.clone();
+        let mut history = doc.history.clone();
+        let saved = doc.saved.clone();
         let page = doc.page;
         let (send, reply) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -316,8 +368,13 @@ impl Studio {
                         } else {
                             None
                         };
+                        if stop.load(Ordering::Acquire) {
+                            return Err(interrupted().into());
+                        }
+                        history.apply_move(next.clone(), &saved);
                         Ok(Prepared {
                             data: next,
+                            history,
                             view,
                             reader,
                             selection,
@@ -346,8 +403,7 @@ impl Studio {
             delta: [0.; 2],
             grab: None,
             preview_shift: Vec2::ZERO,
-            deferred: None,
-            follow: None,
+            follow: Default::default(),
         });
         self.drag_start = None;
         self.status.clear();
@@ -373,21 +429,15 @@ impl Studio {
                 job.delta[0] += x;
                 job.delta[1] += y;
             }
-            Action::Save | Action::SaveCopy | Action::SaveAs => job.deferred = Some(action),
-            Action::Close | Action::Page(_) | Action::Home | Action::Switch(_)
-                if job.deferred.is_none() =>
-            {
-                job.deferred = Some(action)
-            }
-            Action::RotateSelection(a) if !job.release => match &mut job.follow {
-                Some(Action::RotateSelection(prev)) => *prev += a,
-                None => job.follow = Some(action),
-                _ => self.status = working(),
-            },
-            Action::ImageResize(_)
-                if !job.release && !matches!(job.follow, Some(Action::RotateSelection(_))) =>
-            {
-                job.follow = Some(action)
+            Action::Save
+            | Action::SaveCopy
+            | Action::SaveAs
+            | Action::Close
+            | Action::Page(_)
+            | Action::Home
+            | Action::Switch(_) => job.follow.enqueue(action)?,
+            Action::RotateSelection(_) | Action::ImageResize(_) if !job.release => {
+                job.follow.enqueue(action)?
             }
             _ => self.status = working(),
         }
@@ -440,7 +490,8 @@ impl Studio {
             [job.page; 2],
             &self.ui.page_cache,
         );
-        self.commit_view(ready.data, job.page, ready.view, ready.reader, true, "");
+        self.docs[self.active].history = ready.history;
+        self.finish_view(job.page, ready.view, ready.reader, "");
         self.ui.partner = partner;
         self.note_placement(&job.items);
         let view = self.view.as_ref().unwrap();
@@ -498,12 +549,7 @@ impl Studio {
         if !job.release && job.delta != [0.; 2] && !self.elements().is_empty() {
             self.action(ctx, Action::Nudge(job.delta))?;
         }
-        if let Some(cmd) = job.follow.take() {
-            self.action(ctx, cmd)?;
-        }
-        if let Some(cmd) = job.deferred.take() {
-            self.action(ctx, cmd)?;
-        }
+        std::mem::take(&mut job.follow).finish(self, ctx)?;
         Ok(())
     }
 }

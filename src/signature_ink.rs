@@ -23,7 +23,8 @@ fn references(doc: &Document) -> HashMap<ObjectId, usize> {
             }
             Object::Dictionary(d) => stack.extend(d.iter().map(|(_, v)| v)),
             Object::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
-            Object::Array(a) => stack.extend(a),
+            // Sparse /ParentTree arrays can contain millions of empty slots.
+            Object::Array(a) => stack.extend(a.iter().filter(|o| !matches!(o, Object::Null))),
             _ => {}
         }
     }
@@ -269,18 +270,40 @@ fn annotations(
 
 impl Engine {
     pub fn ink_signatures(&self, bytes: &[u8], page: i32) -> Result<Vec<Field>> {
-        let doc = crypto::unsigned_document(bytes)?;
-        let p = structure::page_id(&doc, page)?;
-        let refs = references(&doc);
+        Self::inspected_ink(&crate::pdf_index::exact(bytes)?, page)
+    }
+
+    // Only annotation and appearance dictionaries are needed for inspection.
+    // The edit path still validates the original, fully loaded document.
+    pub(crate) fn inspected_ink(doc: &Document, page: i32) -> Result<Vec<Field>> {
+        crypto::check_unsigned(doc)?;
+        let p = structure::page_id(doc, page)?;
+        if doc
+            .get_dictionary(p)?
+            .get_deref(b"Annots", doc)
+            .and_then(Object::as_array)
+            .is_ok_and(|list| {
+                !list.iter().any(|a| {
+                    a.as_reference()
+                        .and_then(|id| doc.get_dictionary(id))
+                        .and_then(|d| d.get(b"Subtype"))
+                        .and_then(Object::as_name)
+                        .is_ok_and(|name| name == b"Ink")
+                })
+            })
+        {
+            return Ok(vec![]);
+        }
+        let refs = references(doc);
         let mut fields = vec![];
-        for item in annotations(&doc, p, &refs)? {
+        for item in annotations(doc, p, &refs)? {
             let Ok(id) = item.as_reference() else {
                 continue;
             };
             if refs.get(&id) != Some(&1) {
                 continue;
             }
-            if let Some(ink) = Ink::read(&doc, p, id) {
+            if let Some(ink) = Ink::read(doc, p, id) {
                 fields.push(Field {
                     id,
                     owner: id,

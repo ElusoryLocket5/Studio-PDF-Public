@@ -745,6 +745,11 @@ impl SignatureVerification {
 
 pub(crate) fn unsigned_document(bytes: &[u8]) -> Result<Document> {
     let doc = crate::pdf_index::exact(bytes)?;
+    check_unsigned(&doc)?;
+    Ok(doc)
+}
+
+pub(crate) fn check_unsigned(doc: &Document) -> Result<()> {
     if doc.is_encrypted() || doc.encryption_state.is_some() {
         return Err("Apri una copia non protetta prima di applicare questa operazione.".into());
     }
@@ -763,7 +768,7 @@ pub(crate) fn unsigned_document(bytes: &[u8]) -> Result<Document> {
             "Il documento contiene già una firma: questa operazione la invaliderebbe.".into(),
         );
     }
-    Ok(doc)
+    Ok(())
 }
 fn resolved_array(doc: &Document, value: Option<&Object>) -> Result<Vec<Object>> {
     value.map_or_else(

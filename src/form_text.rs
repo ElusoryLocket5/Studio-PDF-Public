@@ -15,7 +15,8 @@ struct Row {
 
 pub(super) struct Block {
     pub text: String,
-    pub style: Style,
+    pub size: f32,
+    rgb: [u8; 3],
     pub name: String,
     rows: Vec<Row>,
     matrix: PdfMatrix,
@@ -137,11 +138,8 @@ pub(super) fn read(o: &PdfPageObject<'_>, text: &PdfPageText<'_>) -> Option<Bloc
     }
     Some(Block {
         text,
-        style: Style {
-            face: Typeface::from_name(&name),
-            size,
-            rgb,
-        },
+        size,
+        rgb,
         name,
         rows,
         matrix,
@@ -155,6 +153,16 @@ pub(super) fn block(p: &PdfPage<'_>, o: &PdfPageObject<'_>) -> Option<Block> {
 }
 
 impl Block {
+    // Previews need only the PDF font name and size. Resolve a local face
+    // on demand when editing, never while indexing or prefetching a page.
+    pub(super) fn style(&self) -> Style {
+        Style {
+            face: Typeface::from_name(&self.name),
+            size: self.size,
+            rgb: self.rgb,
+        }
+    }
+
     pub fn layout(self) -> LineGeometry {
         let first = &self.rows[0];
         let anchor = [first.x, first.y];
@@ -173,6 +181,7 @@ impl Block {
     fn runs(&self, value: &str, style: Style) -> Result<Vec<(f32, f32, String)>> {
         let mut runs = Vec::new();
         let mut y = self.rows[0].y;
+        let same_style = std::cell::OnceCell::new();
         for (i, s) in value.split('\n').enumerate() {
             if i >= 64 {
                 return Err(BLOCKED.into());
@@ -183,7 +192,7 @@ impl Block {
                 x = row.x;
                 y = row.y;
                 if row.text.contains("  ")
-                    && style == self.style
+                    && *same_style.get_or_init(|| style == self.style())
                     && !s.contains(char::is_whitespace)
                 {
                     let cells: Vec<_> = row
@@ -268,7 +277,7 @@ fn replace_cells(
     value: &str,
     style: Style,
 ) -> Option<lopdf::ObjectId> {
-    if block.style != style
+    if block.style() != style
         || !matches!(
             style.face,
             Typeface::Regular | Typeface::Bold | Typeface::Italic | Typeface::BoldItalic
@@ -425,7 +434,7 @@ impl Engine {
         let d = self.open(bytes)?;
         let mut p = d.pages().get(page)?;
         let block = block(&p, &p.objects().get(index)?).ok_or(BLOCKED)?;
-        if value == block.text && style == block.style {
+        if value == block.text && style == block.style() {
             return Ok(bytes.into());
         }
         let lines = Lines::capture(&p, &[index])?;
@@ -465,7 +474,7 @@ impl Engine {
             let new = self::block(&q, &q.objects().get(index)?).ok_or(BLOCKED)?;
             let same = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
             if same(&new.text) != same(value)
-                || (new.style.size - style.size).abs() > 0.05
+                || (new.size - style.size).abs() > 0.05
                 || (block.rows[0].x - new.rows[0].x).abs() > 0.1
                 || (block.rows[0].y - new.rows[0].y).abs() > 0.1
             {
@@ -483,4 +492,44 @@ impl Engine {
         let saved = lines.follow(self, saved, page)?;
         self.carry_groups(bytes, saved, page, None)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn prefetch_does_not_resolve_form_fonts_until_edit() -> Result<()> {
+    use crate::fonts::FONT_LOOKUPS;
+    let engine = Engine::load(std::path::Path::new(&std::env::var("PDFIUM_LIB")?))?;
+    let mut pdf = Document::load_mem(&engine.blank()?)?;
+    let id = structure::page_id(&pdf, 0)?;
+    let font = pdf.add_object(dictionary! {
+        "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica-Bold"
+    });
+    let form = pdf.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject", "Subtype"=>"Form",
+            "BBox"=>vec![0.into(),0.into(),100.into(),60.into()],
+            "Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font}}
+        },
+        b"BT /F 11 Tf 8 20 Td (Catalog) Tj ET".to_vec(),
+    ));
+    let contents = pdf.add_object(Stream::new(dictionary! {}, b"q /Label Do Q".to_vec()));
+    let page = pdf.get_dictionary_mut(id)?;
+    page.set("Contents", contents);
+    page.set(
+        "Resources",
+        dictionary! {"XObject"=>dictionary!{"Label"=>form}},
+    );
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes)?;
+    let before = FONT_LOOKUPS.get();
+    let preview = engine.preview(&bytes, 0)?;
+    assert_eq!(FONT_LOOKUPS.get(), before);
+    assert!(matches!(&preview.items[0].kind,Kind::Text(s) if s=="Catalog"));
+    let (name, size) = preview.items[0].font.as_ref().unwrap();
+    assert!(!name.is_empty());
+    let resolved = engine.style_at(&bytes, 0, 0)?;
+    assert!(FONT_LOOKUPS.get() > before);
+    assert_eq!(resolved.face, Typeface::from_name(name));
+    assert!((*size - resolved.size).abs() < 0.01);
+    Ok(())
 }

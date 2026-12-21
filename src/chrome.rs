@@ -1704,6 +1704,8 @@ impl Studio {
 
     pub(super) fn panels(&mut self, ctx: &Context, act: &mut Option<Action>) {
         self.prepare_text_dimensions();
+        #[cfg(target_os = "macos")]
+        let can_turn = self.can_rotate_page();
         let Some(v) = &self.view else { return };
         let (page, n) = (self.current().page, v.pages);
         if v.encrypted {
@@ -1931,7 +1933,10 @@ impl Studio {
                                         MenuEntry::item("Inserimento…", "insert", editable),
                                         MenuEntry::item("Estrai…", "extract", editable),
                                         MenuEntry::item("Muovi…", "move", editable),
-                                        MenuEntry::item("Ruota", "rotpage", editable),
+                                        MenuEntry::Submenu {
+                                            title: "Ruota pagina",
+                                            items: &native_menu::page_rotation_entries(can_turn),
+                                        },
                                         MenuEntry::Separator,
                                         MenuEntry::item("Elimina pagina…", "deletepage", editable),
                                     ]);
@@ -1950,7 +1955,9 @@ impl Studio {
                                             ("Inserimento", "insert"),
                                             ("Estrai", "extract"),
                                             ("Muovi", "move"),
-                                            ("Ruota", "rotpage"),
+                                            ("Ruota a sinistra di 90°", "rotpage-left"),
+                                            ("Ruota a destra di 90°", "rotpage"),
+                                            ("Ruota di 180°", "rotpage-half"),
                                             ("Elimina pagina", "deletepage"),
                                         ] {
                                             action_button(ui, txt, Action::Cmd(cmd), act);

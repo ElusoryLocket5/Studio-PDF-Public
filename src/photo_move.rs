@@ -241,6 +241,7 @@ struct Plan {
 
 struct Checked {
     next: Snapshot,
+    history: History,
     reader: PageReader,
     view: View,
     previous_page: Option<View>,
@@ -261,8 +262,7 @@ pub(super) struct Job {
     grab: Option<Grab>,
     work: Option<Work>,
     ready_at: Instant,
-    deferred: Option<Action>,
-    follow: Option<Action>,
+    follow: crate::pending::Follow,
 }
 
 struct Grab {
@@ -297,7 +297,14 @@ impl Plan {
             && Arc::ptr_eq(&self.data, doc.history.current())
     }
 
-    fn run(&self, ctx: &Context, reader: PageReader, cancel: &AtomicBool) -> Result<Checked> {
+    fn run(
+        &self,
+        ctx: &Context,
+        reader: PageReader,
+        cancel: &AtomicBool,
+        mut history: History,
+        saved: Snapshot,
+    ) -> Result<Checked> {
         let check = || {
             if cancel.load(Ordering::Acquire) {
                 Err(unchanged())
@@ -354,8 +361,12 @@ impl Plan {
             } else {
                 None
             };
+            check()?;
+            history.apply_move(next.clone(), &saved);
+            check()?;
             Ok(Checked {
                 next,
+                history,
                 reader,
                 view,
                 previous_page,
@@ -367,7 +378,11 @@ impl Plan {
 }
 
 impl Work {
-    fn start(ctx: &Context, plan: &Plan, reader: PageReader) -> Result<Self> {
+    fn start(ctx: &Context, plan: &Plan, reader: PageReader, doc: &Document) -> Result<Self> {
+        // Snapshot and delta buffers are shared; comparing the complete PDF
+        // belongs on the worker, even for the second move of the same image.
+        let history = doc.history.clone();
+        let saved = doc.saved.clone();
         let (tx, result) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -377,7 +392,7 @@ impl Work {
             .name("PDF photo move".into())
             .spawn(move || {
                 let reply = work
-                    .run(&context, reader, &stop)
+                    .run(&context, reader, &stop, history, saved)
                     .map_err(|e| Failure(e.to_string(), Incident::from_error(e.as_ref())));
                 let _ = tx.send(reply);
                 context.request_repaint();
@@ -464,8 +479,7 @@ impl Studio {
             grab: None,
             work: None,
             ready_at: Instant::now() + QUIET_TIME,
-            deferred: None,
-            follow: None,
+            follow: Default::default(),
         });
         self.drag_start = None;
         self.status.clear();
@@ -499,16 +513,14 @@ impl Studio {
             Action::RotateSelection(_) | Action::ImageResize(_)
                 if job.queue.is_empty() && !job.dragging() =>
             {
-                job.follow = Some(action)
+                job.follow.enqueue(action)?
             }
             Action::Save | Action::SaveAs | Action::SaveCopy => {
-                job.deferred = Some(action);
+                job.follow.enqueue(action)?;
                 self.status = studio_pdf::localized!("Salvataggio in corso…" => "Saving…");
             }
-            Action::Switch(_) | Action::Close | Action::Home | Action::Page(_)
-                if job.deferred.is_none() =>
-            {
-                job.deferred = Some(action);
+            Action::Switch(_) | Action::Close | Action::Home | Action::Page(_) => {
+                job.follow.enqueue(action)?
             }
             _ => self.status = waiting(),
         }
@@ -567,6 +579,7 @@ impl Studio {
                 ctx,
                 &job.plan,
                 self.ui.page_cache.reader.clone(),
+                self.current(),
             )?);
             self.photo_move = Some(job);
             return Ok(());
@@ -621,14 +634,8 @@ impl Studio {
             [plan.source, plan.dest],
             &self.ui.page_cache,
         );
-        self.commit_view(
-            checked.next,
-            plan.dest,
-            checked.view,
-            checked.reader,
-            true,
-            "",
-        );
+        self.docs[self.active].history = checked.history;
+        self.finish_view(plan.dest, checked.view, checked.reader, "");
         self.keep_photo_neighbour(plan.source, checked.previous_page.take(), partner);
         if same {
             self.ui.image_editors = locks;
@@ -641,13 +648,8 @@ impl Studio {
         self.finish_photo_intent(ctx, job)
     }
 
-    fn finish_photo_intent(&mut self, ctx: &Context, mut job: Job) -> Result<()> {
-        if let Some(cmd) = job.follow.take() {
-            self.action(ctx, cmd)?;
-        }
-        if let Some(cmd) = job.deferred.take() {
-            self.action(ctx, cmd)?;
-        }
+    fn finish_photo_intent(&mut self, ctx: &Context, job: Job) -> Result<()> {
+        job.follow.finish(self, ctx)?;
         Ok(())
     }
 
@@ -724,7 +726,8 @@ impl Studio {
             &self.ui.page_cache,
         );
         self.ui.continuous.focus_without_scroll(plan.source);
-        self.commit_view(checked.next, plan.source, source, checked.reader, true, "");
+        self.docs[self.active].history = checked.history;
+        self.finish_view(plan.source, source, checked.reader, "");
         self.keep_photo_neighbour(plan.dest, other, partner);
         job.plan = job.queue.pop_front().ok_or_else(unchanged)?;
         if !job.motions().any(|p| p.index == job.focus) {

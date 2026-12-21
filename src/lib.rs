@@ -486,11 +486,16 @@ impl Engine {
                     .all(|i| signatures.get(i).is_ok_and(|s| s.bytes().is_empty())))
     }
 
-    fn editable<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
+    fn open_for_edit<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         let doc = self.open(bytes)?;
         if !Self::unprotected(&doc, bytes) {
             return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
         }
+        Ok(doc)
+    }
+
+    fn editable<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
+        let doc = self.open_for_edit(bytes)?;
         if let Some(prepared) = font_resources::prepare(bytes)? {
             drop(doc);
             pdf_depth::before_pdfium(&prepared)?;
@@ -726,7 +731,7 @@ impl Engine {
                             .as_ref()
                             .and_then(|t| form_text::read(&o, t))
                         {
-                            font = Some((b.name, b.style.size));
+                            font = Some((b.name, b.size));
                             Kind::Text(b.text)
                         } else {
                             Kind::Other
@@ -857,7 +862,7 @@ impl Engine {
             return Err("Esistono più oggetti con lo stesso testo.".into());
         }
         if let Some(b) = form_text::block(&target, &object) {
-            return self.edit_text_form(bytes, page, index, to, b.style);
+            return self.edit_text_form(bytes, page, index, to, b.style());
         }
         let text = object.as_text_object().ok_or("Oggetto non testuale.")?;
         if text.font().is_embedded()? && to.chars().any(|c| !c.is_ascii() || !from.contains(c)) {
@@ -1063,7 +1068,13 @@ impl History {
     }
 
     pub fn apply_move(&mut self, next: Snapshot, saved: &Snapshot) {
-        self.push(next, !Arc::ptr_eq(&self.current, saved))
+        // A page patch appends a small revision to the untouched savepoint.
+        // Charging the full original here would evict it on the next large
+        // rewrite (e.g. photo move, resize, then rotate). Navigation restores
+        // the saved Arc after reconstructing the exact original bytes.
+        let compact = !Arc::ptr_eq(&self.current, saved)
+            || (saved.len() >= 16 << 20 && next.len() > saved.len() && next.starts_with(saved));
+        self.push(next, compact)
     }
 
     fn push(&mut self, next: Snapshot, compact: bool) {

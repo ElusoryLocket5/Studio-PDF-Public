@@ -76,6 +76,7 @@ impl Studio {
             facing: self.ui.facing,
             upright: self.ui.upright,
             can_spread: self.view.as_ref().is_some_and(|v| v.pages > 1),
+            can_rotate_page: self.can_rotate_page(),
             continuous: self.ui.continuous.flow,
             fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
         });
@@ -367,6 +368,10 @@ impl Studio {
                 items: &flip,
             },
             MenuEntry::Separator,
+            MenuEntry::Submenu {
+                title: "Ruota pagina",
+                items: &native_menu::page_rotation_entries(self.can_rotate_page()),
+            },
             MenuEntry::item("Stampa…", "print", !self.ui.empty),
             MenuEntry::item("Proprietà", "properties", !self.ui.empty),
         ]);

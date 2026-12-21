@@ -54,7 +54,7 @@ fn active_key(d: &Document, widget: &Dictionary) -> Option<Vec<u8>> {
     (normal.has(b"Off") && keys.next().is_none()).then(|| key.clone())
 }
 
-pub(super) fn fields(d: &Document, page: i32) -> Result<Vec<Field>> {
+pub(crate) fn fields(d: &Document, page: i32) -> Result<Vec<Field>> {
     let mut list = Vec::new();
     let page = d.get_dictionary(page_id(d, page)?)?;
     let xfa = d

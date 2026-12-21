@@ -1,4 +1,14 @@
-STUDIO PDF   /   2.9.3   /   macOS 13 o successivo
+STUDIO PDF   /   3.0.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 3.0.0
+
+Sposta una foto, cambiane le dimensioni e ruotala in sequenza. Se modifichi più volte le misure in attesa sulla stessa selezione vengono usate le ultime impostate.
+
+Nei documenti pesanti la cronologia delle modifiche viene preparata in sottofondo. I risultati si applicano solo al documento e alla revisione corretti. La disposizione dei comandi resta invariata.
+
+Con Modifica → Ruota pagina puoi ruotare il foglio di 90° a sinistra o a destra, oppure di 180°. Puoi annullare o ripetere l’operazione. Salva il PDF per mantenere l’orientamento.
+
+Spostare e ridimensionare le foto nei cataloghi complessi richiede meno memoria. La ricerca del font sul Mac avviene quando modifichi il testo. Le foto ritagliate conservano la maschera.
 
 NOVITÀ DELLA VERSIONE 2.9.3
 

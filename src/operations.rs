@@ -11,6 +11,8 @@ pub enum PageOp {
     Reverse,
     Move(i32),
     Rotate,
+    RotateLeft,
+    RotateHalf,
     Delete,
     Extract,
     Crop([f32; 4]),
@@ -906,7 +908,7 @@ impl Engine {
         let p = doc.pages().get(page)?;
         let o = p.objects().get(index)?;
         if let Some(b) = form_text::block(&p, &o) {
-            return Ok(b.style);
+            return Ok(b.style());
         }
         let t = o.as_text_object().ok_or("Seleziona un testo.")?;
         let color = o.fill_color()?;

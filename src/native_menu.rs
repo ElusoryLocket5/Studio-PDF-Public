@@ -38,6 +38,7 @@ pub(super) struct State {
     pub rulers: bool,
     pub facing: bool,
     pub can_spread: bool,
+    pub can_rotate_page: bool,
     pub upright: bool,
     pub continuous: Option<crate::continuous::Flow>,
     pub fullscreen: bool,
@@ -56,8 +57,8 @@ impl State {
         }
         match id {
             "new" | "open" => true,
-            "undo" => self.text_input || (self.editable && self.can_undo),
-            "redo" => self.text_input || (self.editable && self.can_redo),
+            "undo" => self.text_input || ((self.editable || self.can_rotate_page) && self.can_undo),
+            "redo" => self.text_input || ((self.editable || self.can_rotate_page) && self.can_redo),
             "copy" => self.text_input || self.selected || self.selected_text,
             "cut" => self.text_input || (self.editable && self.selected),
             "delete" => {
@@ -68,6 +69,9 @@ impl State {
             "character" | "find-replace" | "outside-next" => self.editable,
             "outside-return" => self.editable && self.selected,
             "spread" => self.can_spread,
+            cmd if crate::commands::page_rotation(cmd).is_some() => {
+                self.can_rotate_page && !self.text_input
+            }
             _ => self.has_document,
         }
     }
@@ -120,6 +124,10 @@ impl<'a> MenuEntry<'a> {
             checked: false,
         }
     }
+}
+
+pub(super) fn page_rotation_entries(enabled: bool) -> [MenuEntry<'static>; 3] {
+    crate::commands::PAGE_TURNS.map(|(title, id, _)| MenuEntry::item(title, id, enabled))
 }
 
 #[derive(Clone, Copy)]
@@ -579,6 +587,12 @@ impl Controller {
             "f",
             option,
         );
+
+        separator(mtm, &edit);
+        let turn = submenu(mtm, &edit, "Ruota pagina");
+        for (title, id, _) in crate::commands::PAGE_TURNS {
+            controller.add(mtm, &turn, title, id, "", cmd);
+        }
 
         let view = submenu(mtm, &controller.menu, "Vista");
         controller.add(mtm, &view, "Ingrandisci", "zoom-in", "+", cmd);
@@ -1065,6 +1079,7 @@ pub(super) fn probe(context: &Context) -> Result<String> {
         let test = State {
             has_document: true,
             editable: true,
+            can_rotate_page: true,
             selected: true,
             ..State::default()
         };
@@ -1088,6 +1103,24 @@ pub(super) fn probe(context: &Context) -> Result<String> {
             return Err("Scorciatoia Copia non valida.".into());
         }
         let pending_count = controller.target.ivars().pending.borrow().len();
+        for (index, (_, id, _)) in crate::commands::PAGE_TURNS.into_iter().enumerate() {
+            let item = controller.dynamic.iter().find(|(_,cmd)| *cmd == id)
+                .ok_or("Comando di rotazione pagina assente.")?;
+            // SAFETY: the installed controller retains this entire menu tree,
+            // including the parent, during this main-thread diagnostic.
+            let parent = unsafe { item.0.menu() }.ok_or("Menu di rotazione assente.")?;
+            parent.update();
+            if !item.0.isEnabled() || parent.numberOfItems()!=3 {
+                controller.target.ivars().state.set(original);
+                return Err("Menu di rotazione pagina non disponibile.".into());
+            }
+            parent.performActionForItemAtIndex(index as isize);
+            let queued=controller.target.ivars().pending.borrow_mut().pop();
+            if queued != Some(Command {id,text_input:false}) {
+                controller.target.ivars().state.set(original);
+                return Err("Rotazione pagina non instradata correttamente.".into());
+            }
+        }
         // SAFETY: target owns this selector and copy is a live NSMenuItem.
         let _: () = unsafe { msg_send![&*controller.target, studioCommand: &*copy.0] };
         // A field with duplicate labels must route by index without consuming
@@ -1245,6 +1278,35 @@ pub(super) fn probe(context: &Context) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permanent_page_commands_require_an_editable_page() {
+        let open = State {
+            has_document: true,
+            ..Default::default()
+        };
+        let allowed = State {
+            can_rotate_page: true,
+            can_undo: true,
+            ..open
+        };
+        for (_, id, _) in crate::commands::PAGE_TURNS {
+            assert!(!State::default().enabled(id));
+            assert!(!open.enabled(id));
+            assert!(allowed.enabled(id));
+            assert!(!State {
+                modal: true,
+                ..allowed
+            }
+            .enabled(id));
+            assert!(!State {
+                text_input: true,
+                ..allowed
+            }
+            .enabled(id));
+        }
+        assert!(allowed.enabled("undo"));
+    }
 
     #[test]
     fn continuous_views_are_exclusive_and_require_a_document() {

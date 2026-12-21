@@ -136,11 +136,23 @@ impl Engine {
         info: &PageInfo<'a>,
     ) -> Inspection {
         let bytes = info.source.bytes();
-        let mut fields = Vec::new();
-        if !p.read_only && p.may_have_fields {
-            fields = self.fields(bytes, page).unwrap_or_default();
-            fields.extend(self.ink_signatures(bytes, page).unwrap_or_default());
-        }
+        // Reuse the deferred index that supplies the text spacing and units.
+        // On tagged PDFs a second live page tree can exceed the reader budget.
+        let fields = if !p.read_only && p.may_have_fields {
+            info.source
+                .with_document(None, |doc| {
+                    if doc.is_encrypted() {
+                        return Ok(Vec::new());
+                    }
+                    let mut fields =
+                        crate::structure::form_fields::fields(doc, page).unwrap_or_default();
+                    fields.extend(Self::inspected_ink(doc, page).unwrap_or_default());
+                    Ok(fields)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let groups = if *info
             .groups
             .get_or_init(|| crate::layers::may_have_groups(bytes))
@@ -675,12 +687,16 @@ struct Idle {
 }
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+// A reader can retain decoded images and allocator pages after dropping
+// a revision. Recycle that process between requests while there is still
+// headroom for the next page. In-flight reads keep their original limit.
+const REUSE_LIMIT: u64 = MEMORY_LIMIT * 3 / 4;
 
 impl Idle {
     fn healthy(&mut self) -> bool {
         self.since.elapsed() < IDLE_TIMEOUT
             && matches!(self.connection.child.try_wait(), Ok(None))
-            && resident_bytes(self.connection.child.id()).is_some_and(|n| n <= MEMORY_LIMIT)
+            && resident_bytes(self.connection.child.id()).is_some_and(|n| n <= REUSE_LIMIT)
     }
 }
 
