@@ -285,8 +285,8 @@ impl Studio {
     }
 
     fn save_with_suffix(&mut self, index: usize, mode: Mode, suffix: &str) -> Result<bool> {
-        if self.photo_move.is_some() {
-            return Err(crate::photo_move::waiting().into());
+        if self.editing_busy() {
+            return Err(crate::pending::working().into());
         }
         let doc = &self.docs[index];
         let path = match (&doc.path, mode) {
@@ -325,7 +325,7 @@ impl Studio {
     }
 
     pub(super) fn finish_normal_close(&mut self, ctx: &Context) -> Result<bool> {
-        if self.photo_move.is_some() {
+        if self.editing_busy() {
             return Ok(false);
         }
         if self.ui.photo_editor.is_some() {

@@ -639,6 +639,7 @@ impl Studio {
         }
         reader.last_viewport = Some(viewport);
         let auto = self.photo_move.is_none()
+            && self.pending.is_none()
             && reader.following
             && current != active
             && action.is_none()
@@ -697,7 +698,7 @@ impl Studio {
                 job = Some(Job::Activate(current));
             }
         }
-        if reader.pending.is_none() && self.photo_move.is_none() {
+        if reader.pending.is_none() && self.photo_move.is_none() && self.pending.is_none() {
             let mut following = Vec::new();
             if job.is_none() {
                 let mut batch = reader
@@ -771,6 +772,7 @@ impl Studio {
             }
         }
         if self.photo_move.is_some()
+            || self.pending.is_some()
             || ui.is_rect_visible(rect.expand(6.))
             || self.edit.is_some()
             || self.drag_start.is_some()
@@ -880,6 +882,7 @@ impl Studio {
             return;
         }
         let paused = self.photo_move.is_some()
+            || self.pending.is_some()
             || !idle
             || self.drag_start.is_some()
             || self.edit.is_some()

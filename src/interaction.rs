@@ -5585,3 +5585,62 @@ fn viste_precaricano_pagine_modificabili_senza_cambiare_selezione() -> Result<()
     }
     Ok(())
 }
+
+fn wait_geometry(t: &mut Pilot) {
+    let start = std::time::Instant::now();
+    while t.studio.editing_busy() {
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(6));
+        t.frame(vec![]);
+    }
+    t.frame(vec![]);
+    t.ok();
+}
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn geometry_large_resize_rotation_and_escape() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let original = t.studio.current().history.current().clone();
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.studio.action(
+        &t.ctx,
+        Action::Transform([100., 550., 300., 650.], [100., 600., 200., 650.]),
+    )?;
+    assert!(t.studio.pending.is_some());
+    t.studio.action(&t.ctx, Action::Clear)?;
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.studio.action(&t.ctx, Action::ImageResize([100., 50.]))?;
+    assert!(t.studio.pending.is_some());
+    t.studio.action(&t.ctx, Action::RotateSelection(90.))?;
+    wait_geometry(&mut t);
+    assert_photo_position(selected_image_bounds(&t), [125., 575., 175., 675.]);
+    for _ in 0..2 {
+        t.studio.action(&t.ctx, Action::Undo)?;
+    }
+    assert_eq!(t.studio.current().history.current(), &original);
+    Ok(())
+}
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn geometry_large_group_move_and_separate() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    t.studio.action(
+        &t.ctx,
+        Action::SelectElements(vec![Element::Item(0), Element::Item(1)]),
+    )?;
+    t.studio.action(&t.ctx, Action::Cmd("group-objects"))?;
+    assert!(t.studio.pending.is_some());
+    wait_geometry(&mut t);
+    assert!(t.studio.group_selected());
+    t.studio.action(&t.ctx, Action::Nudge([8., -3.]))?;
+    assert!(t.studio.pending.is_some());
+    wait_geometry(&mut t);
+    assert!(t.studio.group_selected());
+    let objects = &t.studio.view.as_ref().unwrap().items;
+    assert_photo_position(objects[0].bounds, [108., 547., 308., 647.]);
+    assert_photo_position(objects[1].bounds, [108., 247., 308., 347.]);
+    t.studio.action(&t.ctx, Action::Cmd("ungroup-objects"))?;
+    wait_geometry(&mut t);
+    assert!(t.studio.view.as_ref().unwrap().groups.is_empty());
+    Ok(())
+}

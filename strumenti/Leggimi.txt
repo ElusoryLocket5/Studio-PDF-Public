@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.8.8   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.9   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.9
+
+Ridimensionamento, rotazione, raggruppamento e spostamento delle selezioni nei documenti pesanti con controlli in sottofondo.
+
+Le frecce spostano anche i gruppi. Esc annulla una modifica in corso e Salva attende la verifica della posizione.
 
 NOVITÀ DELLA VERSIONE 2.8.8
 

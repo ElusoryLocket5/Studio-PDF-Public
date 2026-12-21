@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.9
+
+**English**
+
+- Resize or rotate objects, and group or move selections on large documents while page checks run in the background.
+- Arrow keys also move grouped items. Escape cancels a pending change, and Save waits for the checked position.
+
+**Italiano**
+
+- Ridimensionamento, rotazione, raggruppamento e spostamento delle selezioni nei documenti pesanti con controlli in sottofondo.
+- Le frecce spostano anche i gruppi. Esc annulla una modifica in corso e Salva attende la verifica della posizione.
+
 ## 2.8.8
 
 **English**

@@ -111,7 +111,7 @@ impl Studio {
             if !self.ui.explicit_multi && self.ui.mix.is_empty() && !self.group_selected() {
                 return Err("Racchiudi interamente gli elementi da spostare.".into());
             }
-            return self.move_together(ctx, elements, delta);
+            return self.action(ctx, Action::MoveTogether(elements, delta));
         };
         let view = self.view.as_ref().ok_or("Pagina assente.")?;
         let [dx, dy] = delta;

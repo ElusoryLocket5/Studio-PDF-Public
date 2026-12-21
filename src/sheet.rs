@@ -449,7 +449,7 @@ impl Studio {
                 })
                 .flatten()
         });
-        let allowed = self.photo_move.is_none()
+        let allowed = !self.editing_busy()
             && !self.ui.settings_open
             && self.ui.dialog.is_none()
             && self.ui.photo_editor.is_none()
@@ -800,6 +800,16 @@ impl Studio {
             .and_then(Edit::texture)
             .unwrap_or(&view.texture);
         paper(&p, rect, page, turn);
+        if let Some(job) = &mut self.pending {
+            let enabled = !settings_open
+                && self.ui.dialog.is_none()
+                && !self.ui.menu
+                && !self.ui.zoom_menu
+                && self.modify
+                && !Popup::is_any_open(ui.ctx());
+            job.paint(ui, &p, &canvas, turn, enabled, view);
+            return;
+        }
         if let Some(job) = &mut self.photo_move {
             if !settings_open
                 && self.ui.dialog.is_none()

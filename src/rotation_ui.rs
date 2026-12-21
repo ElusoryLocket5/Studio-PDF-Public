@@ -333,6 +333,16 @@ impl Layers {
         result
     }
     pub fn paint(&self, p: &Painter, canvas: &Canvas, turn: u8, degrees: f32) {
+        self.paint_at(p, canvas, turn, degrees, self.bounds);
+    }
+    pub(super) fn paint_at(
+        &self,
+        p: &Painter,
+        canvas: &Canvas,
+        turn: u8,
+        degrees: f32,
+        bounds: [f32; 4],
+    ) {
         let Some(texture) = self.front.get() else {
             return;
         };
@@ -342,8 +352,8 @@ impl Layers {
             let Some(back) = self.back.get() else { return };
             crate::sheet::paper(p, canvas.rect, back, turn);
         }
-        let center = canvas.screen(self.bounds).center();
-        let [l, b, r, t] = self.bounds;
+        let center = canvas.screen(bounds).center();
+        let [l, b, r, t] = bounds;
         let mut mesh = Mesh::with_texture(texture.id());
         let rotation = Rot2::from_angle(degrees.to_radians());
         for (point, uv) in [
@@ -365,7 +375,7 @@ impl Layers {
 
 type PageKey = (u64, i32);
 
-fn object_bounds(view: &View, e: &Element) -> Option<[f32; 4]> {
+pub(super) fn object_bounds(view: &View, e: &Element) -> Option<[f32; 4]> {
     match e {
         Element::Item(i) => view.items.get(*i).map(|o| o.bounds),
         _ => view.graphic_index(e).map(|i| view.graphics[i].bounds),

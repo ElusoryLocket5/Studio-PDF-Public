@@ -161,6 +161,9 @@ impl Layers {
     // Sample exactly the visible part of the selected object. In particular
     // never use an arbitrary crop of the page as a picture of that object.
     fn patch(p: &Painter, texture: &TextureHandle, page: Rect, crop: Rect, to: Rect, turn: u8) {
+        p.add(Self::mesh(texture, page, crop, to, turn));
+    }
+    fn mesh(texture: &TextureHandle, page: Rect, crop: Rect, to: Rect, turn: u8) -> Mesh {
         let mut mesh = Mesh::with_texture(texture.id());
         let corners = |r: Rect| {
             [
@@ -185,6 +188,35 @@ impl Layers {
             });
         }
         mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+        mesh
+    }
+}
+
+impl View {
+    pub(super) fn ready_photo(&self, i: usize) -> bool {
+        self.photo_layers(i).is_some()
+    }
+    pub(super) fn transformed_photo(
+        &self,
+        p: &Painter,
+        canvas: &Canvas,
+        turn: u8,
+        i: usize,
+        frame: rotation_ui::Grips,
+    ) {
+        let Some(pair) = self.photo_layers(i) else {
+            return;
+        };
+        let from = canvas.screen(self.items[i].bounds);
+        let Some((src, crop)) = pair.region(canvas.rect, from) else {
+            return;
+        };
+        Layers::patch(p, &pair.below, canvas.rect, src, src, turn);
+        let dest = emath::RectTransform::from_to(from, frame.rect).transform_rect(crop);
+        let mut mesh = Layers::mesh(&pair.photos, canvas.rect, crop, dest, turn);
+        for vertex in &mut mesh.vertices {
+            vertex.pos = frame.world(vertex.pos);
+        }
         p.add(mesh);
     }
 }
@@ -230,6 +262,7 @@ pub(super) struct Job {
     work: Option<Work>,
     ready_at: Instant,
     deferred: Option<Action>,
+    follow: Option<Action>,
     pub(super) close_after: bool,
 }
 
@@ -433,6 +466,7 @@ impl Studio {
             work: None,
             ready_at: Instant::now() + QUIET_TIME,
             deferred: None,
+            follow: None,
             close_after: false,
         });
         self.drag_start = None;
@@ -463,6 +497,11 @@ impl Studio {
                 if let Some(view) = self.view.as_ref() {
                     job.nudge(ctx, delta, view);
                 }
+            }
+            Action::RotateSelection(_) | Action::ImageResize(_)
+                if job.queue.is_empty() && !job.dragging() =>
+            {
+                job.follow = Some(action)
             }
             Action::Save | Action::SaveAs | Action::SaveCopy => {
                 job.deferred = Some(action);
@@ -602,6 +641,9 @@ impl Studio {
     }
 
     fn finish_photo_intent(&mut self, ctx: &Context, mut job: Job) -> Result<()> {
+        if let Some(cmd) = job.follow.take() {
+            self.action(ctx, cmd)?;
+        }
         if let Some(cmd) = job.deferred.take() {
             self.action(ctx, cmd)?;
         }

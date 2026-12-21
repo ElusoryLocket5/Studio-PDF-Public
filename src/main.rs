@@ -53,6 +53,7 @@ mod open_events;
 mod opening;
 mod optics;
 mod page_cache;
+mod pending;
 mod photo_background;
 mod photo_detail;
 mod photo_editor;
@@ -880,6 +881,7 @@ enum EditAt {
 
 struct Studio {
     photo_move: Option<photo_move::Job>,
+    pending: Option<pending::Job>,
     opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
@@ -935,6 +937,7 @@ impl Studio {
             #[cfg(unix)]
             instance: None,
             photo_move: None,
+            pending: None,
             opening: None,
             session: None,
             session_initialized: false,
@@ -1163,12 +1166,15 @@ impl Studio {
     }
 
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        if self.pending.is_some() {
+            return self.during_geometry(ctx, action);
+        }
         if self.photo_move.is_some() {
             return self.during_photo_move(ctx, action);
         }
         // Dispatch before edit_scope: even waiting for the first structural
         // preflight must happen off the UI thread.
-        if self.start_photo_move(ctx, &action)? {
+        if self.start_photo_move(ctx, &action)? || self.start_geometry(ctx, &action)? {
             return Ok(());
         }
         if let Some(data) = self
@@ -1927,7 +1933,7 @@ impl Studio {
                 return None;
             }
             if i.key_pressed(Key::Escape) {
-                if self.photo_move.is_none()
+                if !self.editing_busy()
                     && self.ui.draw.is_empty()
                     && self.edit.is_none()
                     && i.viewport().fullscreen.unwrap_or(false)
@@ -2471,7 +2477,7 @@ impl Studio {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         if self.session.is_none()
-            || self.photo_move.is_some()
+            || self.editing_busy()
             || self.opening_busy()
             || self.session_restore_pending()
             || self.edit.is_some()
@@ -2526,7 +2532,7 @@ impl Studio {
     }
 
     fn ready_for_update(&mut self) -> bool {
-        if self.photo_move.is_some() || self.opening_busy() {
+        if self.editing_busy() || self.opening_busy() {
             return false;
         }
         if self.ui.photo_editor.is_some() {
@@ -2575,7 +2581,10 @@ impl Studio {
         self.ui.diagnostics.tick(ctx);
         self.initialize_session(ctx);
         self.pause_update_installation();
-        if let Err(e) = self.collect_photo_move(ctx) {
+        if let Err(e) = self
+            .collect_photo_move(ctx)
+            .and_then(|_| self.poll_geometry(ctx))
+        {
             self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
             self.status = e.to_string();
             self.error = true;
@@ -2626,6 +2635,12 @@ impl Studio {
             self.ui.update_error = Some(self.status.clone());
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+        if let Some(job) = &mut self.pending {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                job.close_after = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
         if let Some(job) = &mut self.photo_move {
             if ctx.input(|i| i.viewport().close_requested()) {
                 job.close_after = true;
@@ -2633,7 +2648,7 @@ impl Studio {
             }
         }
         if self.ui.capture.is_none()
-            && self.photo_move.is_none()
+            && !self.editing_busy()
             && self.ui.photo_editor.is_none()
             && ctx.input(|i| i.viewport().close_requested())
         {
@@ -2701,7 +2716,7 @@ impl Studio {
         if !self.ui.capture_preferences
             && !report_active
             && !self.opening_busy()
-            && self.photo_move.is_none()
+            && !self.editing_busy()
         {
             self.receive_acquisitions(ctx, action.is_none() && self.ui.photo_editor.is_none());
         }
@@ -2715,7 +2730,7 @@ impl Studio {
         self.receive_open_requests(
             ctx,
             !report_active
-                && self.photo_move.is_none()
+                && !self.editing_busy()
                 && !opening_at_start
                 && !close_for_update
                 && !close_normally
@@ -2891,6 +2906,14 @@ impl Studio {
         #[cfg(target_os = "macos")]
         sharing::sync(self);
         // A release and a window-close request can share a frame.
+        if let Some(job) = &mut self.pending {
+            if close_normally || close_for_update {
+                job.close_after = true;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                close_normally = false;
+                close_for_update = false;
+            }
+        }
         if let Some(job) = &mut self.photo_move {
             if close_normally || close_for_update {
                 job.close_after = true;
