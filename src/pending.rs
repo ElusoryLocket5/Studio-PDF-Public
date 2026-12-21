@@ -24,6 +24,10 @@ pub(super) struct Follow {
     navigation: Option<Action>,
 }
 impl Follow {
+    pub(super) fn can_focus(&self) -> bool {
+        self.navigation.is_none() && !self.adjusting()
+    }
+
     pub(super) fn adjusting(&self) -> bool {
         !self.steps.is_empty()
     }

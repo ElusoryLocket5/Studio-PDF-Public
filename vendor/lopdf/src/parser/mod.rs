@@ -263,8 +263,24 @@ fn null(input: ParserInput) -> NomResult<Object> {
 }
 
 fn array(input: ParserInput) -> NomResult<Vec<Object>> {
-    let (tail, mut objects) =
-        delimited(pair(tag(&b"["[..]), space), many0(_direct_object), tag(&b"]"[..])).parse(input)?;
+    let (mut rest, _) = pair(tag(&b"["[..]), space).parse(input)?;
+    let mut objects = Vec::new();
+    while !rest.starts_with(b"]") {
+        // Tagged PDFs can contain millions of consecutive empty entries.
+        // Keep every slot and the exact offset. Comments and other separators
+        // continue through the ordinary whitespace and object parsers.
+        if rest.starts_with(b"null null ") {
+            let count = rest.chunks_exact(5).take_while(|part| *part == b"null ").count();
+            let (next, _) = terminated(take(count * 5), space).parse(rest)?;
+            objects.resize_with(objects.len() + count, || Object::Null);
+            rest = next;
+        } else {
+            let (next, value) = _direct_object(rest)?;
+            objects.push(value);
+            rest = next;
+        }
+    }
+    let (tail, _) = tag(&b"]"[..]).parse(rest)?;
     if objects.len() >= 4096 {
         objects.shrink_to_fit();
     }

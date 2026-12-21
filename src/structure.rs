@@ -90,6 +90,20 @@ fn field_body(rect: [f32; 4], text: &str) -> Result<String> {
     Ok(format!("q 1 g 0 0 {w} {h} re f 0.4 0.5 0.65 RG 1 w 0 0 {w} {h} re S 0 g BT /Helv {size} Tf 3 {} Td <{hex}> Tj ET Q",(h-size)*0.5+1.))
 }
 
+pub(super) fn can_append(bytes: &[u8], doc: &Document) -> bool {
+    // Reference only an original, unambiguous index. A displaced index
+    // or hybrid trailer needs a normal, self-contained rewrite.
+    let offset = memchr::memmem::rfind(bytes, b"startxref")
+        .and_then(|i| bytes[i + 9..].split(|b| *b == b'%').next())
+        .and_then(|s| std::str::from_utf8(s.trim_ascii()).ok())
+        .and_then(|s| s.parse::<usize>().ok());
+    bytes.starts_with(b"%PDF-")
+        && offset == Some(doc.xref_start)
+        && doc.xref_start != 0
+        && !doc.trailer.has(b"XRefStm")
+        && doc.max_id <= 2_000_000
+}
+
 impl Engine {
     pub(super) fn write_structured(&self, mut d: Document, count: i32) -> Result<Snapshot> {
         let mut data = vec![];
@@ -111,30 +125,44 @@ impl Engine {
             return Err(crate::localized!("La pagina è condivisa da più posizioni nel PDF." => "This page occurs more than once in the PDF.").into());
         }
         crate::font_resources::check_original(&mut doc)?;
-        // Reference only an original, unambiguous index. A displaced index
-        // or hybrid trailer needs a normal, self-contained rewrite.
-        let offset = memchr::memmem::rfind(bytes, b"startxref")
-            .and_then(|i| bytes[i + 9..].split(|b| *b == b'%').next())
-            .and_then(|s| std::str::from_utf8(s.trim_ascii()).ok())
-            .and_then(|s| s.parse::<usize>().ok());
-        if !bytes.starts_with(b"%PDF-")
-            || offset != Some(doc.xref_start)
-            || doc.xref_start == 0
-            || doc.trailer.has(b"XRefStm")
-            || doc.max_id > 2_000_000
-        {
+        if !can_append(bytes, &doc) {
             patch(&mut doc)?;
             return self.write_structured(doc, count);
         }
-        let mut delta = lopdf::IncrementalDocument::create_from(bytes.to_vec(), doc);
-        delta.opt_clone_object_to_new_document(page)?;
-        patch(&mut delta.new_document)?;
+        let mut delta = Document::new_from_prev(&doc);
+        delta.set_object(page, doc.get_object(page)?.clone());
+        drop(doc);
+        patch(&mut delta)?;
+        self.append_page(bytes, delta, count)
+    }
+
+    pub(super) fn append_page(
+        &self,
+        bytes: &[u8],
+        mut delta: Document,
+        count: i32,
+    ) -> Result<Snapshot> {
         // The new cross-reference stream is written unfiltered.
-        delta.new_document.trailer.remove(b"DecodeParms");
-        let mut out = Vec::with_capacity(bytes.len().saturating_add(4096));
-        delta.save_to(&mut out)?;
+        delta.trailer.remove(b"DecodeParms");
+        let mut suffix = Vec::new();
+        delta.write_delta(
+            bytes,
+            delta.reference_table.cross_reference_type,
+            &mut suffix,
+        )?;
         drop(delta);
-        self.checked(out, count)
+        // Allocate the new immutable revision just once. The prefix is not
+        // copied into an intermediate file-sized Vec before conversion to Arc.
+        let len = bytes
+            .len()
+            .checked_add(suffix.len())
+            .filter(|n| *n <= crate::worker::MAX_INPUT)
+            .ok_or("PDF non valido.")?;
+        let mut next: Snapshot = std::iter::repeat_n(0u8, len).collect();
+        let data = std::sync::Arc::get_mut(&mut next).ok_or("PDF non valido.")?;
+        data[..bytes.len()].copy_from_slice(bytes);
+        data[bytes.len()..].copy_from_slice(&suffix);
+        self.checked_snapshot(next, count)
     }
 
     /// I nomi dei campi sono condivisi fra tutte le pagine del documento.

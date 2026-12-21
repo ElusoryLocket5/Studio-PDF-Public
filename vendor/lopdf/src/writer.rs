@@ -266,21 +266,27 @@ impl IncrementalDocument {
     }
 
     fn save_internal<W: Write>(&mut self, target: &mut W) -> Result<()> {
+        let xref_type = self.get_prev_documents().reference_table.cross_reference_type;
+        target.write_all(self.get_prev_documents_bytes())?;
+        let mut delta = std::mem::take(&mut self.new_document);
+        let result = delta.write_delta(self.get_prev_documents_bytes(), xref_type, target);
+        self.new_document = delta;
+        result
+    }
+}
+
+impl Document {
+    /// Write only the incremental suffix, with absolute offsets relative
+    /// to the input supplied to Document::new_from_prev.
+    pub fn write_delta<W: Write>(
+        &mut self, prev_document_bytes: &[u8], xref_type: XrefType, target: &mut W,
+    ) -> Result<()> {
         let mut target = CountingWrite {
             inner: target,
-            bytes_written: 0,
+            bytes_written: prev_document_bytes.len(),
         };
 
-        // Write previous document versions.
-        let prev_document_bytes = self.get_prev_documents_bytes();
-        target.inner.write_all(prev_document_bytes)?;
-        target.bytes_written += prev_document_bytes.len();
-
-        // Write/Append new document version.
-        let mut xref = Xref::new(
-            self.new_document.max_id + 1,
-            self.get_prev_documents().reference_table.cross_reference_type,
-        );
+        let mut xref = Xref::new(self.max_id + 1, xref_type);
 
         if let Some(last_byte) = prev_document_bytes.last() {
             if *last_byte != b'\n' {
@@ -288,11 +294,11 @@ impl IncrementalDocument {
                 writeln!(target)?;
             }
         }
-        writeln!(target, "%PDF-{}", self.new_document.version)?;
+        writeln!(target, "%PDF-{}", self.version)?;
 
-        Writer::write_binary_mark(&mut target, &self.new_document.binary_mark)?;
+        Writer::write_binary_mark(&mut target, &self.binary_mark)?;
 
-        for (&(id, generation), object) in &self.new_document.objects {
+        for (&(id, generation), object) in &self.objects {
             if object
                 .type_name()
                 .map(|name| [b"ObjStm".as_slice(), b"XRef".as_slice(), b"Linearized".as_slice()].contains(&name))
@@ -309,11 +315,11 @@ impl IncrementalDocument {
         match xref.cross_reference_type {
             XrefType::CrossReferenceTable => {
                 Writer::write_xref(&mut target, &xref)?;
-                self.new_document.write_trailer(&mut target)?;
+                self.write_trailer(&mut target)?;
             }
             XrefType::CrossReferenceStream => {
                 // Cross Reference Stream instead of XRef and Trailer
-                self.new_document
+                self
                     .write_cross_reference_stream(&mut target, &mut xref, xref_start as u32)?;
             }
         }

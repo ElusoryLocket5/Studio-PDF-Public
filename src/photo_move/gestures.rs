@@ -2,6 +2,58 @@
 //! relative to the last checked PDF, never to an unverified PDF object index.
 use super::*;
 
+/// Keep a location on a sheet, never a PDF object index across revisions.
+/// The same conversion handles rotation, user units and different page sizes.
+pub(super) struct Tap {
+    pub(super) page: i32,
+    point: Pos2,
+    rect: Rect,
+    scale: f32,
+}
+
+impl Tap {
+    fn canvas(&self, view: &View, upright: bool) -> Canvas {
+        Canvas {
+            origin: view.origin,
+            rect: self.rect,
+            scale: self.scale * view.user_unit,
+            rotation: (view.rotation + view.turn(upright, 0)) % 4,
+        }
+    }
+
+    pub(super) fn finish(self, studio: &mut Studio, ctx: &Context) -> Result<()> {
+        if studio.current().page != self.page {
+            let partner = studio
+                .ui
+                .facing
+                .then(|| {
+                    let v = studio.view.as_ref()?;
+                    let turn = v.turn(studio.ui.upright, 0);
+                    let mut size = v.points * v.user_unit;
+                    if turn % 2 == 1 {
+                        size = vec2(size.y, size.x);
+                    }
+                    Some((v.texture.clone(), size, turn))
+                })
+                .flatten();
+            studio.ui.continuous.focus_without_scroll(self.page);
+            studio.refresh(ctx, studio.active, self.page)?;
+            studio.ui.partner = partner;
+        }
+        if let Some(v) = studio
+            .view
+            .as_ref()
+            .filter(|v| !v.read_only && !v.encrypted)
+        {
+            let sheet = self.canvas(v, studio.ui.upright);
+            if let Some(i) = v.item_at(&sheet, self.point, 1.) {
+                studio.action(ctx, Action::Pick(i, false))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Plan {
     fn projected(&self, canvas: &Canvas, neighbours: &[(i32, Rect)], from: Rect) -> Option<Rect> {
         match &self.target {
@@ -29,6 +81,7 @@ impl Job {
 
     fn place(&mut self, ctx: &Context, index: usize, dest: i32, target: Target) {
         self.focus = index;
+        self.tap = None;
         if index == self.plan.index {
             // Coalesce mouse releases and key repeats. Drain the obsolete worker
             // before starting another copy of a potentially very large PDF.
@@ -172,6 +225,7 @@ impl Job {
                 if self.follow.adjusting() && index != self.plan.index {
                     return;
                 }
+                self.tap = None;
                 view.request_photo(ctx, doc, reader, index);
                 self.grab = Some(Grab {
                     index,
@@ -181,6 +235,18 @@ impl Job {
                     translated: None,
                     guides: None,
                 });
+            } else if self.follow.can_focus() {
+                if let Some(&(page, rect)) =
+                    neighbours.iter().find(|(_, rect)| rect.contains(origin))
+                {
+                    self.tap = Some(Tap {
+                        page,
+                        point: origin,
+                        rect,
+                        scale: canvas.scale / view.user_unit,
+                    });
+                    ctx.request_repaint();
+                }
             }
         }
         let Some(mut grab) = self.grab.take() else {
@@ -244,6 +310,18 @@ impl Job {
             return;
         }
         let Some(rect) = grab.translated else {
+            if self.follow.can_focus() {
+                self.focus = index;
+                if !self.motions().any(|plan| plan.index == index) {
+                    self.tap = Some(Tap {
+                        page: doc.page,
+                        point: grab.origin,
+                        rect: canvas.rect,
+                        scale: canvas.scale / view.user_unit,
+                    });
+                }
+                ctx.request_repaint();
+            }
             return;
         };
         if let Some(&(page, sheet)) = destination {
@@ -312,6 +390,26 @@ impl Job {
         }
         for (texture, crop, mapped) in patches {
             Layers::patch(p, &texture, canvas.rect, crop, mapped, turn);
+        }
+        if let Some(tap) = self.tap.as_ref() {
+            let rect = if tap.page == self.plan.source {
+                view.items
+                    .get(self.focus)
+                    .map(|item| canvas.screen(item.bounds))
+            } else {
+                neighbours
+                    .iter()
+                    .find(|(page, _)| *page == tap.page)
+                    .map(|(_, r)| *r)
+            };
+            if let Some(rect) = rect {
+                p.rect_stroke(
+                    rect,
+                    1,
+                    Stroke::new(1.5_f32, appearance::accent(p.ctx())),
+                    StrokeKind::Inside,
+                );
+            }
         }
     }
 }

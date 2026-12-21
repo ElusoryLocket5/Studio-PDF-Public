@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.0/Studio-PDF-3.0.0-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 3.0.0 per Mac · DMG universale"></a>
-  <a href="#novità-della-300"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 3.0.0"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.1/Studio-PDF-3.0.1-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 3.0.1 per Mac · DMG universale"></a>
+  <a href="#novità-della-301"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 3.0.1"></a>
 </p>
 
 ## Perché Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Primi passi
 
-Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.0/Studio-PDF-3.0.0-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
+Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.1/Studio-PDF-3.0.1-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
 
 > [!NOTE]
-> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.0/Studio-PDF-3.0.0.sha256).
+> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.1/Studio-PDF-3.0.1.sha256).
 > Se al primo avvio macOS non può verificare lo sviluppatore e ti fidi della copia, scegli **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**. [Guida alla sicurezza di Apple](https://support.apple.com/it-it/102445).
 
 **Prova una modifica.** Scegli **☰ → Apri i due esempi**. Passa alla scheda **A-origine** e seleziona **Modifica**. Fai doppio clic su una riga, correggi il testo e premi <kbd>Invio</kbd>. Con **File → Salva una copia…** ottieni un PDF separato.
@@ -55,12 +55,11 @@ Scegli lo stile in **Studio PDF → Impostazioni… → Aspetto**. Gli strumenti
 | :---: | :---: |
 | [![Studio PDF con la barra in stile Classico](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF con la barra in stile Liquid Glass](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## Novità della 3.0.0
+## Novità della 3.0.1
 
-- Sposta una foto, cambiane le dimensioni e ruotala in sequenza. Se modifichi più volte le misure in attesa sulla stessa selezione vengono usate le ultime impostate.
-- Nei documenti pesanti la cronologia delle modifiche viene preparata in sottofondo. I risultati si applicano solo al documento e alla revisione corretti. La disposizione dei comandi resta invariata.
-- Con Modifica → Ruota pagina puoi ruotare il foglio di 90° a sinistra o a destra, oppure di 180°. Puoi annullare o ripetere l’operazione. Salva il PDF per mantenere l’orientamento.
-- Spostare e ridimensionare le foto nei cataloghi complessi richiede meno memoria. La ricerca del font sul Mac avviene quando modifichi il testo. Le foto ritagliate conservano la maschera.
+- Spostare e ridimensionare le foto nei PDF pesanti è più veloce. Studio PDF riutilizza i dati già controllati e verifica la pagina prima di confermare ogni modifica.
+- Mentre uno spostamento è in verifica puoi toccare un’altra foto o una pagina visibile accanto. L’app applica la selezione sulla pagina verificata, anche se cambia la numerazione degli oggetti.
+- I blocchi di memoria più grandi vengono liberati appena l’app smette di usarli. Le lunghe sequenze di celle vuote nei PDF con tag vengono lette in blocco, conservando tutti i riferimenti.
 
 [Cronologia completa](CHANGELOG.md) · [Tutte le versioni e le impronte di verifica](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

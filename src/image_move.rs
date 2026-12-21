@@ -4,6 +4,8 @@ use super::*;
 use lopdf::{Document, Object, ObjectId, Stream};
 use std::ops::Range;
 
+pub(crate) mod cache;
+
 const UNSAFE: &str = "Impossibile isolare questa foto in sicurezza. Documento invariato.";
 
 pub(super) struct Draw {
@@ -178,12 +180,22 @@ pub(super) struct PageDraw {
 
 impl PageDraw {
     pub fn locate(pdf: &Document, page: ObjectId, ordinal: usize, count: usize) -> Result<Self> {
-        let ids = pdf.get_page_contents(page);
+        Self::read(pdf.get_page_contents(page), ordinal, count, |_, id| {
+            content(pdf.get_object(id)?.as_stream()?)
+        })
+    }
+
+    fn read(
+        ids: Vec<ObjectId>,
+        ordinal: usize,
+        count: usize,
+        read: impl Fn(usize, ObjectId) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
         let mut found = None;
         let mut seen = 0;
         let mut total = 0usize;
         for (slot, &id) in ids.iter().enumerate() {
-            let data = content(pdf.get_object(id)?.as_stream()?)?;
+            let data = read(slot, id)?;
             total = total.saturating_add(data.len());
             if total > 64 * 1024 * 1024 {
                 return Err(UNSAFE.into());
@@ -284,21 +296,20 @@ impl Engine {
         sel: &Selection,
         from: [f32; 4],
         to: [f32; 4],
+        p: &PdfPage<'_>,
+        pages: i32,
     ) -> Result<Snapshot> {
         let &[index] = sel.indices() else {
             return Err(UNSAFE.into());
         };
-        let (pages, ordinal, count, matrix, clipped, detach) = {
-            let original = self.open(bytes)?;
-            let p = original.pages().get(sel.page)?;
+        let (ordinal, count, matrix, clipped, detach) = {
             let selected = p.objects().get(index)?;
             if selected.as_image_object().is_none() && !photo_form(&selected) {
                 return Err(UNSAFE.into());
             }
             let clipped = selected.get_clip_path().is_some_and(|p| !p.is_empty());
-            let (ordinal, count) = draw_index(&p, index);
+            let (ordinal, count) = draw_index(p, index);
             (
-                original.pages().len(),
                 ordinal,
                 count,
                 local_matrix(
@@ -311,7 +322,7 @@ impl Engine {
                     to,
                 )?,
                 clipped,
-                visible_box(&p)
+                visible_box(p)
                     .filter(|r| (0..2).any(|i| to[i] < r[i] || to[i + 2] > r[i + 2]))
                     .map(|r| {
                         let kinds = p
@@ -324,45 +335,77 @@ impl Engine {
             )
         };
 
-        // Clone only the affected stream. Other pages can use the very same
-        // image, content stream or indirect /Contents array.
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let page = structure::page_id(&pdf, sel.page)?;
-        let within_page = detach.is_none();
-        if let Some((area, kinds)) = detach {
-            graphics::edit_streams(&mut pdf, page, |data| {
-                Ok(graphic_stream::isolate_page_clip(data, &kinds, &[index], area).into_owned())
-            })?;
-        }
-        let mut target = PageDraw::locate(&pdf, page, ordinal, count)?;
-        if clipped {
-            let at = clip_insertion(&target.data, &target.draw)?;
-            target
-                .data
-                .splice(at..at, format!("\n{matrix} cm\n").bytes());
+        let apply = |target: &mut PageDraw| -> Result<()> {
+            if clipped {
+                let at = clip_insertion(&target.data, &target.draw)?;
+                target
+                    .data
+                    .splice(at..at, format!("\n{matrix} cm\n").bytes());
+            } else {
+                let call = target.draw.call.clone();
+                target
+                    .data
+                    .splice(call.end..call.end, b"\nQ\n".iter().copied());
+                target
+                    .data
+                    .splice(call.start..call.start, format!("\nq {matrix} cm\n").bytes());
+            }
+            Ok(())
+        };
+
+        // A hit supplies only the input to the same drawing and validation
+        // path. Never use a partial index when detaching clips or rewriting.
+        let cache = (detach.is_none() && bytes.len() >= 16 << 20)
+            .then(|| crate::pdf_depth::photo_index(bytes))
+            .flatten();
+        let next = if let Some((mut delta, page, streams)) =
+            cache.as_ref().and_then(|c| c.page(sel.page))
+        {
+            let ids = streams.iter().map(|(id, _)| *id).collect();
+            let mut target =
+                PageDraw::read(ids, ordinal, count, |slot, _| content(&streams[slot].1))?;
+            apply(&mut target)?;
+            let source = streams[target.slot].1.clone();
+            install_stream(
+                &mut delta,
+                page,
+                target.ids,
+                target.slot,
+                target.data,
+                source,
+            )?;
+            self.append_page(bytes, delta, pages)?
         } else {
-            let call = target.draw.call.clone();
-            target
-                .data
-                .splice(call.end..call.end, b"\nQ\n".iter().copied());
-            target
-                .data
-                .splice(call.start..call.start, format!("\nq {matrix} cm\n").bytes());
-        }
-        // Preserve the original stream and all other pages. Avoid expanding
-        // compressed object trees for a single photo in a large document.
-        // Detaching a page clip can already have edited several streams.
-        let next = if bytes.len() >= 16 << 20 && within_page {
-            let source = pdf
-                .get_object(target.ids[target.slot])?
-                .as_stream()?
-                .clone();
-            self.write_page_patch(bytes, pdf, page, pages, |output| {
-                install_stream(output, page, target.ids, target.slot, target.data, source)
-            })?
-        } else {
-            target.commit(&mut pdf, page)?;
-            self.write_structured(pdf, pages)?
+            // Clone only the affected stream. Other pages can use the very same
+            // image, content stream or indirect /Contents array.
+            let mut pdf = crate::pdf_index::load(bytes)?;
+            let page = structure::page_id(&pdf, sel.page)?;
+            let within_page = detach.is_none();
+            if let Some((area, kinds)) = detach {
+                graphics::edit_streams(&mut pdf, page, |data| {
+                    Ok(
+                        graphic_stream::isolate_page_clip(data, &kinds, &[index], area)
+                            .into_owned(),
+                    )
+                })?;
+            }
+            let mut target = PageDraw::locate(&pdf, page, ordinal, count)?;
+            apply(&mut target)?;
+            // Preserve the original stream and all other pages. Avoid expanding
+            // compressed object trees for a single photo in a large document.
+            // Detaching a page clip can already have edited several streams.
+            if bytes.len() >= 16 << 20 && within_page {
+                let source = pdf
+                    .get_object(target.ids[target.slot])?
+                    .as_stream()?
+                    .clone();
+                self.write_page_patch(bytes, pdf, page, pages, |output| {
+                    install_stream(output, page, target.ids, target.slot, target.data, source)
+                })?
+            } else {
+                target.commit(&mut pdf, page)?;
+                self.write_structured(pdf, pages)?
+            }
         };
         let next = self.carry_groups(bytes, next, sel.page, None)?;
         self.verify_transform_geometry(bytes, &next, sel, from, to)?;
@@ -425,7 +468,24 @@ mod tests {
         d.catalog_mut()?.set("TestPadding", padding);
         let source = engine.write_structured(d, 2)?;
         let selected = engine.select_item(&source, 0, 0)?;
-        let changed = engine.transform(&source, &selected, bounds, [80., 560., 240., 640.])?;
+        let wanted = [80., 560., 240., 640.];
+        let reference = engine.transform(&source, &selected, bounds, wanted)?;
+        let checks = crate::pdf_depth::Checks::default();
+        let bg = checks.clone();
+        let input = source.clone();
+        std::thread::spawn(move || bg.prepare(&input))
+            .join()
+            .unwrap();
+        let changed = checks.scope(|| -> Result<_> {
+            assert!(crate::pdf_depth::photo_index(&source)
+                .and_then(|i| i.page(0).map(|p| p.1))
+                .is_some());
+            let next = engine.transform(&source, &selected, bounds, wanted)?;
+            assert!(crate::pdf_depth::photo_index(&next).is_some());
+            assert!(crate::pdf_depth::photo_index(&source).is_none());
+            Ok(next)
+        })?;
+        assert!(changed.as_ref() == reference.as_ref());
         assert!(changed.starts_with(&source));
         assert!(changed.len() - source.len() < 64 * 1024);
         let after = crate::pdf_index::exact(&changed)?;

@@ -260,6 +260,7 @@ pub(super) struct Job {
     queue: VecDeque<Plan>,
     focus: usize,
     grab: Option<Grab>,
+    tap: Option<gestures::Tap>,
     work: Option<Work>,
     ready_at: Instant,
     follow: crate::pending::Follow,
@@ -477,6 +478,7 @@ impl Studio {
             queue: VecDeque::new(),
             focus: index,
             grab: None,
+            tap: None,
             work: None,
             ready_at: Instant::now() + QUIET_TIME,
             follow: Default::default(),
@@ -505,13 +507,16 @@ impl Studio {
                 self.status.clear();
             }
             Action::Zoom(z) if !job.dragging() => self.set_document_zoom(z, None),
-            Action::Nudge(delta) if !job.dragging() => {
+            Action::Nudge(delta)
+                if !job.dragging()
+                    && job.tap.as_ref().is_none_or(|t| t.page == job.plan.source) =>
+            {
                 if let Some(view) = self.view.as_ref() {
                     job.nudge(ctx, delta, view);
                 }
             }
             Action::RotateSelection(_) | Action::ImageResize(_)
-                if job.queue.is_empty() && !job.dragging() =>
+                if job.queue.is_empty() && !job.dragging() && job.tap.is_none() =>
             {
                 job.follow.enqueue(action)?
             }
@@ -649,8 +654,10 @@ impl Studio {
     }
 
     fn finish_photo_intent(&mut self, ctx: &Context, job: Job) -> Result<()> {
-        job.follow.finish(self, ctx)?;
-        Ok(())
+        if let Some(tap) = job.tap.filter(|_| job.follow.can_focus()) {
+            tap.finish(self, ctx)?;
+        }
+        job.follow.finish(self, ctx)
     }
 
     fn keep_photo_neighbour(

@@ -73,6 +73,15 @@ impl<'a> Inspection<'a> {
         self.bytes
     }
 
+    pub(super) fn prepare(&self) -> crate::Result<()> {
+        if self.bytes.len() >= 16 << 20 {
+            if let Some(index) = crate::pdf_depth::validated_index(self.bytes, None)? {
+                self.deferred.set(Some(index));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn with_document<T>(
         &self,
         page: Option<i32>,
@@ -421,6 +430,47 @@ mod tests {
         let failure = cache.with_document(Some(0), |_| Err::<(), _>("test".into()));
         assert!(failure.is_err());
         assert!(cache.deferred.take().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_reuses_only_an_index_for_the_validated_input() -> crate::Result<()> {
+        use lopdf::{dictionary, Stream};
+        let mut d = Document::load_mem(include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+        let data = d.add_object(Stream::new(dictionary! {}, vec![17; 16 << 20]));
+        let mut bytes = vec![];
+        d.save_to(&mut bytes)?;
+        let cache = Inspection::new(&bytes);
+        cache.prepare()?;
+        let (doc, input) = cache.deferred.take().ok_or("missing checked index")?;
+        assert!(std::ptr::eq(input, bytes.as_slice()));
+        let index = doc.get_object(data)? as *const _;
+        cache.deferred.set(Some((doc, input)));
+        cache.with_document(Some(0), |d| {
+            assert!(std::ptr::eq(index, d.get_object(data)?));
+            assert!(d.get_object(data)?.as_stream()?.content.is_empty());
+            Ok(())
+        })?;
+        let bad = vec![b'['; 16 << 20];
+        let invalid = Inspection::new(&bad);
+        assert!(invalid.prepare().is_err());
+        assert!(invalid.deferred.take().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_arrays_keep_comments_numbers_and_nested_entries() -> crate::Result<()> {
+        use lopdf::Object;
+        let ops = crate::pdf_depth::content(
+            b"[null null % keep slots\n 25 null null [null null null] (null null )] TJ",
+        )?;
+        let values = ops.operations[0].operands[0].as_array()?;
+        assert_eq!(values.len(), 7);
+        assert!(matches!(values[0], Object::Null));
+        assert!(matches!(values[1], Object::Null));
+        assert_eq!(values[2].as_i64()?, 25);
+        assert_eq!(values[5].as_array()?.len(), 3);
+        assert_eq!(values[6].as_str()?, b"null null ");
         Ok(())
     }
 

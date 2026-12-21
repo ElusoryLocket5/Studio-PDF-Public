@@ -995,6 +995,9 @@ fn process<'a>(
     // Rendering, page geometry and editable previews only read the same
     // validated, immutable document. No editing or batch jobs share it.
     if strip.is_none() && job.reusable() {
+        if e.1.borrow().is_empty() {
+            info.source.prepare().map_err(opening_error)?;
+        }
         *strip = Some(e.open(bytes)?);
     }
     match job {

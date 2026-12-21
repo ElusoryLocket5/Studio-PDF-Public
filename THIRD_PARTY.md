@@ -10,8 +10,11 @@
   Salvataggi e documenti cifrati usano il caricamento completo.
   In `src/object.rs` dizionari e flussi hanno memoria separata, così anche
   le tabelle con milioni di celle vuote occupano meno spazio. Il parser
-  riduce la capacità inutilizzata dei grandi array. La lettura e la scrittura
+  legge in blocco le sequenze di valori nulli e riduce la capacità inutilizzata
+  dei grandi array. La lettura e la scrittura
   degli indici conservano i valori nulli e le posizioni dei riferimenti.
+  In `src/writer.rs` la scrittura incrementale può leggere il PDF originale
+  direttamente dalla memoria condivisa, evitando una seconda copia completa.
 
 - Le dipendenze Rust sono fissate in Cargo.lock; le relative licenze sono in
   strumenti/Licenze-Rust.txt.

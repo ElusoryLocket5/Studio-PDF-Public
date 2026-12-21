@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 3.0.1
+
+**English**
+
+- Move and resize photos faster in large PDFs. Studio PDF reuses checked page data and verifies each edited page before committing changes.
+- Tap another photo or a visible neighbouring page while a move is being checked. Studio PDF applies the selection to the verified page, even if object numbers change.
+- Large temporary buffers now release their memory as soon as the last owner lets go. Sparse tables in tagged PDFs load in batches without changing their references.
+
+**Italiano**
+
+- Spostare e ridimensionare le foto nei PDF pesanti è più veloce. Studio PDF riutilizza i dati già controllati e verifica la pagina prima di confermare ogni modifica.
+- Mentre uno spostamento è in verifica puoi toccare un’altra foto o una pagina visibile accanto. L’app applica la selezione sulla pagina verificata, anche se cambia la numerazione degli oggetti.
+- I blocchi di memoria più grandi vengono liberati appena l’app smette di usarli. Le lunghe sequenze di celle vuote nei PDF con tag vengono lette in blocco, conservando tutti i riferimenti.
+
 ## 3.0.0
 
 **English**

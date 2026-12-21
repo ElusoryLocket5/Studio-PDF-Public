@@ -4,7 +4,7 @@
 use super::{Budget, Result, LIMIT};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 type Digest256 = [u8; 32];
@@ -37,7 +37,8 @@ struct Cost {
 }
 #[derive(Default)]
 struct Facts {
-    checked: Option<Digest256>,
+    checked: VecDeque<Digest256>,
+    photos: Option<(Digest256, Arc<crate::image_move::cache::Index>)>,
     streams: BTreeMap<StreamKey, Cost>,
     size: usize,
 }
@@ -64,11 +65,9 @@ impl Checks {
         self.scope(|| {
             super::with_snapshot(bytes, || {
                 // Callers only schedule this for unprotected, editable snapshots.
-                if super::before_pdfium(bytes).is_ok() {
-                    if let Ok((id, true)) = super::key(bytes) {
-                        if let Ok(mut facts) = self.0.lock() {
-                            facts.checked = Some(id);
-                        }
+                if let Ok(Some((mut doc, input))) = super::validated_index(bytes, None) {
+                    if crate::font_resources::check_original(&mut doc).is_ok() {
+                        cache_photos(bytes, &doc, Some(input));
                     }
                 }
             })
@@ -77,7 +76,53 @@ impl Checks {
 }
 
 pub(super) fn checked(id: Digest256) -> bool {
-    CURRENT.with_borrow(|slot| slot.as_ref().and_then(|c| c.0.lock().ok()?.checked) == Some(id))
+    CURRENT.with_borrow(|slot| {
+        slot.as_ref()
+            .is_some_and(|c| c.0.lock().is_ok_and(|f| f.checked.contains(&id)))
+    })
+}
+
+// A fresh thread handles the next gesture. Share only exact digests of
+// completely checked, unprotected revisions within this one reader family.
+pub(super) fn remember(id: Digest256) {
+    CURRENT.with_borrow(|slot| {
+        if let Some(cache) = slot {
+            if let Ok(mut facts) = cache.0.lock() {
+                facts.checked.retain(|v| *v != id);
+                facts.checked.truncate(3);
+                facts.checked.push_front(id);
+            }
+        }
+    });
+}
+
+// This host-only hint is tied to exactly one fully inspected revision.
+// Never keep an old PDF allocation alive or reuse data across readers.
+pub(crate) fn cache_photos(bytes: &[u8], doc: &lopdf::Document, input: Option<&[u8]>) {
+    if bytes.len() < 16 << 20 {
+        return;
+    }
+    let Some(cache) = CURRENT.with_borrow(Clone::clone) else {
+        return;
+    };
+    let Ok((id, true)) = super::key(bytes) else {
+        return;
+    };
+    let photos =
+        crate::image_move::cache::Index::capture(bytes, doc, input).map(|p| (id, Arc::new(p)));
+    if let Ok(mut facts) = cache.0.lock() {
+        facts.photos = photos;
+    };
+}
+
+pub(crate) fn photo_index(bytes: &[u8]) -> Option<Arc<crate::image_move::cache::Index>> {
+    let cache = CURRENT.with_borrow(Clone::clone)?;
+    let (id, true) = super::key(bytes).ok()? else {
+        return None;
+    };
+    let facts = cache.0.lock().ok()?;
+    let (key, photos) = facts.photos.as_ref()?;
+    (*key == id).then(|| photos.clone())
 }
 
 pub(super) fn inspect(
@@ -223,6 +268,52 @@ mod tests {
         doc.save_to(&mut changed)?;
         let err = checks.scope(|| before_pdfium(&changed)).unwrap_err();
         assert_eq!(err.to_string(), super::super::CYCLE);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_checks_follow_the_reader_across_threads_but_never_changed_bytes() -> Result<()> {
+        let checks = Checks::default();
+        let data = super::super::tests::pdf(b"q Q", false);
+        let id = digest(&data);
+        checks.scope(|| before_pdfium(&data))?;
+        let next = checks.clone();
+        std::thread::spawn(move || {
+            assert!(!checked(id));
+            next.scope(|| {
+                assert!(checked(id));
+                let mut changed = data;
+                changed.push(b' ');
+                assert!(!checked(digest(&changed)));
+                let invalid = b"<<".repeat(65);
+                assert!(before_pdfium(&invalid).is_err());
+                assert!(!checked(digest(&invalid)));
+                for i in 0..4 {
+                    remember(digest(&[i]));
+                }
+                assert!(!checked(id));
+            });
+        })
+        .join()
+        .unwrap();
+        assert_eq!(checks.0.lock().unwrap().checked.len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_arrays_still_charge_every_token_and_track_nested_calls() -> Result<()> {
+        use super::super::syntax;
+        let mut data = b"[ ".to_vec();
+        data.extend(b"null ".repeat(8192));
+        data.extend_from_slice(b"% next\n null [null null /F Do] ] /X Do");
+        let mut full = Budget::new();
+        let calls = syntax(&data, false, &mut full)?;
+        assert_eq!(calls, vec![b"X".to_vec()]);
+        let used = Budget::new().tokens - full.tokens;
+        assert_eq!(used, 8192 + 11);
+        let mut short = Budget::new();
+        short.tokens = used - 1;
+        assert!(syntax(&data, false, &mut short).is_err());
         Ok(())
     }
 

@@ -335,6 +335,24 @@ struct PageLayout {
     other: Option<Rect>,
 }
 
+impl View {
+    pub(super) fn item_at(&self, canvas: &Canvas, pos: Pos2, margin: f32) -> Option<usize> {
+        self.items.iter().enumerate().rposition(|(i, item)| {
+            matches!(item.kind, Kind::Image | Kind::Text(_))
+                && canvas.screen(item.bounds).expand(margin).contains(pos)
+                && self
+                    .photo_frames
+                    .get(&i)
+                    .or_else(|| self.rotated_text.get(&i))
+                    .is_none_or(|quad| {
+                        quad.intersects(
+                            canvas.pdf(Rect::from_center_size(pos, Vec2::splat(2. * margin))),
+                        )
+                    })
+        })
+    }
+}
+
 impl Studio {
     // La coppia visibile e il foglio che riceve i comandi sono indipendenti.
     pub(super) fn start_spread(&mut self) {
@@ -1297,21 +1315,7 @@ impl Studio {
             }
             return;
         }
-        let hit_with_margin = |pos: Pos2, margin: f32| {
-            view.items.iter().enumerate().rposition(|(i, item)| {
-                matches!(item.kind, Kind::Image | Kind::Text(_))
-                    && canvas.screen(item.bounds).expand(margin).contains(pos)
-                    && view
-                        .photo_frames
-                        .get(&i)
-                        .or_else(|| view.rotated_text.get(&i))
-                        .is_none_or(|quad| {
-                            quad.intersects(
-                                canvas.pdf(Rect::from_center_size(pos, Vec2::splat(2. * margin))),
-                            )
-                        })
-            })
-        };
+        let hit_with_margin = |pos: Pos2, margin: f32| view.item_at(&canvas, pos, margin);
         let hit = |pos| {
             hit_with_margin(pos, 3.).or_else(|| {
                 if !canvas.rect.contains(pos) {

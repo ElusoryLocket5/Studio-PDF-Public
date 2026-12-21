@@ -158,6 +158,7 @@ pub(crate) fn restored(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
         if temporary {
             return Err("Identità del font temporaneo non verificabile.".into());
         }
+        crate::pdf_depth::cache_photos(bytes, &doc, None);
         return Ok(None);
     }
     for object in doc.objects.values_mut() {

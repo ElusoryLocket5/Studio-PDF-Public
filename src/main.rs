@@ -41,6 +41,8 @@ mod instance;
 #[cfg(test)]
 mod interaction;
 mod language;
+#[cfg(target_os = "macos")]
+mod large_alloc;
 mod lens;
 mod live;
 #[cfg(target_os = "macos")]

@@ -5325,6 +5325,77 @@ fn photo_move_due_foto_indipendenti_dopo_il_cambio_indici() -> Result<()> {
 
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_tap_changes_focus_only_after_validation() -> Result<()> {
+    for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
+        let mut t = live_photo_pilot(mode)?;
+        let r = t.studio.ui.sheet_rect.unwrap();
+        let a = r.left_bottom() + vec2(164., -615.) / 3.;
+        let other = r.left_bottom() + vec2(164., -315.) / 3.;
+        t.drag(a, a + vec2(12., 6.));
+        assert!(t.studio.photo_move.is_some());
+        t.click(other.x, other.y);
+        wait_photo(&mut t);
+        t.ok();
+        assert_eq!(t.studio.current().page, 0);
+        assert_photo_position(selected_image_bounds(&t), [100., 250., 300., 350.]);
+        assert_photo_position(
+            t.studio.view.as_ref().unwrap().items[0].bounds,
+            [136., 532., 336., 632.],
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_tap_on_visible_neighbour_keeps_the_spread_and_selects_the_right_photo() -> Result<()>
+{
+    let mut t = live_photo_pilot("spread")?;
+    let data = t.studio.engine.add_image(
+        t.studio.current().history.current(),
+        1,
+        [110., 360., 310., 460.],
+        &image_test_picture(),
+    )?;
+    t.studio.change(&t.ctx, large_photo_fixture(&data)?, "")?;
+    for _ in 0..5 {
+        t.frame(vec![]);
+    }
+    let a = t.studio.ui.sheet_rect.unwrap().left_bottom() + vec2(164., -615.) / 3.;
+    let partner = t.studio.ui.spread.other.unwrap();
+    let b = partner.left_bottom() + vec2(180., -396.) / 3.;
+    t.drag(a, a + vec2(12., 6.));
+    assert!(t.studio.photo_move.is_some());
+    t.frame(vec![
+        Event::PointerMoved(b),
+        Event::PointerButton {
+            pos: b,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: b,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    wait_photo(&mut t);
+    t.ok();
+    assert_eq!(t.studio.current().page, 1);
+    assert_eq!(t.studio.ui.spread.left, 0);
+    assert_photo_position(selected_image_bounds(&t), [110., 360., 310., 460.]);
+    t.studio.action(&t.ctx, Action::Page(0))?;
+    assert_photo_position(
+        t.studio.view.as_ref().unwrap().items[0].bounds,
+        [136., 532., 336., 632.],
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
 fn photo_move_salva_solo_la_revisione_verificata_e_rispetta_esc() -> Result<()> {
     let mut t = image_test_pilot()?;
     let bounds = [80., 200., 240., 280.];

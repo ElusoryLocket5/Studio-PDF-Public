@@ -4,7 +4,7 @@ use crate::Result;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 mod revision;
 mod sync_xref;
-pub(super) use revision::Checks;
+pub(super) use revision::{cache_photos, photo_index, Checks};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -138,6 +138,9 @@ pub(crate) fn load(
     inspect(&doc, &mut budget)?;
     if !budget.locked {
         remember(id);
+        if !doc.is_encrypted() && doc.encryption_state.is_none() {
+            revision::remember(id);
+        }
     }
     Ok(doc)
 }
@@ -147,9 +150,18 @@ pub(crate) fn before_pdfium(bytes: &[u8]) -> Result<()> {
 }
 
 pub(crate) fn before_open(bytes: &[u8], password: Option<&str>) -> Result<()> {
+    validated_index(bytes, password).map(drop)
+}
+
+// Only the read-only, deferred index belongs to the immutable preview.
+// Repaired, small and protected documents still follow the full reader.
+pub(super) fn validated_index<'a>(
+    bytes: &'a [u8],
+    password: Option<&str>,
+) -> Result<Option<(Document, &'a [u8])>> {
     let (id, known) = key(bytes)?;
     if known {
-        return Ok(());
+        return Ok(None);
     }
     let mut budget = Budget::new();
     budget.password = password;
@@ -160,7 +172,11 @@ pub(crate) fn before_open(bytes: &[u8], password: Option<&str>) -> Result<()> {
     let (doc, input) = crate::pdf_index::parse_structure(bytes)?;
     inspect_index(&doc, input, &mut budget)?;
     remember(id);
-    Ok(())
+    if password.is_none() && !doc.is_encrypted() && doc.encryption_state.is_none() {
+        revision::remember(id);
+        return Ok(input.map(|data| (doc, data)));
+    }
+    Ok(None)
 }
 
 pub(crate) fn decrypted(doc: &Document) -> Result<()> {
@@ -363,6 +379,21 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
             while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                 i += 1;
             }
+            continue;
+        }
+        // Long, sparse structure arrays in tagged PDFs. Consume only whole
+        // tokens inside a container, accounting for every entry as usual.
+        if !file && depth > 0 && b == b'n' && bytes[start..].starts_with(b"null null ") {
+            let count = bytes[start..]
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .take_while(|s| *s == b"null ")
+                .count();
+            budget.tokens = budget.tokens.checked_sub(count).ok_or(LIMIT)?;
+            i = start + count * 5;
+            prior = b"null";
+            prev = prior;
             continue;
         }
         budget.tokens = budget.tokens.checked_sub(1).ok_or(LIMIT)?;

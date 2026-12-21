@@ -1,4 +1,12 @@
-STUDIO PDF   /   3.0.0   /   macOS 13 o successivo
+STUDIO PDF   /   3.0.1   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 3.0.1
+
+Spostare e ridimensionare le foto nei PDF pesanti è più veloce. Studio PDF riutilizza i dati già controllati e verifica la pagina prima di confermare ogni modifica.
+
+Mentre uno spostamento è in verifica puoi toccare un’altra foto o una pagina visibile accanto. L’app applica la selezione sulla pagina verificata, anche se cambia la numerazione degli oggetti.
+
+I blocchi di memoria più grandi vengono liberati appena l’app smette di usarli. Le lunghe sequenze di celle vuote nei PDF con tag vengono lette in blocco, conservando tutti i riferimenti.
 
 NOVITÀ DELLA VERSIONE 3.0.0
 

@@ -256,7 +256,10 @@ impl Engine {
         Ok(())
     }
     pub(super) fn checked(&self, bytes: Vec<u8>, expected: i32) -> Result<Snapshot> {
-        let mut bytes: Snapshot = bytes.into();
+        self.checked_snapshot(bytes.into(), expected)
+    }
+
+    pub(super) fn checked_snapshot(&self, mut bytes: Snapshot, expected: i32) -> Result<Snapshot> {
         crate::pdf_depth::track_output(&bytes);
         worker::stage(self, &bytes)?;
         if let Some(restored) = crate::font_resources::restored(&bytes)? {
@@ -706,10 +709,7 @@ impl Engine {
             return Err("Trasformazione non valida.".into());
         }
         let matrix = transform_matrix(from, to)?;
-        if !self.allows_replacement(bytes)? {
-            return Err("Documento firmato o protetto. Salvataggio non supportato.".into());
-        }
-        let d = self.open(bytes)?;
+        let d = self.open_for_edit(bytes)?;
         let mut p = d.pages().get(sel.page)?;
         for &idx in &sel.indices {
             let o = p.objects().get(idx)?;
@@ -717,7 +717,7 @@ impl Engine {
                 continue;
             }
             if sel.count() == 1 {
-                return self.transform_image(bytes, sel, from, to);
+                return self.transform_image(bytes, sel, from, to, &p, d.pages().len());
             }
             if photo_form(&o) || o.get_clip_path().is_some_and(|clip| !clip.is_empty()) {
                 return Err(
