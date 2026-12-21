@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.0/Studio-PDF-2.9.0-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.9.0 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-290"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.9.0"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.1/Studio-PDF-2.9.1-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.9.1 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-291"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.9.1"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.0/Studio-PDF-2.9.0-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.1/Studio-PDF-2.9.1-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.0/Studio-PDF-2.9.0.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.1/Studio-PDF-2.9.1.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Switch to English.** Choose **Studio PDF → Impostazioni… → Aspetto → English**. System dialogs follow macOS language settings.
@@ -57,11 +57,10 @@ Switch under **Studio PDF → Settings… → Appearance**. Both styles put the 
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 2.9.0
+## What's new in 2.9.1
 
-- Keep typing while Studio PDF checks text and paragraph changes in large documents. A late preview cannot overwrite a newer draft.
-- Press Return and choose the next text box. Studio PDF keeps the writing tool active until you leave it and waits for verification before applying the next action.
-- A window close requested during a pending edit waits for the full operation before asking about unsaved changes.
+- Undo, Redo and Paste now prepare the resulting page in the background on large PDFs. You can queue successive edits or use Escape to cancel a pending operation.
+- History shares unchanged data between revisions. The displayed PDF is replaced only once its new page has been rendered.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

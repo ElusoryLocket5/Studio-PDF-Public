@@ -73,6 +73,7 @@ mod sign_trackpad;
 mod signature_ui;
 mod smart_fill;
 mod thumbnails;
+mod travel;
 mod turbulence;
 #[cfg(target_os = "macos")]
 mod updates;
@@ -884,6 +885,7 @@ struct Studio {
     pending: Option<pending::Job>,
     submission: Option<live::Submission>,
     closing_after_edits: bool,
+    travel: Option<travel::Job>,
     opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
@@ -942,6 +944,7 @@ impl Studio {
             pending: None,
             submission: None,
             closing_after_edits: false,
+            travel: None,
             opening: None,
             session: None,
             session_initialized: false,
@@ -1237,6 +1240,9 @@ impl Studio {
         {
             self.closing_after_edits = false;
         }
+        if self.travel.is_some() {
+            return self.during_revision(ctx, action);
+        }
         if self.submission.is_some() {
             return self.during_text(ctx, action);
         }
@@ -1251,7 +1257,10 @@ impl Studio {
         if matches!(action, Action::Replace) && self.submit_text(ctx)? {
             return Ok(());
         }
-        if self.start_photo_move(ctx, &action)? || self.start_geometry(ctx, &action)? {
+        if self.start_revision(ctx, &action)?
+            || self.start_photo_move(ctx, &action)?
+            || self.start_geometry(ctx, &action)?
+        {
             return Ok(());
         }
         if let Some(data) = self
@@ -2633,6 +2642,7 @@ impl Studio {
             .collect_photo_move(ctx)
             .and_then(|_| self.poll_geometry(ctx))
             .and_then(|_| self.poll_text(ctx))
+            .and_then(|_| self.poll_revision(ctx))
         {
             edit_failed = true;
             self.closing_after_edits = false;

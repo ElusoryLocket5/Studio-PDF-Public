@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.9.1
+
+**English**
+
+- Undo, Redo and Paste now prepare the resulting page in the background on large PDFs. You can queue successive edits or use Escape to cancel a pending operation.
+- History shares unchanged data between revisions. The displayed PDF is replaced only once its new page has been rendered.
+
+**Italiano**
+
+- Nei PDF pesanti Annulla, Ripeti e Incolla preparano la pagina in sottofondo. Puoi usare i comandi in sequenza o premere Esc per fermare l’operazione in corso.
+- La cronologia condivide i dati tra revisioni. La sostituzione avviene solo quando la nuova pagina è pronta.
+
 ## 2.9.0
 
 **English**

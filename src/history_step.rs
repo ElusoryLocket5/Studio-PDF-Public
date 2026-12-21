@@ -3,12 +3,15 @@
 use super::Snapshot;
 use std::sync::Arc;
 
+type Block = (usize, Box<[u8]>);
+
+#[derive(Clone)]
 pub(super) enum Step {
     Whole(Snapshot),
     Blocks {
         source: usize,
         target: usize,
-        changed: Vec<(usize, Box<[u8]>)>,
+        changed: Arc<[Block]>,
     },
 }
 
@@ -51,7 +54,7 @@ impl Step {
         Self::Blocks {
             source,
             target,
-            changed,
+            changed: changed.into(),
         }
     }
 
@@ -60,7 +63,7 @@ impl Step {
             Self::Whole(s) => s.len(),
             Self::Blocks { changed, .. } => {
                 changed.iter().map(|(_, data)| data.len()).sum::<usize>()
-                    + changed.capacity() * std::mem::size_of::<(usize, Box<[u8]>)>()
+                    + changed.len() * std::mem::size_of::<(usize, Box<[u8]>)>()
                     + std::mem::size_of::<Self>()
             }
         }
@@ -81,7 +84,7 @@ impl Step {
                 let dest = Arc::get_mut(&mut next).expect("new snapshot");
                 let overlap = source.min(target);
                 dest[..overlap].copy_from_slice(&current[..overlap]);
-                for (offset, block) in &changed {
+                for (offset, block) in changed.iter() {
                     if let Some(tail) = dest.get_mut(*offset..) {
                         for (dst, byte) in tail.iter_mut().zip(block) {
                             *dst ^= byte;

@@ -5688,3 +5688,34 @@ fn large_submission_superseded_then_repeat_text() -> Result<()> {
     assert_eq!(t.studio.current().history.current(), &data);
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn large_revision_paste_undo_redo_and_cancel() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let mut data = t.studio.current().history.current().clone();
+    for _ in 0..3 {
+        data = large_photo_fixture(&data)?;
+    }
+    t.studio.change(&t.ctx, data.clone(), "")?;
+    assert!(data.len() > 16 << 20);
+    t.studio.action(&t.ctx, Action::Pick(0, false))?;
+    t.studio.action(&t.ctx, Action::Copy)?;
+    t.studio.action(&t.ctx, Action::Paste)?;
+    assert!(t.studio.travel.is_some());
+    t.studio.action(&t.ctx, Action::Clear)?;
+    assert!(Arc::ptr_eq(t.studio.current().history.current(), &data));
+    t.studio.action(&t.ctx, Action::Paste)?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 3);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.current().history.current(), &data);
+    t.studio.action(&t.ctx, Action::Redo)?;
+    assert!(t.studio.travel.is_some());
+    t.studio.action(&t.ctx, Action::Undo)?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.current().history.current(), &data);
+    assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 2);
+    Ok(())
+}

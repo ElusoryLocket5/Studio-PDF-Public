@@ -1032,6 +1032,7 @@ impl Engine {
 }
 
 /// Cronologia separata per documento. Una modifica fallita non crea una revisione.
+#[derive(Clone)]
 pub struct History {
     current: Snapshot,
     undo: Vec<HistoryStep>,

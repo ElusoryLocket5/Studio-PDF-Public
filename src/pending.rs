@@ -143,7 +143,10 @@ impl Job {
 
 impl Studio {
     pub(super) fn editing_busy(&self) -> bool {
-        self.photo_move.is_some() || self.pending.is_some() || self.submission.is_some()
+        self.photo_move.is_some()
+            || self.pending.is_some()
+            || self.submission.is_some()
+            || self.travel.is_some()
     }
 
     pub(super) fn start_geometry(&mut self, ctx: &Context, action: &Action) -> Result<bool> {

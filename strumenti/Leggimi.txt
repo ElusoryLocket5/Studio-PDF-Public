@@ -1,4 +1,10 @@
-STUDIO PDF   /   2.9.0   /   macOS 13 o successivo
+STUDIO PDF   /   2.9.1   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.9.1
+
+Nei PDF pesanti Annulla, Ripeti e Incolla preparano la pagina in sottofondo. Puoi usare i comandi in sequenza o premere Esc per fermare l’operazione in corso.
+
+La cronologia condivide i dati tra revisioni. La sostituzione avviene solo quando la nuova pagina è pronta.
 
 NOVITÀ DELLA VERSIONE 2.9.0
 
