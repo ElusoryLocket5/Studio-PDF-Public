@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.1</title><pubDate>Mon, 21 Dec 2026 14:32:18 GMT</pubDate><description>Studio PDF 2.9.1 · Build 83
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.2</title><pubDate>Mon, 21 Dec 2026 14:38:58 GMT</pubDate><description>Studio PDF 2.9.2 · Build 84
 
 English
 
-- Undo, Redo and Paste now prepare the resulting page in the background on large PDFs. You can queue successive edits or use Escape to cancel a pending operation.
-- History shares unchanged data between revisions. The displayed PDF is replaced only once its new page has been rendered.
+- Continuous views reuse the on-screen images of unaffected pages after local edits. Editing data is loaded for the current revision.
+- Prefetch up to three neighbouring pages while idle when memory allows. Optional drag textures are released before evicting complete page previews.
 
 Italiano
 
-- Nei PDF pesanti Annulla, Ripeti e Incolla preparano la pagina in sottofondo. Puoi usare i comandi in sequenza o premere Esc per fermare l’operazione in corso.
-- La cronologia condivide i dati tra revisioni. La sostituzione avviene solo quando la nuova pagina è pronta.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.1/Studio-PDF-2.9.1-aggiornamento.zip" length="35501439" type="application/octet-stream" sparkle:version="83" sparkle:shortVersionString="2.9.1" sparkle:edSignature="13HdBZPr03Q0A2hCErLaQtIeF2Vfn275VIOBKeL2x3XriIH6tEgmvf1KiP76Mm1+XYIdAmtXa52Cxgu1CGKIDA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 4lNQIW+wSwMimJuSWpnphqm8X/A0Fiq9wFAncBSb6gpGHK04kCgJCuAO0wSRsHuhQgBVyQHNGoMSs+9GQyXbDw==
-length: 1796
+- Le viste continue riutilizzano le anteprime delle pagine vicine dopo una modifica locale. I dati modificabili vengono caricati per la revisione corrente.
+- Nei tempi di inattività si preparano fino a tre pagine vicine se c’è memoria disponibile. Le immagini ausiliarie del trascinamento vengono rilasciate prima delle anteprime complete.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.2/Studio-PDF-2.9.2-aggiornamento.zip" length="35499382" type="application/octet-stream" sparkle:version="84" sparkle:shortVersionString="2.9.2" sparkle:edSignature="MXv8y16du1s+QUTZhJvUCGNSrWRK3Z2z5R6y5uwMjdlbRitsDOi8Rsv8xx5N+LQrajTCapbO9/k5m5RhfDgOBA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: eBOvkaOyuapNJNNiNCsAHOcGkejxboUWElKKdeLIgLQ2LZmQ3M4Rq6ckyZRZ1mrQK7HWvlvE5twOiAfjRtOpBA==
+length: 1863
 -->
