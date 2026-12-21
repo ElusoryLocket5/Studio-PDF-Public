@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.7 per Mac · DMG universale"></a>
-  <a href="#novità-della-287"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.7"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-universale.dmg"><img src="strumenti/scarica-mac.svg" width="216" alt="Scarica Studio PDF 2.8.8 per Mac · DMG universale"></a>
+  <a href="#novità-della-288"><img src="strumenti/novita.svg" width="184" alt="Novità di Studio PDF 2.8.8"></a>
 </p>
 
 ## Perché Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Primi passi
 
-Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
+Apri il **[DMG universale](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-universale.dmg)**, trascina **Studio PDF** in **Applicazioni** e aprilo. Se lo usi già, scegli **Studio PDF → Verifica aggiornamenti…** per cercare gli aggiornamenti firmati.
 
 > [!NOTE]
-> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7.sha256).
+> **Primo avvio.** L’app ha una firma locale e non è notarizzata da Apple. Verifica la provenienza e l’[impronta SHA-256](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8.sha256).
 > Se al primo avvio macOS non può verificare lo sviluppatore e ti fidi della copia, scegli **Impostazioni di Sistema → Privacy e sicurezza → Apri comunque**. [Guida alla sicurezza di Apple](https://support.apple.com/it-it/102445).
 
 **Prova una modifica.** Scegli **☰ → Apri i due esempi**. Passa alla scheda **A-origine** e seleziona **Modifica**. Fai doppio clic su una riga, correggi il testo e premi <kbd>Invio</kbd>. Con **File → Salva una copia…** ottieni un PDF separato.
@@ -55,11 +55,12 @@ Scegli lo stile in **Studio PDF → Impostazioni… → Aspetto**. Gli strumenti
 | :---: | :---: |
 | [![Studio PDF con la barra in stile Classico](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF con la barra in stile Liquid Glass](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## Novità della 2.8.7
+## Novità della 2.8.8
 
-- Nei PDF pesanti puoi trascinare una foto sulla stessa pagina o su quella accanto. L’anteprima segue il puntatore e Studio PDF verifica lo spostamento in background.
-- Premi Esc per annullare uno spostamento in corso. Se premi Salva durante i controlli, Studio PDF scrive il file solo dopo l’esito positivo.
-- Le foto sovrapposte hanno anteprime separate. Se l’anteprima non è disponibile, un contorno indica la nuova posizione. Se la verifica fallisce, il documento resta invariato.
+- Nei PDF pesanti puoi riprendere una foto appena la lasci, anche sulla pagina accanto.
+- Frecce e guide di allineamento seguono la posizione visibile. Tieni premuto Opzione per spostare liberamente la foto.
+- Le correzioni ravvicinate sulla stessa foto si possono annullare insieme. Salva attende i controlli sulla posizione definitiva.
+- Il lettore si avvia anche dai dischi di installazione montati tramite i percorsi temporanei di macOS.
 
 [Cronologia completa](CHANGELOG.md) · [Tutte le versioni e le impronte di verifica](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

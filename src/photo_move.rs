@@ -1,11 +1,12 @@
-//! A photo is a visual overlay until the move, both page checks and the
-//! next editable view have succeeded. Only the UI can commit a revision.
+//! Live photo placements share one immutable page. Pointer input never waits
+//! for serialization. Only the UI can commit a checked, still-current move.
 use super::*;
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use studio_pdf::{worker::PageReader, Incident};
 
 pub(super) fn waiting() -> String {
@@ -86,6 +87,20 @@ impl View {
         }
     }
 
+    fn photo_layers(&self, index: usize) -> Option<PhotoTextures> {
+        let textures = |layers: &Layers| {
+            layers.indices.contains(&index).then(|| PhotoTextures {
+                below: layers.below.clone(),
+                photos: layers.photos.clone(),
+            })
+        };
+        if let Some(pair) = self.drag_layers.as_ref().and_then(textures) {
+            return Some(pair);
+        }
+        let slot = self.solo_photo.0.lock().ok()?;
+        textures(slot.as_ref()?.layers.get()?)
+    }
+
     pub(super) fn paint_photo(
         &self,
         p: &Painter,
@@ -95,18 +110,26 @@ impl View {
         from: Rect,
         to: Rect,
     ) {
-        if self
-            .drag_layers
-            .as_ref()
-            .is_some_and(|l| l.paint(p, page, turn, index, from, to))
-        {
-            return;
-        }
-        if let Ok(slot) = self.solo_photo.0.lock() {
-            if let Some(layers) = slot.as_ref().and_then(|pending| pending.layers.get()) {
-                layers.paint(p, page, turn, index, from, to);
+        if let Some(pair) = self.photo_layers(index) {
+            if let Some((src, crop)) = pair.region(page, from) {
+                Layers::patch(p, &pair.below, page, src, src, turn);
+                let dest = emath::RectTransform::from_to(from, to).transform_rect(crop);
+                Layers::patch(p, &pair.photos, page, crop, dest, turn);
             }
         }
+    }
+}
+
+struct PhotoTextures {
+    below: TextureHandle,
+    photos: TextureHandle,
+}
+impl PhotoTextures {
+    fn region(&self, page: Rect, from: Rect) -> Option<(Rect, Rect)> {
+        let visible = from.intersect(page);
+        visible
+            .is_positive()
+            .then(|| (visible.expand(0.75).intersect(page), visible))
     }
 }
 
@@ -164,41 +187,11 @@ impl Layers {
         mesh.indices.extend([0, 1, 2, 0, 2, 3]);
         p.add(mesh);
     }
-
-    pub(super) fn paint(
-        &self,
-        p: &Painter,
-        page: Rect,
-        turn: u8,
-        index: usize,
-        from: Rect,
-        to: Rect,
-    ) -> bool {
-        if !self.indices.contains(&index) || !from.is_positive() || !to.is_positive() {
-            return false;
-        }
-        let visible = from.intersect(page);
-        if !visible.is_positive() {
-            return false;
-        }
-        let src = visible.expand(0.75).intersect(page);
-        let mapping = emath::RectTransform::from_to(from, to);
-        Self::patch(p, &self.below, page, src, src, turn);
-        Self::patch(
-            p,
-            &self.photos,
-            page,
-            visible,
-            mapping.transform_rect(visible),
-            turn,
-        );
-        true
-    }
 }
 
 #[derive(Clone)]
 enum Target {
-    Here(Selection, [f32; 4], [f32; 4]),
+    Here(Option<Selection>, [f32; 4], [f32; 4]),
     Across(sheet::PageDrop),
 }
 
@@ -225,21 +218,46 @@ struct Checked {
 
 struct Failure(String, Option<Incident>);
 
+// The picture is already on screen. Only serialization waits briefly for
+// rapid corrections, so a burst of input can produce a single PDF revision.
+const QUIET_TIME: Duration = Duration::from_millis(45);
+
 pub(super) struct Job {
     plan: Plan,
-    result: mpsc::Receiver<std::result::Result<Checked, Failure>>,
-    cancel: Arc<AtomicBool>,
+    queue: VecDeque<Plan>,
+    focus: usize,
+    grab: Option<Grab>,
+    work: Option<Work>,
+    ready_at: Instant,
     deferred: Option<Action>,
     pub(super) close_after: bool,
 }
 
-impl Drop for Job {
+struct Grab {
+    index: usize,
+    origin: Pos2,
+    rect: Rect,
+    sheet: Rect,
+    translated: Option<Rect>,
+    guides: Option<guides::Guides>,
+}
+
+struct Work {
+    result: mpsc::Receiver<std::result::Result<Checked, Failure>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Work {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
 }
 
 impl Plan {
+    fn back_at_origin(&self) -> bool {
+        matches!(&self.target, Target::Here(_,from,to) if from.iter().zip(to).all(|(a,b)|(a-b).abs()<0.001))
+    }
+
     fn matches(&self, doc: &Document) -> bool {
         self.tab == doc.id
             && self.revision == doc.revision
@@ -261,6 +279,14 @@ impl Plan {
             check()?;
             let (next, index) = match &self.target {
                 Target::Here(sel, from, to) => {
+                    let fresh;
+                    let sel = match sel {
+                        Some(sel) => sel,
+                        None => {
+                            fresh = engine.select_item(&self.data, self.source, self.index)?;
+                            &fresh
+                        }
+                    };
                     (engine.transform(&self.data, sel, *from, *to)?, self.index)
                 }
                 Target::Across(drop) => {
@@ -308,41 +334,27 @@ impl Plan {
     }
 }
 
-impl Job {
-    pub(super) fn paint(
-        &self,
-        p: &Painter,
-        view: &View,
-        canvas: &Canvas,
-        turn: u8,
-        neighbours: &[(i32, Rect)],
-    ) {
-        if self.cancel.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(item) = view.items.get(self.plan.index) else {
-            return;
-        };
-        let from = canvas.screen(item.bounds);
-        let to = match &self.plan.target {
-            Target::Here(_, _, bounds) => canvas.screen(*bounds),
-            Target::Across(drop) => {
-                let Some((_, page)) = neighbours.iter().find(|(i, _)| *i == self.plan.dest) else {
-                    return;
-                };
-                drop.preview_at(canvas, *page, from)
-            }
-        };
-        view.paint_photo(p, canvas.rect, turn, self.plan.index, from, to);
-        p.rect_stroke(
-            to,
-            1,
-            Stroke::new(1.5_f32, appearance::accent(p.ctx())),
-            StrokeKind::Outside,
-        );
+impl Work {
+    fn start(ctx: &Context, plan: &Plan, reader: PageReader) -> Result<Self> {
+        let (tx, result) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let work = plan.clone();
+        let context = ctx.clone();
+        std::thread::Builder::new()
+            .name("PDF photo move".into())
+            .spawn(move || {
+                let reply = work
+                    .run(&context, reader, &stop)
+                    .map_err(|e| Failure(e.to_string(), Incident::from_error(e.as_ref())));
+                let _ = tx.send(reply);
+                context.request_repaint();
+            })?;
+        Ok(Self { result, cancel })
     }
 }
 
+mod gestures;
 impl Studio {
     pub(super) fn start_photo_move(&mut self, ctx: &Context, action: &Action) -> Result<bool> {
         if !matches!(
@@ -370,14 +382,14 @@ impl Studio {
                 let Some(sel) = self.selected.clone() else {
                     return Ok(false);
                 };
-                Target::Here(sel, *a, *b)
+                Target::Here(Some(sel), *a, *b)
             }
-            Action::MovePhoto(s, a, b) => Target::Here(s.clone(), *a, *b),
+            Action::MovePhoto(s, a, b) => Target::Here(Some(s.clone()), *a, *b),
             Action::DropOnPage(drop) => Target::Across(drop.clone()),
             _ => return Ok(false),
         };
         let (index, dest) = match &target {
-            Target::Here(sel, a, b) => {
+            Target::Here(Some(sel), a, b) => {
                 let [i] = sel.indices() else {
                     return Ok(false);
                 };
@@ -389,6 +401,7 @@ impl Studio {
                 }
                 (*i, doc.page)
             }
+            Target::Here(None, ..) => return Ok(false),
             Target::Across(drop) => match drop.single_photo() {
                 Some((i, d)) if d != doc.page && (0..view.pages).contains(&d) => (i, d),
                 _ => return Ok(false),
@@ -412,30 +425,19 @@ impl Studio {
         };
         self.pause_update_installation();
         self.ui.page_cache.ahead = Default::default();
-        let reader = self.ui.page_cache.reader.clone();
-        let (tx, result) = mpsc::sync_channel(1);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
-        let work = plan.clone();
-        let context = ctx.clone();
-        std::thread::Builder::new()
-            .name("PDF photo move".into())
-            .spawn(move || {
-                let reply = work
-                    .run(&context, reader, &stop)
-                    .map_err(|e| Failure(e.to_string(), Incident::from_error(e.as_ref())));
-                let _ = tx.send(reply);
-                context.request_repaint();
-            })?;
         self.photo_move = Some(Job {
             plan,
-            result,
-            cancel,
+            queue: VecDeque::new(),
+            focus: index,
+            grab: None,
+            work: None,
+            ready_at: Instant::now() + QUIET_TIME,
             deferred: None,
             close_after: false,
         });
         self.drag_start = None;
-        self.status = waiting();
+        self.status.clear();
+        self.ui.tip = None;
         self.error = false;
         ctx.request_repaint();
         Ok(true)
@@ -447,22 +449,29 @@ impl Studio {
         };
         match action {
             Action::Clear | Action::Undo => {
-                job.cancel.store(true, Ordering::Release);
-                job.deferred = None;
-                job.close_after = false;
-                self.status = unchanged();
+                if job.grab.is_some() {
+                    job.end_gesture();
+                } else if job.queue.pop_back().is_some() {
+                    job.focus = job.queue.back().unwrap_or(&job.plan).index;
+                } else {
+                    self.photo_move = None;
+                }
+                self.status.clear();
             }
-            Action::Save | Action::SaveAs | Action::SaveCopy
-                if !job.cancel.load(Ordering::Acquire) =>
-            {
+            Action::Zoom(z) if !job.dragging() => self.set_document_zoom(z, None),
+            Action::Nudge(delta) if !job.dragging() => {
+                if let Some(view) = self.view.as_ref() {
+                    job.nudge(ctx, delta, view);
+                }
+            }
+            Action::Save | Action::SaveAs | Action::SaveCopy => {
                 job.deferred = Some(action);
-                self.status = studio_pdf::localized!("Salvataggio dopo la verifica della foto…" => "Saving once the photo has been checked…");
+                self.status = studio_pdf::localized!("Salvataggio in corso…" => "Saving…");
             }
             Action::Switch(_) | Action::Close | Action::Home | Action::Page(_)
                 if job.deferred.is_none() =>
             {
                 job.deferred = Some(action);
-                self.status = waiting();
             }
             _ => self.status = waiting(),
         }
@@ -474,29 +483,70 @@ impl Studio {
         let Some(job) = self.photo_move.as_ref() else {
             return Ok(());
         };
-        let result = job.result.try_recv();
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+        if !job.plan.matches(self.current()) {
+            self.photo_move = None;
+            return Err(unchanged().into());
+        }
+        // Never change the coordinate system or replace a sheet under a held pointer.
+        if job.dragging() {
+            return Ok(());
+        }
+        if job.plan.back_at_origin() && job.queue.is_empty() {
+            let job = self.photo_move.take().unwrap();
+            self.status.clear();
+            return self.finish_photo_intent(ctx, job);
+        }
+        if let Some(delay) = job.ready_at.checked_duration_since(Instant::now()) {
+            ctx.request_repaint_after(delay);
+            return Ok(());
+        }
+        let reply = job.work.as_ref().map(|w| w.result.try_recv());
+        if matches!(reply, Some(Err(mpsc::TryRecvError::Empty))) {
             ctx.request_repaint_after(Duration::from_millis(40));
             return Ok(());
         }
         let mut job = self.photo_move.take().unwrap();
         ctx.request_repaint();
-        if job.cancel.load(Ordering::Acquire) {
+        if job
+            .work
+            .as_ref()
+            .is_none_or(|w| w.cancel.load(Ordering::Acquire))
+        {
+            // Even a successful reply can refer to an older mouse release.
+            drop(reply);
+            if job.plan.back_at_origin() {
+                job.plan = job.queue.pop_front().ok_or_else(unchanged)?;
+                job.focus = job.plan.index;
+            }
+            if let Target::Here(sel, ..) = &mut job.plan.target {
+                if sel.is_none() {
+                    *sel = self.view.as_ref().and_then(|v| {
+                        v.prepared
+                            .selection(&job.plan.data, job.plan.source, &[job.plan.index])
+                    });
+                }
+            }
+            job.work = Some(Work::start(
+                ctx,
+                &job.plan,
+                self.ui.page_cache.reader.clone(),
+            )?);
+            self.photo_move = Some(job);
             return Ok(());
         }
-        if !job.plan.matches(self.current()) {
-            return Err(unchanged().into());
-        }
-        let mut checked = match result {
-            Ok(Ok(out)) => out,
-            Ok(Err(Failure(message, category))) => {
+        let mut checked = match reply {
+            Some(Ok(Ok(out))) => out,
+            Some(Ok(Err(Failure(message, category)))) => {
                 return Err(match category {
                     Some(code) => code.classify(message),
                     None => message.into(),
-                })
+                });
             }
-            Err(_) => return Err(unchanged().into()),
+            _ => return Err(unchanged().into()),
         };
+        if !job.queue.is_empty() {
+            return self.advance_photo_queue(ctx, job, checked);
+        }
         let plan = &job.plan;
         let index = checked.selection.indices()[0];
         let bounds = checked.view.items[index].bounds;
@@ -537,9 +587,37 @@ impl Studio {
             checked.view,
             checked.reader,
             true,
-            crate::language::tr("Selezione spostata."),
+            "",
         );
-        if let Some(previous) = checked.previous_page.take() {
+        self.keep_photo_neighbour(plan.source, checked.previous_page.take(), partner);
+        if same {
+            self.ui.image_editors = locks;
+        }
+        self.selected = Some(checked.selection);
+        self.ui.image_edit = Some(editor);
+        self.note_placement(&[Element::Item(index)]);
+        self.ui.tip = None;
+        self.error = false;
+        self.finish_photo_intent(ctx, job)
+    }
+
+    fn finish_photo_intent(&mut self, ctx: &Context, mut job: Job) -> Result<()> {
+        if let Some(cmd) = job.deferred.take() {
+            self.action(ctx, cmd)?;
+        }
+        if job.close_after {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        Ok(())
+    }
+
+    fn keep_photo_neighbour(
+        &mut self,
+        page: i32,
+        other: Option<View>,
+        partner: Option<(TextureHandle, Vec2, u8)>,
+    ) {
+        if let Some(previous) = other {
             if self.ui.facing {
                 let turn = previous.turn(self.ui.upright, 0);
                 let mut size = previous.points * previous.user_unit;
@@ -548,24 +626,75 @@ impl Studio {
                 }
                 self.ui.partner = Some((previous.texture.clone(), size, turn));
             }
-            self.ui.page_cache.remember(plan.source, previous);
+            self.ui.page_cache.remember(page, previous);
         } else {
             self.ui.partner = partner;
         }
-        if same {
-            self.ui.image_editors = locks;
+    }
+
+    fn advance_photo_queue(&mut self, ctx: &Context, mut job: Job, checked: Checked) -> Result<()> {
+        let plan = &job.plan;
+        let (source, other) = match checked.previous_page {
+            Some(original) => (original, Some(checked.view)),
+            None => (checked.view, None),
+        };
+        // Same-page translations retain object order. A transfer removes one
+        // item on the source page. Reject any other change to the mapping.
+        let before = self.view.as_ref().ok_or_else(unchanged)?;
+        let removed = other.is_some();
+        if source.read_only
+            || source.encrypted
+            || source.items.len() + usize::from(removed) != before.items.len()
+        {
+            return Err(unchanged().into());
         }
-        self.selected = Some(checked.selection);
-        self.ui.image_edit = Some(editor);
-        self.note_placement(&[Element::Item(index)]);
-        self.ui.tip = Some(ctx.input(|i| i.time) + 2.);
-        self.error = false;
-        if let Some(cmd) = job.deferred.take() {
-            self.action(ctx, cmd)?;
+        for pending in &mut job.queue {
+            let old = pending.index;
+            let index = old - usize::from(removed && old > plan.index);
+            let a = before.items.get(old).ok_or_else(unchanged)?;
+            let b = source.items.get(index).ok_or_else(unchanged)?;
+            if !matches!(b.kind, Kind::Image)
+                || b.photo_form != a.photo_form
+                || b.photo_clipped != a.photo_clipped
+                || a.bounds
+                    .iter()
+                    .zip(b.bounds)
+                    .any(|(x, y)| (x - y).abs() > 0.01)
+                || source.group_of(&Element::Item(index)).is_some()
+            {
+                return Err(unchanged().into());
+            }
+            pending.data = checked.next.clone();
+            pending.revision = plan.revision.wrapping_add(1);
+            pending.index = index;
+            match &mut pending.target {
+                Target::Here(sel, from, _) => {
+                    *sel = None;
+                    *from = b.bounds;
+                }
+                Target::Across(drop) => drop.reindex_photo(index),
+            }
         }
-        if job.close_after {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+        job.focus -= usize::from(removed && job.focus > plan.index);
+        let partner = self.ui.partner.take();
+        self.ui
+            .continuous
+            .moved_photo(&plan.data, &checked.next, [plan.source, plan.dest]);
+        self.ui.continuous.focus_without_scroll(plan.source);
+        self.commit_view(checked.next, plan.source, source, checked.reader, true, "");
+        self.keep_photo_neighbour(plan.dest, other, partner);
+        job.plan = job.queue.pop_front().ok_or_else(unchanged)?;
+        if !job.motions().any(|p| p.index == job.focus) {
+            job.focus = job.plan.index;
         }
+        let reader = self.ui.page_cache.reader.clone();
+        if let Some(view) = self.view.as_ref() {
+            view.request_photo(ctx, self.current(), &reader, job.plan.index);
+        }
+        job.work = None;
+        job.ready_at = Instant::now();
+        ctx.request_repaint();
+        self.photo_move = Some(job);
         Ok(())
     }
 }

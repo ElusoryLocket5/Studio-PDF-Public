@@ -77,7 +77,7 @@ if [[ "${2:-}" == --avvio ]]; then
         ;;
       0.7.*|0.8.*|0.9.*|[1-9]*.*)
         /usr/bin/grep -Fq 'Finder/Dock: Open Documents e Quit registrati' "$shots/menu-macos.txt"
-        /usr/bin/grep -Fq 'Finder/Dock/updater: Open Documents, Quit e ' "$shots/menu-verifica.txt"
+        /usr/bin/grep -Eq '^Finder/Dock/updater: .*Open Documents, Quit e notifiche reali' "$shots/menu-verifica.txt"
         /usr/bin/grep -Fq 'contentView/delegate/responder invariati' "$shots/menu-verifica.txt"
         /usr/bin/grep -Fq 'Aggiornamenti: repository limitato' "$shots/menu-verifica.txt"
         ;;

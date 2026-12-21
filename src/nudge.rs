@@ -11,12 +11,14 @@ impl Studio {
             || self.ui.search_open
             || self.ui.focus_search
             || self.drag_start.is_some()
+            || self.photo_move.as_ref().is_some_and(|job| job.dragging())
             || input.pointer.any_down()
         {
             return None;
         }
         if !self.modify
-            || (self.selected.is_none()
+            || (self.photo_move.is_none()
+                && self.selected.is_none()
                 && self.ui.graphic.is_none()
                 && self.ui.mix.is_empty()
                 && self.ui.signature_widget.is_none())

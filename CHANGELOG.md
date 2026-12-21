@@ -4,6 +4,22 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.8.8
+
+**English**
+
+- Grab a photo again immediately after dropping it, including on a neighbouring page in a large PDF.
+- The arrow keys and alignment guides use the position on screen. Hold Option to move freely.
+- Rapid adjustments to one photo are combined. Save waits for the final position to pass the document checks.
+- Opening from a disk image also works through macOS temporary folder aliases.
+
+**Italiano**
+
+- Nei PDF pesanti puoi riprendere una foto appena la lasci, anche sulla pagina accanto.
+- Frecce e guide di allineamento seguono la posizione visibile. Tieni premuto Opzione per spostare liberamente la foto.
+- Le correzioni ravvicinate sulla stessa foto si possono annullare insieme. Salva attende i controlli sulla posizione definitiva.
+- Il lettore si avvia anche dai dischi di installazione montati tramite i percorsi temporanei di macOS.
+
 ## 2.8.7
 
 **English**

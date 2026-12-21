@@ -172,12 +172,18 @@ fn executable() -> Result<Option<PathBuf>> {
     if exe.ends_with(BUNDLE) || !exe.parent().is_some_and(|p| p.ends_with("Contents/MacOS")) {
         return Ok(None);
     }
-    let contents = exe.parent().and_then(|p| p.parent()).ok_or(BAD)?;
-    let path = contents.join(BUNDLE);
+    let package = exe.ancestors().nth(3).ok_or(BAD)?;
+    bundled_reader(package).map(Some)
+}
+
+// macOS can launch a mounted image through /var or /tmp. Resolve the
+// outer path once, then reject redirects anywhere inside the app.
+fn bundled_reader(package: &std::path::Path) -> Result<PathBuf> {
+    let path = package.canonicalize()?.join("Contents").join(BUNDLE);
     if path.canonicalize()? != path || !path.is_file() {
         return Err("Lettore PDF non disponibile.".into());
     }
-    Ok(Some(path))
+    Ok(path)
 }
 pub fn packaged() -> Result<bool> {
     Ok(executable()?.is_some())
@@ -1183,6 +1189,25 @@ fn serve_revision(e: &Engine, bytes: &[u8], io: &mut UnixStream) -> Result<bool>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn outer_mount_alias_is_allowed_but_a_redirected_helper_is_not() -> Result<()> {
+        let temp = std::env::temp_dir().join(format!("studio-reader-{}", std::process::id()));
+        std::fs::create_dir(&temp)?;
+        let bundle = temp.join("Test.app");
+        let alias = temp.join("alias");
+        let file = bundle.join("Contents").join(BUNDLE);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, b"test")?;
+        std::os::unix::fs::symlink(&bundle, &alias)?;
+        assert_eq!(bundled_reader(&alias)?, file.canonicalize()?);
+        let other = temp.join("other");
+        std::fs::rename(&file, &other)?;
+        std::os::unix::fs::symlink(other, &file)?;
+        assert!(bundled_reader(&alias).is_err());
+        std::fs::remove_dir_all(&temp)?;
+        Ok(())
+    }
+
     #[test]
     fn binary_contours_round_trip_exactly_and_reject_invalid_frames() -> Result<()> {
         let photo: Graphic = serde_json::from_value(serde_json::json!({

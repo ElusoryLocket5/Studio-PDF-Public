@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.8.7 for Mac · Universal DMG"></a>
-  <a href="#whats-new-in-287"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.8.7"></a>
+  <a href="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-universale.dmg"><img src="strumenti/scarica-mac-en.svg" width="216" alt="Download Studio PDF 2.8.8 for Mac · Universal DMG"></a>
+  <a href="#whats-new-in-288"><img src="strumenti/novita-en.svg" width="184" alt="What’s new in Studio PDF 2.8.8"></a>
 </p>
 
 ## Why Studio PDF?
@@ -29,10 +29,10 @@
 
 ## Get started
 
-Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
+Open the **[universal DMG](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-universale.dmg)**, drag **Studio PDF** to **Applications** and open it. Already installed? Choose **Studio PDF → Check for Updates…** to check for signed updates.
 
 > [!NOTE]
-> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.7/Studio-PDF-2.8.7.sha256).
+> **First launch.** The app has a local signature and no Apple notarization. Verify the source and [SHA-256 checksum](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8.sha256).
 > If macOS can’t verify the developer on first launch and you trust the file, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s safety guide](https://support.apple.com/en-us/102445).
 
 **Switch to English.** Choose **Studio PDF → Impostazioni… → Aspetto → English**. System dialogs follow macOS language settings.
@@ -57,11 +57,12 @@ Switch under **Studio PDF → Settings… → Appearance**. Both styles put the 
 | :---: | :---: |
 | [![Studio PDF with the Classic toolbar](strumenti/studio-classico.png)](strumenti/studio-classico.png) | [![Studio PDF with the Liquid Glass toolbar](strumenti/studio-glass.png)](strumenti/studio-glass.png) |
 
-## What's new in 2.8.7
+## What's new in 2.8.8
 
-- Drag a photo within a large PDF page or onto a neighbouring page. A preview follows the pointer while Studio PDF checks the move in the background.
-- Press Esc to cancel a pending move. If you choose Save while checks are running, Studio PDF waits for them to pass before writing the file.
-- Overlapping photos get separate previews. If a preview is unavailable, an outline shows the proposed position. A failed check leaves the previous version intact.
+- Grab a photo again immediately after dropping it, including on a neighbouring page in a large PDF.
+- The arrow keys and alignment guides use the position on screen. Hold Option to move freely.
+- Rapid adjustments to one photo are combined. Save waits for the final position to pass the document checks.
+- Opening from a disk image also works through macOS temporary folder aliases.
 
 [Full changelog](CHANGELOG.md) · [All releases and checksums](https://github.com/ElusoryLocket5/Studio-PDF-Public/releases)
 

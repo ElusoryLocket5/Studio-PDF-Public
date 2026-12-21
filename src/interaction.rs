@@ -5125,6 +5125,204 @@ fn wait_photo(t: &mut Pilot) {
     t.frame(vec![]);
 }
 
+fn live_photo_pilot(mode: &'static str) -> Result<Pilot> {
+    let mut t = viste_pilot(mode, 3)?;
+    let e = &t.studio.engine;
+    let data = e.add_image(
+        t.studio.current().history.current(),
+        0,
+        [100., 550., 300., 650.],
+        &image_test_picture(),
+    )?;
+    let data = e.add_image(
+        &data,
+        0,
+        [100., 250., 300., 350.],
+        &image_test_picture().grayscale(),
+    )?;
+    let data = large_photo_fixture(&data)?;
+    t.studio.change(&t.ctx, data, "")?;
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    Ok(t)
+}
+
+fn assert_photo_position(actual: [f32; 4], wanted: [f32; 4]) {
+    assert!(
+        actual
+            .into_iter()
+            .zip(wanted)
+            .all(|(x, y)| (x - y).abs() < 0.1),
+        "{actual:?} != {wanted:?}"
+    );
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_guide_e_opzione_valgono_anche_per_il_secondo_trascinamento() -> Result<()> {
+    for (modifiers, dx) in [(Modifiers::NONE, 0.), (Modifiers::ALT, 6.)] {
+        let mut t = live_photo_pilot("spread")?;
+        let r = t.studio.ui.sheet_rect.unwrap();
+        let a = r.left_bottom() + vec2(164., -615.) / 3.;
+        let b = a + vec2(27., 0.);
+        t.drag(a, b);
+        assert!(t.studio.photo_move.is_some());
+        // The second image on this sheet has its left edge at x=100.
+        t.drag_with_modifiers(b, a + vec2(2., 6.), modifiers);
+        wait_photo(&mut t);
+        t.ok();
+        assert_photo_position(
+            selected_image_bounds(&t),
+            [100. + dx, 532., 300. + dx, 632.],
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_ritorno_al_punto_iniziale_non_crea_una_revisione() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let original = t.studio.current().history.current().clone();
+    let revision = t.studio.current().revision;
+    let r = t.studio.ui.sheet_rect.unwrap();
+    let a = r.left_bottom() + vec2(164., -615.) / 3.;
+    let b = a + vec2(r.width() + 29., 6.);
+    t.drag(a, b);
+    t.drag(b, a);
+    wait_photo(&mut t);
+    t.ok();
+    assert_eq!(t.studio.current().revision, revision);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_rilascio_successivo_sostituisce_un_risultato_gia_pronto() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let original = t.studio.current().history.current().clone();
+    let r = t.studio.ui.sheet_rect.unwrap();
+    let a = r.left_bottom() + vec2(164., -615.) / 3.;
+    let b = a + vec2(40., 6.);
+    t.drag(a, b);
+    // Launch the real worker, then hold the picture while it completes.
+    std::thread::sleep(std::time::Duration::from_millis(65));
+    t.button(b, true);
+    assert!(t
+        .studio
+        .photo_move
+        .as_ref()
+        .is_some_and(|job| job.dragging()));
+    std::thread::sleep(std::time::Duration::from_millis(330));
+    let c = b + vec2(9., 6.);
+    t.frame(vec![Event::PointerMoved(c)]);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    t.button(c, false);
+    wait_photo(&mut t);
+    t.ok();
+    assert_photo_position(selected_image_bounds(&t), [247., 514., 447., 614.]);
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_trascinamenti_ripetuti_e_frecce_prima_della_conferma() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let original = t.studio.current().history.current().clone();
+    let r = t.studio.ui.sheet_rect.unwrap();
+    let a = r.left_bottom() + vec2(164., -615.) / 3.;
+    let b = a + vec2(52., 6.);
+    let c = b + vec2(-9., 4.);
+    t.drag(a, b);
+    assert!(t.studio.photo_move.is_some());
+    t.button(b, true);
+    assert!(t.studio.photo_move.as_ref().is_some_and(|j| j.dragging()));
+    t.frame(vec![Event::PointerMoved(c)]);
+    t.button(c, false);
+    t.shortcut(Key::ArrowRight, Modifiers::NONE);
+    t.shortcut(Key::ArrowRight, Modifiers::NONE);
+    assert!(Arc::ptr_eq(&original, t.studio.current().history.current()));
+    wait_photo(&mut t);
+    t.ok();
+    assert_photo_position(selected_image_bounds(&t), [231., 520., 431., 620.]);
+    assert_eq!(
+        t.studio.view.as_ref().unwrap().items[1].bounds,
+        [100., 250., 300., 350.]
+    );
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_ripresa_sulla_pagina_vicina_e_ritorno() -> Result<()> {
+    for mode in ["spread", "continuous-horizontal", "continuous-vertical"] {
+        let mut t = live_photo_pilot(mode)?;
+        let r = t.studio.ui.sheet_rect.unwrap();
+        let delta = if mode == "continuous-vertical" {
+            vec2(0., r.height() + 20.)
+        } else {
+            vec2(r.width() + 20., 0.)
+        };
+        let a = r.left_bottom() + vec2(164., -615.) / 3.;
+        let b = a + delta + vec2(8., 6.);
+        let c = b + vec2(6., 6.);
+        t.drag(a, b);
+        assert!(t.studio.photo_move.is_some());
+        t.drag(b, c);
+        assert!(t.studio.photo_move.is_some());
+        let back = mode == "spread";
+        if back {
+            t.drag(c, c - delta);
+        }
+        wait_photo(&mut t);
+        t.ok();
+        assert_eq!(t.studio.current().page, i32::from(!back), "{mode}");
+        assert_photo_position(selected_image_bounds(&t), [142., 514., 342., 614.]);
+        let now = t.studio.current().history.current();
+        assert_eq!(
+            t.studio.engine.object_count(now, 0)?,
+            if back { 2 } else { 1 }
+        );
+        assert_eq!(
+            t.studio.engine.object_count(now, 1)?,
+            if back { 0 } else { 1 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn photo_move_due_foto_indipendenti_dopo_il_cambio_indici() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let r = t.studio.ui.sheet_rect.unwrap();
+    let a = r.left_bottom() + vec2(164., -615.) / 3.;
+    let b = a + vec2(r.width() + 29., 6.);
+    let other = r.left_bottom() + vec2(164., -315.) / 3.;
+    t.drag(a, b);
+    assert!(t.studio.photo_move.is_some());
+    t.drag(other, other + vec2(12., 6.));
+    wait_photo(&mut t);
+    t.ok();
+    assert_eq!(t.studio.current().page, 0);
+    assert_photo_position(selected_image_bounds(&t), [136., 232., 336., 332.]);
+    let now = t.studio.current().history.current();
+    assert_eq!(t.studio.engine.object_count(now, 0)?, 1);
+    assert_eq!(t.studio.engine.object_count(now, 1)?, 1);
+    t.studio.action(&t.ctx, Action::Page(1))?;
+    assert_photo_position(
+        t.studio.view.as_ref().unwrap().items[0].bounds,
+        [127., 532., 327., 632.],
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
 fn photo_move_salva_solo_la_revisione_verificata_e_rispetta_esc() -> Result<()> {

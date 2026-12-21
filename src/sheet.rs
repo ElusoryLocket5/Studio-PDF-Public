@@ -800,7 +800,29 @@ impl Studio {
             .and_then(Edit::texture)
             .unwrap_or(&view.texture);
         paper(&p, rect, page, turn);
-        if let Some(job) = &self.photo_move {
+        if let Some(job) = &mut self.photo_move {
+            if !settings_open
+                && self.ui.dialog.is_none()
+                && self.ui.photo_editor.is_none()
+                && !self.ui.diagnostics.previewing()
+                && !self.ui.menu
+                && !self.ui.zoom_menu
+                && self.modify
+                && self.ui.angle == 0
+                && self.ui.draw.is_empty()
+                && !Popup::is_any_open(ui.ctx())
+            {
+                job.interact(
+                    ui,
+                    view,
+                    &canvas,
+                    neighbours,
+                    &self.docs[self.active],
+                    &self.ui.page_cache.reader,
+                );
+            } else {
+                job.end_gesture();
+            }
             job.paint(&p, view, &canvas, turn, neighbours);
             return;
         }
@@ -2260,6 +2282,34 @@ impl PageDrop {
             return None;
         };
         self.sheet.contains(self.pointer).then_some((*i, self.page))
+    }
+
+    pub(super) fn photo(
+        source: &Canvas,
+        index: usize,
+        page: i32,
+        sheet: Rect,
+        pointer: Pos2,
+        translation: Vec2,
+    ) -> Self {
+        Self {
+            page,
+            sheet,
+            payload: DropItems::Objects(vec![Element::Item(index)]),
+            pointer,
+            anchor: source.unproject(pointer - translation),
+            rotation: source.rotation,
+            scale: source.scale,
+        }
+    }
+
+    pub(super) fn reindex_photo(&mut self, index: usize) {
+        self.payload = DropItems::Objects(vec![Element::Item(index)]);
+    }
+
+    pub(super) fn nudge_photo(&mut self, [x, y]: [f32; 2]) {
+        let [dx, dy] = Canvas::delta((4 - self.rotation) % 4, [x, y]);
+        self.pointer += vec2(dx, -dy) * self.scale;
     }
 
     pub(super) fn preview_at(&self, source: &Canvas, target: Rect, image: Rect) -> Rect {

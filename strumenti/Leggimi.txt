@@ -1,4 +1,14 @@
-STUDIO PDF   /   2.8.7   /   macOS 13 o successivo
+STUDIO PDF   /   2.8.8   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.8.8
+
+Nei PDF pesanti puoi riprendere una foto appena la lasci, anche sulla pagina accanto.
+
+Frecce e guide di allineamento seguono la posizione visibile. Tieni premuto Opzione per spostare liberamente la foto.
+
+Le correzioni ravvicinate sulla stessa foto si possono annullare insieme. Salva attende i controlli sulla posizione definitiva.
+
+Il lettore si avvia anche dai dischi di installazione montati tramite i percorsi temporanei di macOS.
 
 NOVITÀ DELLA VERSIONE 2.8.7
 

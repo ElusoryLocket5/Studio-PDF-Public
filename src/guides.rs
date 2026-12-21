@@ -74,6 +74,21 @@ impl Guides {
         Self(references)
     }
 
+    /// References for pictures that have moved on screen but have not yet
+    /// been committed to the current PDF revision.
+    pub(super) fn include_placements(
+        &mut self,
+        canvas: &Canvas,
+        rects: impl Iterator<Item = Rect>,
+    ) {
+        self.0.extend(rects.filter(|r| {
+            r.is_finite()
+                && r.is_positive()
+                && canvas.rect.intersects(*r)
+                && !r.contains_rect(canvas.rect.shrink(1.))
+        }));
+    }
+
     pub(super) fn snap(
         &self,
         painter: &Painter,
