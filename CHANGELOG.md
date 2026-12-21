@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 3.0.2
+
+**English**
+
+- Studio PDF uses Metal to display pages during scrolling and zooming and to draw Liquid Glass. All controls stay in place.
+- The photo editor accelerates sharpening, noise reduction and color adjustments on larger images using the GPU. Small photos stay on the CPU.
+- The app uses OpenGL if Metal is unavailable. PDFium continues to process documents in its own isolated process.
+
+**Italiano**
+
+- Studio PDF usa Metal per visualizzare le pagine durante lo scorrimento e lo zoom e per disegnare Liquid Glass. I comandi restano nelle stesse posizioni.
+- L’editor foto usa la GPU per accelerare nitidezza, riduzione del rumore e regolazioni del colore sulle immagini più grandi. Per le foto piccole usa la CPU.
+- Se Metal non è disponibile, l’app usa OpenGL. PDFium continua a elaborare i documenti in un processo isolato.
+
 ## 3.0.1
 
 **English**

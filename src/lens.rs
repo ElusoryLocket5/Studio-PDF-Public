@@ -1,5 +1,8 @@
-//! Native SVG filter pass for the Glow renderer. Samples only the current
-//! framebuffer, before the foreground glyphs. No screen capture or CPU readback.
+//! Both rendering backends share the optical controls and SVG noise.
+#[cfg(target_os = "macos")]
+pub(crate) mod metal;
+#[cfg(target_os = "macos")]
+mod shader;
 use super::{
     appearance,
     optics::{self, Optics},
@@ -499,7 +502,14 @@ pub(super) fn destroy(gl: Option<&glow::Context>) {
     }
 }
 pub(super) fn available(ctx: &Context) -> bool {
-    appearance::optical(ctx) && GPU.with_borrow(|s| matches!(s, Some(Ok(_))))
+    if !appearance::optical(ctx) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::metal::active(ctx) {
+        return metal::available();
+    }
+    GPU.with_borrow(|s| matches!(s, Some(Ok(_))))
 }
 fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, kind: Surface) -> egui::Shape {
     let ctx = p.ctx();
@@ -525,6 +535,10 @@ fn shape(p: &Painter, rect: Rect, radius: f32, fill: Color32, kind: Surface) -> 
         chrome,
         tint,
     };
+    #[cfg(target_os = "macos")]
+    if metal::available() {
+        return metal::shape(rect, params);
+    }
     egui::Shape::Callback(egui::PaintCallback {
         rect,
         callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {

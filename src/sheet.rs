@@ -12,6 +12,10 @@ pub(super) fn paper(p: &Painter, r: Rect, tex: &TextureHandle, angle: u8) {
     );
     p.rect_filled(r, 0, WHITE);
     let uv = [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.)];
+    #[cfg(target_os = "macos")]
+    if p.is_visible() && p.clip_rect().intersects(r) {
+        lens::metal::page(r, tex.id(), angle);
+    }
     let mut mesh = Mesh::with_texture(tex.id());
     for (n, point) in [
         r.left_top(),

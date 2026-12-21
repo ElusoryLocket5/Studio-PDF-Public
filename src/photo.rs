@@ -1,6 +1,8 @@
 //! Editor raster locale. Le coordinate sono pixel con origine in alto a sinistra.
 //! Il PDF viene modificato soltanto quando il chiamante applica l'immagine finale.
 mod cleanup;
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+pub mod metal;
 use crate::Result;
 pub use cleanup::{Scan, ScanMode};
 use image::{imageops, GrayImage, Luma, RgbaImage};
@@ -708,12 +710,20 @@ impl Adjustments {
         {
             return Err("Regolazioni fuori intervallo.".into());
         }
+        #[cfg(all(target_os = "macos", feature = "desktop"))]
+        if let Some(adjusted) = metal::try_adjust(self, src) {
+            return Ok(adjusted);
+        }
+        Ok(self.apply_cpu(src))
+    }
+
+    fn apply_cpu(self, src: &RgbaImage) -> RgbaImage {
         let exposure = 2_f32.powf(self.exposure);
         let contrast = 1. + self.contrast * 0.01;
         let saturation = 1. + self.saturation * 0.01;
         let offset = self.brightness * 1.275 + 127.5 * (1. - contrast);
         let (w, h) = src.dimensions();
-        Ok(RgbaImage::from_fn(w, h, |x, y| {
+        RgbaImage::from_fn(w, h, |x, y| {
             let mut px = *src.get_pixel(x, y);
             if px[3] == 0 {
                 return px;
@@ -751,7 +761,7 @@ impl Adjustments {
             }
             px[3] = (px[3] as f32 * self.opacity * 0.01).round() as u8;
             px
-        }))
+        })
     }
 }
 

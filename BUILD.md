@@ -22,6 +22,27 @@ ufficiale, controllandone il checksum. Non scarica foto o modelli fotografici.
 Il pacchetto generato si trova sotto target; --verifica avvia anche le prove dal
 DMG in sola lettura usando documenti sintetici.
 
+### Metal e controlli grafici
+
+Il desktop sceglie una GPU Metal disponibile con preferenza per il basso consumo.
+La GPU compone le pagine durante zoom e scorrimento e disegna Liquid Glass.
+Il processo isolato con PDFium continua a interpretare e rasterizzare le pagine.
+Se il Mac non offre un dispositivo compatibile, l'app usa OpenGL. Per ripetere
+le prove con il percorso precedente avvia l'eseguibile dalla shell con
+`STUDIO_PDF_OPENGL=1`.
+
+I filtri fotografici usano il dispositivo Metal condiviso se supporta buffer
+leggibili direttamente. Il calcolo avviene in background a partire da 262.144
+pixel per nitidezza e riduzione del rumore o 1.048.576 pixel per il solo colore.
+Il limite è di 64 MiB per buffer RGBA. La CPU gestisce i casi fuori soglia,
+le richieste concorrenti e gli errori di calcolo. Il test confronta anche i bordi
+semitrasparenti e le immagini con dimensioni non multiple dei gruppi di lavoro.
+
+```sh
+STUDIO_TEST_REQUIRE_METAL=1 STUDIO_TEST_METAL_TIMING=1 cargo test --locked --release --features desktop --lib photo::metal:: -- --nocapture
+cargo test --locked --features desktop --bin studio-pdf metal::
+```
+
 ### Apertura dal Finder
 
 Esegui il binario del pacchetto con `--prova-finder` per verificare in

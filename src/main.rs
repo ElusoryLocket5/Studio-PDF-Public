@@ -47,6 +47,8 @@ mod lens;
 mod live;
 #[cfg(target_os = "macos")]
 mod mac_ui;
+#[cfg(target_os = "macos")]
+mod metal;
 mod multiselect;
 #[cfg(target_os = "macos")]
 mod native_menu;
@@ -239,9 +241,12 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
             .with_fullsize_content_view(true);
     }
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
         viewport,
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    let options = metal::configure(options);
     let mut studio = Studio::new(engine, demo, capture);
     #[cfg(unix)]
     let direct_paths = owner.is_none();
@@ -263,6 +268,8 @@ fn start(#[cfg(unix)] owner: Option<instance::Service>) -> Result<()> {
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
             open_events::bind_services();
+            #[cfg(target_os = "macos")]
+            metal::init(cc);
             #[cfg(unix)]
             if let Some(owner) = &studio.instance {
                 owner.bind_context(&cc.egui_ctx);
@@ -2525,9 +2532,16 @@ impl eframe::App for Studio {
         lens::destroy(gl);
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        if self.ui.appearance.mode() == appearance::ThemeMode::Glass
-            && glass::availability().kind != glass::MaterialKind::Opaque
-        {
+        let glass = self.ui.appearance.mode() == appearance::ThemeMode::Glass
+            && glass::availability().kind != glass::MaterialKind::Opaque;
+        #[cfg(target_os = "macos")]
+        if let Some(state) = frame.wgpu_render_state() {
+            lens::metal::begin(state, glass);
+            self.draw(ctx);
+            lens::metal::finish(state, ctx.pixels_per_point());
+            return;
+        }
+        if glass {
             lens::prepare(frame.gl().map(Arc::as_ref));
         }
         self.draw(ctx);

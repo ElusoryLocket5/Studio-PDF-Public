@@ -1,4 +1,12 @@
-STUDIO PDF   /   3.0.1   /   macOS 13 o successivo
+STUDIO PDF   /   3.0.2   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 3.0.2
+
+Studio PDF usa Metal per visualizzare le pagine durante lo scorrimento e lo zoom e per disegnare Liquid Glass. I comandi restano nelle stesse posizioni.
+
+L’editor foto usa la GPU per accelerare nitidezza, riduzione del rumore e regolazioni del colore sulle immagini più grandi. Per le foto piccole usa la CPU.
+
+Se Metal non è disponibile, l’app usa OpenGL. PDFium continua a elaborare i documenti in un processo isolato.
 
 NOVITÀ DELLA VERSIONE 3.0.1
 

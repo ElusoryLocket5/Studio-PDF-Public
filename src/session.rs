@@ -1273,14 +1273,22 @@ impl Studio {
         }
         let painted = store.adoption_painted.clone();
         let repaint = ctx.clone();
-        ctx.layer_painter(LayerId::new(
+        let painter = ctx.layer_painter(LayerId::new(
             Order::Foreground,
             Id::new("session-adoption-paint"),
-        ))
-        .add(eframe::egui::PaintCallback {
-            rect: ctx.content_rect(),
+        ));
+        let rect = ctx.content_rect();
+        #[cfg(target_os = "macos")]
+        if crate::metal::active(ctx) {
+            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
+                rect,
+                crate::metal::Acknowledge(painted, repaint),
+            ));
+            return Ok(());
+        }
+        painter.add(eframe::egui::PaintCallback {
+            rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_, _| {
-                // This callback paints nothing and changes no OpenGL state.
                 painted.store(true, Ordering::Release);
                 repaint.request_repaint();
             })),

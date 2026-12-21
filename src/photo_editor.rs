@@ -514,6 +514,8 @@ impl PhotoEditor {
         locked: bool,
         image: ::image::RgbaImage,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        studio_pdf::photo::metal::warm_up(image.width(), image.height());
         let pixels = [image.width(), image.height()];
         let mut state = Self {
             target,
