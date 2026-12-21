@@ -1,18 +1,16 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.0</title><pubDate>Mon, 21 Dec 2026 14:25:47 GMT</pubDate><description>Studio PDF 2.9.0 · Build 82
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.1</title><pubDate>Mon, 21 Dec 2026 14:32:18 GMT</pubDate><description>Studio PDF 2.9.1 · Build 83
 
 English
 
-- Keep typing while Studio PDF checks text and paragraph changes in large documents. A late preview cannot overwrite a newer draft.
-- Press Return and choose the next text box. Studio PDF keeps the writing tool active until you leave it and waits for verification before applying the next action.
-- A window close requested during a pending edit waits for the full operation before asking about unsaved changes.
+- Undo, Redo and Paste now prepare the resulting page in the background on large PDFs. You can queue successive edits or use Escape to cancel a pending operation.
+- History shares unchanged data between revisions. The displayed PDF is replaced only once its new page has been rendered.
 
 Italiano
 
-- Nei documenti pesanti puoi continuare a scrivere durante i controlli su testi e paragrafi. Una risposta in ritardo lascia intatta la bozza più recente.
-- Premi Invio e scegli la prossima casella. Lo strumento di scrittura rimane attivo e l’azione successiva attende la verifica.
-- La chiusura della finestra attende la fine delle operazioni in corso prima di chiedere cosa fare delle modifiche non salvate.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.0/Studio-PDF-2.9.0-aggiornamento.zip" length="35443732" type="application/octet-stream" sparkle:version="82" sparkle:shortVersionString="2.9.0" sparkle:edSignature="Gv0yLBEVyrO7ugiORCGjUKRecWCnzg2s/aYaG5bApDJmHc2NtelydiykLmafa/T6KAo/R8DagFDwRG7fg+IdDw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: qSEAJYI1MwIC6EcwXrR6OIHbkMidcYmcAZQFXRa47pUGLxViZUQl+MW58DGYTb0S/xGavX8pDo0h8tgqFdMTDA==
-length: 2060
+- Nei PDF pesanti Annulla, Ripeti e Incolla preparano la pagina in sottofondo. Puoi usare i comandi in sequenza o premere Esc per fermare l’operazione in corso.
+- La cronologia condivide i dati tra revisioni. La sostituzione avviene solo quando la nuova pagina è pronta.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.1/Studio-PDF-2.9.1-aggiornamento.zip" length="35501439" type="application/octet-stream" sparkle:version="83" sparkle:shortVersionString="2.9.1" sparkle:edSignature="13HdBZPr03Q0A2hCErLaQtIeF2Vfn275VIOBKeL2x3XriIH6tEgmvf1KiP76Mm1+XYIdAmtXa52Cxgu1CGKIDA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 4lNQIW+wSwMimJuSWpnphqm8X/A0Fiq9wFAncBSb6gpGHK04kCgJCuAO0wSRsHuhQgBVyQHNGoMSs+9GQyXbDw==
+length: 1796
 -->
