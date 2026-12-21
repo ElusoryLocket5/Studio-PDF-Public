@@ -114,7 +114,7 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Archive {
     root: Option<PathBuf>,
     enabled: bool,

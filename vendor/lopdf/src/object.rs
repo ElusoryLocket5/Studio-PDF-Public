@@ -14,13 +14,26 @@ pub type ObjectId = (u32, u16);
 
 /// Dictionary object.
 #[derive(Clone, Default, PartialEq)]
-pub struct Dictionary(IndexMap<Vec<u8>, Object>);
+// Studio PDF: the largest enum payload determines the storage of *every*
+// Object, including Null in sparse parent trees. Keep large payloads out of line.
+pub struct Dictionary(Box<IndexMap<Vec<u8>, Object>>);
 
 /// Stream object
 /// Warning - all streams must be indirect objects, while
 /// the stream dictionary may be a direct object
 #[derive(Debug, Clone, PartialEq)]
-pub struct Stream {
+pub struct Stream(Box<StreamData>);
+
+impl std::ops::Deref for Stream {
+    type Target = StreamData;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+impl std::ops::DerefMut for Stream {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamData {
     /// Associated stream dictionary
     pub dict: Dictionary,
     /// Contents of the stream in bytes
@@ -341,7 +354,7 @@ impl fmt::Debug for Object {
 
 impl Dictionary {
     pub fn new() -> Dictionary {
-        Dictionary(IndexMap::new())
+        Dictionary::default()
     }
 
     pub fn has(&self, key: &[u8]) -> bool {
@@ -564,7 +577,7 @@ impl IntoIterator for Dictionary {
     type IntoIter = indexmap::map::IntoIter<Vec<u8>, Object>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        (*self.0).into_iter()
     }
 }
 
@@ -598,23 +611,25 @@ impl<K: Into<Vec<u8>>> FromIterator<(K, Object)> for Dictionary {
 }
 
 impl Stream {
+    pub fn into_parts(self) -> (Dictionary, Vec<u8>) { (self.0.dict, self.0.content) }
+
     pub fn new(mut dict: Dictionary, content: Vec<u8>) -> Stream {
         dict.set("Length", content.len() as i64);
-        Stream {
+        Stream(Box::new(StreamData {
             dict,
             content,
             allows_compression: true,
             start_position: None,
-        }
+        }))
     }
 
     pub fn with_position(dict: Dictionary, position: usize) -> Stream {
-        Stream {
+        Stream(Box::new(StreamData {
             dict,
             content: vec![],
             allows_compression: true,
             start_position: Some(position),
-        }
+        }))
     }
 
     /// Default is that the stream may be compressed. On font streams,
@@ -642,7 +657,7 @@ impl Stream {
 
     pub fn set_content(&mut self, content: Vec<u8>) {
         self.content = content;
-        self.dict.set("Length", self.content.len() as i64);
+        self.0.dict.set("Length", self.0.content.len() as i64);
     }
 
     pub fn set_plain_content(&mut self, content: Vec<u8>) {

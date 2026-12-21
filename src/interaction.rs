@@ -5750,3 +5750,46 @@ fn cache_keeps_only_pixels_of_unaffected_pages() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn large_save_keeps_later_changes_dirty_and_detects_conflicts() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let mut previous = t.studio.current().history.current().clone();
+    for _ in 0..3 {
+        previous = large_photo_fixture(&previous)?;
+    }
+    let revision = large_photo_fixture(&previous)?;
+    let path = std::env::temp_dir().join(format!("studio-save-pilot-{}.pdf", std::process::id()));
+    crate::saving::write_copy(&path, &previous)?;
+    let i = t.studio.active;
+    t.studio.docs[i].saved = previous.clone();
+    t.studio.docs[i].path = Some(path.clone());
+    t.studio.change(&t.ctx, revision.clone(), "")?;
+    t.studio.action(&t.ctx, Action::Save)?;
+    assert!(t.studio.writing.is_some());
+    assert!(!t.studio.finish_normal_close(&t.ctx)?);
+    let later = large_photo_fixture(&revision)?;
+    t.studio.change(&t.ctx, later.clone(), "")?;
+    wait_geometry(&mut t);
+    assert_eq!(std::fs::read(&path)?.as_slice(), revision.as_ref());
+    assert!(Arc::ptr_eq(&t.studio.current().saved, &revision));
+    assert!(t.studio.current().dirty());
+    assert!(Arc::ptr_eq(t.studio.current().history.current(), &later));
+    std::fs::write(&path, &previous)?;
+    t.studio.action(&t.ctx, Action::Save)?;
+    let start = std::time::Instant::now();
+    loop {
+        assert!(start.elapsed().as_secs() < 30);
+        if t.studio.poll_write(&t.ctx).is_err() {
+            break;
+        }
+        assert!(t.studio.writing.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    assert_eq!(std::fs::read(&path)?.as_slice(), previous.as_ref());
+    std::fs::remove_file(path)?;
+    assert!(Arc::ptr_eq(&t.studio.current().saved, &revision));
+    assert!(t.studio.current().dirty());
+    Ok(())
+}

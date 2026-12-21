@@ -886,6 +886,7 @@ struct Studio {
     submission: Option<live::Submission>,
     closing_after_edits: bool,
     travel: Option<travel::Job>,
+    writing: Option<saving::Writing>,
     opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
@@ -945,6 +946,7 @@ impl Studio {
             submission: None,
             closing_after_edits: false,
             travel: None,
+            writing: None,
             opening: None,
             session: None,
             session_initialized: false,
@@ -1254,6 +1256,9 @@ impl Studio {
         }
         // Dispatch before edit_scope: even waiting for the first structural
         // preflight must happen off the UI thread.
+        if self.write_action(ctx, &action)? {
+            return Ok(());
+        }
         if matches!(action, Action::Replace) && self.submit_text(ctx)? {
             return Ok(());
         }
@@ -2643,6 +2648,7 @@ impl Studio {
             .and_then(|_| self.poll_geometry(ctx))
             .and_then(|_| self.poll_text(ctx))
             .and_then(|_| self.poll_revision(ctx))
+            .and_then(|_| self.poll_write(ctx))
         {
             edit_failed = true;
             self.closing_after_edits = false;

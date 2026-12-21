@@ -477,8 +477,8 @@ pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
     if stream.is_compressed() {
         stream.decompress()?;
     }
-    let mut dict = stream.dict;
-    let mut reader = Cursor::new(stream.content);
+    let (mut dict, content) = stream.into_parts();
+    let mut reader = Cursor::new(content);
     let size = dict
         .get(b"Size")
         .and_then(Object::as_i64)

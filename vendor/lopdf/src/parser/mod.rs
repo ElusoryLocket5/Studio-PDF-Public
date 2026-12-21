@@ -263,7 +263,12 @@ fn null(input: ParserInput) -> NomResult<Object> {
 }
 
 fn array(input: ParserInput) -> NomResult<Vec<Object>> {
-    delimited(pair(tag(&b"["[..]), space), many0(_direct_object), tag(&b"]"[..])).parse(input)
+    let (tail, mut objects) =
+        delimited(pair(tag(&b"["[..]), space), many0(_direct_object), tag(&b"]"[..])).parse(input)?;
+    if objects.len() >= 4096 {
+        objects.shrink_to_fit();
+    }
+    Ok((tail, objects))
 }
 
 pub(crate) fn dictionary(input: ParserInput) -> NomResult<Dictionary> {

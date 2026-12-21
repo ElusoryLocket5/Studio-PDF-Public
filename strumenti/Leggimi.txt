@@ -1,4 +1,14 @@
-STUDIO PDF   /   2.9.2   /   macOS 13 o successivo
+STUDIO PDF   /   2.9.3   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.9.3
+
+Salva i documenti pesanti già aperti da disco in sottofondo. Il file riceve la versione confermata e le modifiche successive restano contrassegnate come da salvare.
+
+Il recupero conserva la bozza precedente durante la sostituzione. Se il file cambia sul disco, il salvataggio si interrompe senza sovrascrivere le modifiche esterne.
+
+Si aprono anche i PDF il cui ultimo indice compresso termina senza chiusura standard, dopo la verifica di tutte le righe. Le tabelle incomplete vengono respinte e l’originale resta intatto.
+
+I PDF con tabelle di accessibilità molto estese usano meno memoria. Ogni voce della tabella mantiene la propria posizione.
 
 NOVITÀ DELLA VERSIONE 2.9.2
 

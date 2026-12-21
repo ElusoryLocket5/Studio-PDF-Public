@@ -147,6 +147,7 @@ impl Studio {
             || self.pending.is_some()
             || self.submission.is_some()
             || self.travel.is_some()
+            || self.writing.is_some()
     }
 
     pub(super) fn start_geometry(&mut self, ctx: &Context, action: &Action) -> Result<bool> {

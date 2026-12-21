@@ -272,6 +272,57 @@ fn recover(bytes: &[u8]) -> Option<Document> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_sparse_parent_tree_round_trips_without_reindexing() -> crate::Result<()> {
+        use lopdf::{dictionary, Object};
+        // Every null in a tagged PDF takes one enum slot. Prevent an inline
+        // stream or dictionary from multiplying the resident cost again.
+        let bytes = std::mem::size_of::<Object>();
+        assert!(bytes <= 40, "{bytes} bytes per object");
+        let mut doc = Document::load_mem(include_bytes!("../output/pdf/B-destinazione.pdf"))?;
+        let root = doc.trailer.get(b"Root")?.as_reference()?;
+        let page = doc.get_pages()[&1];
+        doc.get_object_mut(page)?
+            .as_dict_mut()?
+            .set("StructParents", 0);
+        let tree = doc.new_object_id();
+        let tag = doc.add_object(dictionary! {"Type"=>"StructElem","S"=>"TD","P"=>tree,"Pg"=>page});
+        let mut values = vec![Object::Null; 70_003];
+        for i in [3, 65_539, 70_002] {
+            values[i] = tag.into();
+        }
+        let sparse = doc.add_object(Object::Array(values));
+        let parents = doc.add_object(dictionary! {"Nums"=>vec![0.into(),sparse.into()]});
+        doc.set_object(
+            tree,
+            dictionary! {"Type"=>"StructTreeRoot","ParentTree"=>parents,"K"=>tag},
+        );
+        doc.get_object_mut(root)?
+            .as_dict_mut()?
+            .set("StructTreeRoot", tree);
+        for _ in 0..2 {
+            let mut raw = Vec::new();
+            doc.save_to(&mut raw)?;
+            doc = load(&raw)?;
+            let array = doc.get_object(sparse)?.as_array()?;
+            assert_eq!(array.len(), 70_003);
+            assert!(array.iter().enumerate().all(|(i, value)| {
+                if matches!(i, 3 | 65_539 | 70_002) {
+                    value.as_reference().ok() == Some(tag)
+                } else {
+                    matches!(value, Object::Null)
+                }
+            }));
+            assert_eq!(
+                doc.get_object(root)?
+                    .as_dict()?
+                    .get(b"StructTreeRoot")?
+                    .as_reference()?,
+                tree
+            );
+        }
+        Ok(())
+    }
     fn fixture() -> Vec<u8> {
         use lopdf::dictionary;
         let mut d = Document::with_version("1.5");

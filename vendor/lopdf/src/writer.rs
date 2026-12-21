@@ -234,12 +234,7 @@ impl Document {
         self.trailer.set("Length", stream_length as i64);
 
         let trailer = &self.trailer;
-        let cross_reference_stream = Stream(Stream {
-            dict: trailer.clone(),
-            allows_compression: true,
-            content: stream,
-            start_position: None,
-        });
+        let cross_reference_stream = Stream(crate::Stream::new(trailer.clone(), stream));
         // Insert Cross Reference Stream as an `Object` to the end of the PDF.
         // The `Object` is not added to `Document` because it is generated every time you save.
         Writer::write_indirect_object(file, new_obj_id_for_crs, 0, &cross_reference_stream, xref)?;

@@ -409,6 +409,160 @@ impl Studio {
     }
 }
 
+// Ordinary Save already has a destination. Pin both the exact version the
+// user asked to save and the last known disk contents until replacement.
+type Written = std::result::Result<Option<String>, (String, Option<Incident>)>;
+pub(super) struct Writing {
+    tab: u64,
+    path: PathBuf,
+    before: Snapshot,
+    requested: Snapshot,
+    rx: std::sync::mpsc::Receiver<Written>,
+    again: bool,
+    close: bool,
+}
+
+fn saving_now() -> String {
+    studio_pdf::localized!("Salvataggio in corso…" => "Saving…")
+}
+
+impl Studio {
+    pub(super) fn write_action(&mut self, ctx: &Context, action: &Action) -> Result<bool> {
+        if let Some(job) = self.writing.as_mut() {
+            let same = job.tab == self.docs[self.active].id;
+            match action {
+                Action::Save if same => job.again = true,
+                Action::Close if same => job.close = true,
+                Action::Save | Action::SaveAs | Action::SaveCopy | Action::Close => {
+                    return Err(saving_now().into())
+                }
+                _ => return Ok(false),
+            }
+            ctx.request_repaint();
+            return Ok(true);
+        }
+        let doc = self.current();
+        if !matches!(action, Action::Save)
+            || self.ui.empty
+            || self.edit.is_some()
+            || self.ui.photo_editor.is_some()
+            || self.opening_busy()
+            || doc.pending_edit.is_some()
+            || doc.locked
+            || doc.history.current().len() < 16 << 20
+            || !doc.dirty()
+        {
+            return Ok(false);
+        }
+        let Some(path) = doc.path.clone() else {
+            return Ok(false);
+        };
+        if self
+            .docs
+            .iter()
+            .any(|d| d.id != doc.id && d.path.as_ref() == Some(&path) && d.dirty())
+        {
+            return Err(crate::language::tr(
+                "Originale bloccato o modificato in un’altra scheda. Usa Salva con nome.",
+            )
+            .into());
+        }
+        let before = doc.saved.clone();
+        let requested = doc.history.current().clone();
+        let versions = self.versions.clone();
+        let context = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let job = Writing {
+            tab: doc.id,
+            path: path.clone(),
+            before: before.clone(),
+            requested: requested.clone(),
+            rx,
+            again: false,
+            close: false,
+        };
+        std::thread::Builder::new()
+            .name("Salvataggio PDF".into())
+            .spawn(move || {
+                let write = || -> Result<Option<String>> {
+                    let engine = Engine::load(&library()?)?;
+                    if !engine.allows_replacement(&requested)?
+                        || !engine.allows_replacement(&before)?
+                    {
+                        return Err(crate::language::tr(
+                            "Documento firmato o protetto. Salva una copia separata.",
+                        )
+                        .into());
+                    }
+                    write_pdf(&path, &requested, Some(before.as_ref()))?;
+                    Ok(versions
+                        .record(&path, &before, &requested)
+                        .err()
+                        .map(|e| crate::language::message(&e).to_string()))
+                };
+                let _ =
+                    tx.send(write().map_err(|e| (e.to_string(), Incident::from_error(e.as_ref()))));
+                context.request_repaint();
+            })?;
+        self.writing = Some(job);
+        self.pause_update_installation();
+        self.error = false;
+        self.status = saving_now();
+        ctx.request_repaint();
+        Ok(true)
+    }
+
+    pub(super) fn poll_write(&mut self, ctx: &Context) -> Result<()> {
+        let Some(job) = self.writing.as_ref() else {
+            return Ok(());
+        };
+        let result = job.rx.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            return Ok(());
+        }
+        let job = self.writing.take().unwrap();
+        self.recovery_changed();
+        let warning=match result{
+            Ok(Ok(w))=>w,
+            Ok(Err((message,category)))=>return Err(match category{
+                Some(code)=>code.classify(message),
+                None=>message.into()
+            }),
+            Err(_)=>return Err(studio_pdf::localized!("Salvataggio interrotto. Verifica il file prima di riprovare." => "Save interrupted. Check the file before trying again.").into())
+        };
+        let Some(index) = self.docs.iter().position(|doc| {
+            doc.id == job.tab
+                && doc.path.as_ref() == Some(&job.path)
+                && Arc::ptr_eq(&doc.saved, &job.before)
+        }) else {
+            return Err(studio_pdf::localized!("File scritto. La scheda è cambiata, verifica la versione su disco." => "File written. The tab changed, check the version on disk.").into());
+        };
+        let doc = &mut self.docs[index];
+        doc.saved = job.requested;
+        doc.needs_save = false;
+        let dirty = doc.dirty() || (index == self.active && self.edit.is_some());
+        self.remember(job.path);
+        if let Some(detail) = warning {
+            self.error = true;
+            self.status = studio_pdf::localized!("PDF salvato. Versione precedente non archiviata. {}" => "PDF saved. Previous version could not be archived. {}",detail);
+        } else if dirty {
+            self.status = studio_pdf::localized!("Versione salvata. Restano modifiche più recenti." => "Version saved. Newer edits are still unsaved.");
+        } else {
+            self.status = crate::language::tr("Documento salvato.").into();
+        }
+        if index == self.active {
+            if dirty && job.again {
+                self.action(ctx, Action::Save)?;
+            }
+            if job.close {
+                self.action(ctx, Action::Close)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

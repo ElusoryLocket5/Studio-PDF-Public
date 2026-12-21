@@ -3,6 +3,7 @@
 use crate::Result;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 mod revision;
+mod sync_xref;
 pub(super) use revision::Checks;
 use std::{
     cell::RefCell,
@@ -184,13 +185,22 @@ impl Budget<'_> {
         }
     }
     fn decoded(&mut self, bytes: &[u8], flate: bool) -> Result<Vec<u8>> {
+        self.decode_stream(bytes, flate, None)
+    }
+    fn decode_stream(&mut self, bytes: &[u8], flate: bool, xref: Option<&[u8]>) -> Result<Vec<u8>> {
         let limit = self.remaining.min(STREAM);
         let mut data = Vec::new();
         if flate {
-            let z = flate2::read::ZlibDecoder::new(bytes);
-            z.take(limit as u64 + 1)
-                .read_to_end(&mut data)
-                .map_err(|_| UNSAFE)?;
+            let mut z = flate2::read::ZlibDecoder::new(bytes);
+            if let Err(err) = (&mut z).take(limit as u64 + 1).read_to_end(&mut data) {
+                if err.kind() != std::io::ErrorKind::UnexpectedEof
+                    || data.len() > limit
+                    || z.total_in() != bytes.len() as u64
+                    || !xref.is_some_and(|header| sync_xref::complete(header, bytes, &data))
+                {
+                    return Err(UNSAFE.into());
+                }
+            }
         } else if bytes.len() <= limit {
             data.extend_from_slice(bytes);
         } else {
@@ -337,6 +347,7 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
     let mut prev = &[][..];
     let mut prior = prev;
     let mut id = None;
+    let mut body = 0;
     let mut streams = vec![];
     let mut encryption_hint = false;
     let mut length = None;
@@ -414,6 +425,7 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
             match token {
                 b"/Encrypt" => encryption_hint = true,
                 b"obj" => {
+                    body = i;
                     id = std::str::from_utf8(prior)
                         .ok()
                         .and_then(|n| n.parse().ok())
@@ -449,7 +461,8 @@ fn syntax(bytes: &[u8], file: bool, budget: &mut Budget) -> Result<Vec<Vec<u8>>>
                             .map_or(bytes.len(), |n| i + n)
                     });
                     if index {
-                        budget.decoded(&bytes[i..end], flate)?;
+                        let header = direct.and_then(|_| bytes.get(body..start));
+                        budget.decode_stream(&bytes[i..end], flate, header)?;
                     }
                     if object_stream {
                         streams.push(ObjectStream {

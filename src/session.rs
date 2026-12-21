@@ -1383,6 +1383,15 @@ impl Recovery {
             }
             self.finish()?;
         }
+        // An older writer can still be replacing a previously clean file.
+        // Keep the last recovery point until its exact savepoint is known.
+        if studio.writing.is_some()
+            && !studio.docs.iter().any(Document::dirty)
+            && studio.edit.is_none()
+        {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return Ok(());
+        }
         if studio.ui.empty || (!studio.docs.iter().any(Document::dirty) && studio.edit.is_none()) {
             if self.dirty {
                 self.clear()?;

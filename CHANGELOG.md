@@ -4,6 +4,22 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.9.3
+
+**English**
+
+- Save an existing large document in the background. The file receives the exact confirmed revision, and later edits remain marked as unsaved.
+- Recovery keeps the previous checkpoint during replacement. A conflicting change on disk stops the save without overwriting the external file.
+- Open PDFs whose last compressed index ends at a flush boundary when the full table is present. Incomplete tables are rejected and the original file stays untouched.
+- A more compact representation reduces memory use in tagged PDFs with large sparse tables, preserving each entry and its position.
+
+**Italiano**
+
+- Salva i documenti pesanti già aperti da disco in sottofondo. Il file riceve la versione confermata e le modifiche successive restano contrassegnate come da salvare.
+- Il recupero conserva la bozza precedente durante la sostituzione. Se il file cambia sul disco, il salvataggio si interrompe senza sovrascrivere le modifiche esterne.
+- Si aprono anche i PDF il cui ultimo indice compresso termina senza chiusura standard, dopo la verifica di tutte le righe. Le tabelle incomplete vengono respinte e l’originale resta intatto.
+- I PDF con tabelle di accessibilità molto estese usano meno memoria. Ogni voce della tabella mantiene la propria posizione.
+
 ## 2.9.2
 
 **English**
