@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.9</title><pubDate>Mon, 21 Dec 2026 14:12:28 GMT</pubDate><description>Studio PDF 2.8.9 · Build 81
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.0</title><pubDate>Mon, 21 Dec 2026 14:25:47 GMT</pubDate><description>Studio PDF 2.9.0 · Build 82
 
 English
 
-- Resize or rotate objects, and group or move selections on large documents while page checks run in the background.
-- Arrow keys also move grouped items. Escape cancels a pending change, and Save waits for the checked position.
+- Keep typing while Studio PDF checks text and paragraph changes in large documents. A late preview cannot overwrite a newer draft.
+- Press Return and choose the next text box. Studio PDF keeps the writing tool active until you leave it and waits for verification before applying the next action.
+- A window close requested during a pending edit waits for the full operation before asking about unsaved changes.
 
 Italiano
 
-- Ridimensionamento, rotazione, raggruppamento e spostamento delle selezioni nei documenti pesanti con controlli in sottofondo.
-- Le frecce spostano anche i gruppi. Esc annulla una modifica in corso e Salva attende la verifica della posizione.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.9/Studio-PDF-2.8.9-aggiornamento.zip" length="35446122" type="application/octet-stream" sparkle:version="81" sparkle:shortVersionString="2.8.9" sparkle:edSignature="ivzyVLZYdRrG/o6OSp+OaYVLfXX/16GPl3xtqPPGq8kra1qmbT/1ZeblxonOBFpC+OG0k3tgxwjohngm6J0oDg==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 4Lf1wRlrUjxBREefUDqy1a9SegHK0inegJQdnH5Qy2X+G0OPa7TJORlqkWMisSuzIyciW2myGqb+7Mp6Wie5BA==
-length: 1709
+- Nei documenti pesanti puoi continuare a scrivere durante i controlli su testi e paragrafi. Una risposta in ritardo lascia intatta la bozza più recente.
+- Premi Invio e scegli la prossima casella. Lo strumento di scrittura rimane attivo e l’azione successiva attende la verifica.
+- La chiusura della finestra attende la fine delle operazioni in corso prima di chiedere cosa fare delle modifiche non salvate.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.0/Studio-PDF-2.9.0-aggiornamento.zip" length="35443732" type="application/octet-stream" sparkle:version="82" sparkle:shortVersionString="2.9.0" sparkle:edSignature="Gv0yLBEVyrO7ugiORCGjUKRecWCnzg2s/aYaG5bApDJmHc2NtelydiykLmafa/T6KAo/R8DagFDwRG7fg+IdDw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: qSEAJYI1MwIC6EcwXrR6OIHbkMidcYmcAZQFXRa47pUGLxViZUQl+MW58DGYTb0S/xGavX8pDo0h8tgqFdMTDA==
+length: 2060
 -->
