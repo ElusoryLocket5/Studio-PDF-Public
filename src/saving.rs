@@ -397,7 +397,7 @@ impl Studio {
                 Decision::Discard => continue,
                 Decision::Save => {
                     if index == self.active && self.edit.is_some() {
-                        self.action(ctx, Action::Replace)?;
+                        self.apply_action(ctx, Action::Replace)?;
                     }
                     if self.docs[index].dirty() && !self.save_document(index, Mode::Save)? {
                         return Ok(false);

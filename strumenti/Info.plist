@@ -68,9 +68,9 @@
 		</dict>
 	</array>
 	<key>CFBundleShortVersionString</key>
-	<string>2.8.9</string>
+	<string>2.9.0</string>
 	<key>CFBundleVersion</key>
-	<string>81</string>
+	<string>82</string>
 	<key>CFBundleIconFile</key>
 	<string>StudioPDF.icns</string>
 	<key>LSMinimumSystemVersion</key>

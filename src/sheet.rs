@@ -782,12 +782,14 @@ impl Studio {
                     Some(edit.input(ui, &canvas, self.ui.style, action))
                 };
                 let had_error = edit.problem().is_some();
-                edit.update(
-                    ui.ctx(),
-                    &self.engine,
-                    &self.docs[self.active],
-                    self.ui.style,
-                );
+                if self.submission.is_none() {
+                    edit.update(
+                        ui.ctx(),
+                        &self.engine,
+                        &self.docs[self.active],
+                        self.ui.style,
+                    );
+                }
                 if had_error && edit.problem().is_none() {
                     self.status.clear();
                     self.error = false;

@@ -263,7 +263,6 @@ pub(super) struct Job {
     ready_at: Instant,
     deferred: Option<Action>,
     follow: Option<Action>,
-    pub(super) close_after: bool,
 }
 
 struct Grab {
@@ -467,7 +466,6 @@ impl Studio {
             ready_at: Instant::now() + QUIET_TIME,
             deferred: None,
             follow: None,
-            close_after: false,
         });
         self.drag_start = None;
         self.status.clear();
@@ -646,9 +644,6 @@ impl Studio {
         }
         if let Some(cmd) = job.deferred.take() {
             self.action(ctx, cmd)?;
-        }
-        if job.close_after {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         Ok(())
     }

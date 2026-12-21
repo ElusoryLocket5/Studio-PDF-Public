@@ -5644,3 +5644,47 @@ fn geometry_large_group_move_and_separate() -> Result<()> {
     assert!(t.studio.view.as_ref().unwrap().groups.is_empty());
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn large_submission_superseded_then_repeat_text() -> Result<()> {
+    let mut t = live_photo_pilot("spread")?;
+    let data = large_photo_fixture(t.studio.current().history.current())?;
+    t.studio.change(&t.ctx, data.clone(), "")?;
+    t.studio.ui.draw = "text";
+    t.studio.action(&t.ctx, Action::AddText([32., 720.]))?;
+    t.studio.edit.as_mut().unwrap().new = "prima".into();
+    t.studio.action(&t.ctx, Action::Replace)?;
+    assert!(t.studio.submission.is_some());
+    t.studio.edit.as_mut().unwrap().new = "13  2     7".into();
+    wait_geometry(&mut t);
+    assert!(Arc::ptr_eq(&data, t.studio.current().history.current()));
+    assert_eq!(t.studio.edit.as_ref().unwrap().new, "13  2     7");
+    t.studio.action(&t.ctx, Action::Replace)?;
+    t.studio.action(&t.ctx, Action::AddText([32., 680.]))?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.ui.draw, "text");
+    assert!(t.studio.edit.is_some());
+    assert!(t
+        .studio
+        .view
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .any(|o| matches!(&o.kind,Kind::Text(s) if s.contains("13") && s.contains("7"))));
+    t.studio.action(&t.ctx, Action::Clear)?;
+    t.studio.action(&t.ctx, Action::Undo)?;
+    assert_eq!(t.studio.current().history.current(), &data);
+    t.studio.action(&t.ctx, Action::AddText([32., 680.]))?;
+    t.studio.edit.as_mut().unwrap().new = "annulla".into();
+    t.studio.action(&t.ctx, Action::Replace)?;
+    assert!(t.studio.submission.is_some());
+    assert!(t.studio.delay_close(&t.ctx, true));
+    assert!(t.studio.closing_after_edits);
+    t.studio.action(&t.ctx, Action::Clear)?;
+    assert!(t.studio.submission.is_none() && t.studio.edit.is_none());
+    assert!(!t.studio.closing_after_edits);
+    assert_eq!(t.studio.current().history.current(), &data);
+    Ok(())
+}

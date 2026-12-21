@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.9.0
+
+**English**
+
+- Keep typing while Studio PDF checks text and paragraph changes in large documents. A late preview cannot overwrite a newer draft.
+- Press Return and choose the next text box. Studio PDF keeps the writing tool active until you leave it and waits for verification before applying the next action.
+- A window close requested during a pending edit waits for the full operation before asking about unsaved changes.
+
+**Italiano**
+
+- Nei documenti pesanti puoi continuare a scrivere durante i controlli su testi e paragrafi. Una risposta in ritardo lascia intatta la bozza più recente.
+- Premi Invio e scegli la prossima casella. Lo strumento di scrittura rimane attivo e l’azione successiva attende la verifica.
+- La chiusura della finestra attende la fine delle operazioni in corso prima di chiedere cosa fare delle modifiche non salvate.
+
 ## 2.8.9
 
 **English**

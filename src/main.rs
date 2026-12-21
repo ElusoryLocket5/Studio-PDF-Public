@@ -882,6 +882,8 @@ enum EditAt {
 struct Studio {
     photo_move: Option<photo_move::Job>,
     pending: Option<pending::Job>,
+    submission: Option<live::Submission>,
+    closing_after_edits: bool,
     opening: Option<opening::Job>,
     session: Option<session::Store>,
     session_initialized: bool,
@@ -938,6 +940,8 @@ impl Studio {
             instance: None,
             photo_move: None,
             pending: None,
+            submission: None,
+            closing_after_edits: false,
             opening: None,
             session: None,
             session_initialized: false,
@@ -1110,6 +1114,56 @@ impl Studio {
         Ok(())
     }
 
+    fn install_text(
+        &mut self,
+        ctx: &Context,
+        next: Snapshot,
+        ready: Option<(View, studio_pdf::worker::PageReader)>,
+    ) -> Result<()> {
+        let page = self.current().page;
+        // A font change can replace and reorder text objects. Image order
+        // and bounds are invariant for this operation, indices are not.
+        let id = self.current().id;
+        let photos = |v: &View| {
+            v.items
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| matches!(o.kind, Kind::Image))
+                .map(|(i, o)| (i, o.bounds))
+                .collect::<Vec<_>>()
+        };
+        let before = self.view.as_ref().map(&photos).unwrap_or_default();
+        let cached = self
+            .ui
+            .image_editors
+            .iter()
+            .filter(|((doc, _, _), _)| *doc == id)
+            .map(|(key, value)| (*key, value.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let message = crate::language::tr("Modifica confermata.");
+        if let Some((view, reader)) = ready {
+            self.commit_view(next, page, view, reader, false, message);
+        } else {
+            self.change(ctx, next, message)?;
+        }
+        let after = self.view.as_ref().map(photos).unwrap_or_default();
+        if before.len() == after.len() {
+            for ((old, a), (new, b)) in before.into_iter().zip(after) {
+                if a.iter().zip(b).any(|(x, y)| (x - y).abs() >= 0.01) {
+                    continue;
+                }
+                if let Some(mut item) = cached.get(&(id, page, old)).cloned() {
+                    item.object = new;
+                    self.ui.image_editors.insert((id, page, new), item);
+                }
+            }
+        }
+        self.ui
+            .image_editors
+            .extend(cached.into_iter().filter(|((_, p, _), _)| *p != page));
+        Ok(())
+    }
+
     fn change(&mut self, ctx: &Context, data: Snapshot, message: &str) -> Result<()> {
         self.change_at(ctx, data, self.current().page, message)
     }
@@ -1165,7 +1219,27 @@ impl Studio {
         self.status = message.into();
     }
 
+    // One close request may arrive during a chain of different workers,
+    // or in the very frame that starts one. Re-enter the standard unsaved
+    // document prompt only after the entire chain succeeds.
+    fn delay_close(&mut self, ctx: &Context, requested: bool) -> bool {
+        if !requested || !self.editing_busy() {
+            return false;
+        }
+        self.closing_after_edits = true;
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        true
+    }
+
     fn action(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        if matches!(action, Action::Clear)
+            || (matches!(action, Action::Undo) && self.editing_busy())
+        {
+            self.closing_after_edits = false;
+        }
+        if self.submission.is_some() {
+            return self.during_text(ctx, action);
+        }
         if self.pending.is_some() {
             return self.during_geometry(ctx, action);
         }
@@ -1174,6 +1248,9 @@ impl Studio {
         }
         // Dispatch before edit_scope: even waiting for the first structural
         // preflight must happen off the UI thread.
+        if matches!(action, Action::Replace) && self.submit_text(ctx)? {
+            return Ok(());
+        }
         if self.start_photo_move(ctx, &action)? || self.start_geometry(ctx, &action)? {
             return Ok(());
         }
@@ -1240,6 +1317,10 @@ impl Studio {
             )
         {
             self.action(ctx, Replace)?;
+            if let Some(job) = &mut self.submission {
+                job.then = Some(action);
+                return Ok(());
+            }
         }
         let i = self.active;
         let page = self.current().page;
@@ -1796,41 +1877,7 @@ impl Studio {
             Replace if writable => {
                 let edit = self.edit.as_ref().ok_or("Seleziona un testo.")?;
                 if let Some(next) = edit.finish(&self.engine, self.current(), self.ui.style)? {
-                    // A font change can replace and reorder text objects. Image order
-                    // and bounds are invariant for this operation, indices are not.
-                    let id = self.current().id;
-                    let photos = |v: &View| {
-                        v.items
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, o)| matches!(o.kind, Kind::Image))
-                            .map(|(i, o)| (i, o.bounds))
-                            .collect::<Vec<_>>()
-                    };
-                    let before = self.view.as_ref().map(&photos).unwrap_or_default();
-                    let cached = self
-                        .ui
-                        .image_editors
-                        .iter()
-                        .filter(|((doc, _, _), _)| *doc == id)
-                        .map(|(key, value)| (*key, value.clone()))
-                        .collect::<std::collections::BTreeMap<_, _>>();
-                    self.change(ctx, next, crate::language::tr("Modifica confermata."))?;
-                    let after = self.view.as_ref().map(photos).unwrap_or_default();
-                    if before.len() == after.len() {
-                        for ((old, a), (new, b)) in before.into_iter().zip(after) {
-                            if a.iter().zip(b).any(|(x, y)| (x - y).abs() >= 0.01) {
-                                continue;
-                            }
-                            if let Some(mut item) = cached.get(&(id, page, old)).cloned() {
-                                item.object = new;
-                                self.ui.image_editors.insert((id, page, new), item);
-                            }
-                        }
-                    }
-                    self.ui
-                        .image_editors
-                        .extend(cached.into_iter().filter(|((_, p, _), _)| *p != page));
+                    self.install_text(ctx, next, None)?;
                 } else {
                     self.edit = None;
                     self.selected = None;
@@ -2581,14 +2628,24 @@ impl Studio {
         self.ui.diagnostics.tick(ctx);
         self.initialize_session(ctx);
         self.pause_update_installation();
+        let mut edit_failed = false;
         if let Err(e) = self
             .collect_photo_move(ctx)
             .and_then(|_| self.poll_geometry(ctx))
+            .and_then(|_| self.poll_text(ctx))
         {
+            edit_failed = true;
+            self.closing_after_edits = false;
             self.ui.diagnostics.offer(e.as_ref(), ctx.input(|i| i.time));
             self.status = e.to_string();
             self.error = true;
             self.ui.tip = Some(ctx.input(|i| i.time) + 8.);
+        }
+        if self.closing_after_edits && !self.editing_busy() {
+            self.closing_after_edits = false;
+            if !ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
         let classic = self
             .ui
@@ -2635,19 +2692,13 @@ impl Studio {
             self.ui.update_error = Some(self.status.clone());
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if let Some(job) = &mut self.pending {
-            if ctx.input(|i| i.viewport().close_requested()) {
-                job.close_after = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            }
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if requested && edit_failed {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        if let Some(job) = &mut self.photo_move {
-            if ctx.input(|i| i.viewport().close_requested()) {
-                job.close_after = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            }
-        }
+        self.delay_close(ctx, requested && !edit_failed);
         if self.ui.capture.is_none()
+            && !edit_failed
             && !self.editing_busy()
             && self.ui.photo_editor.is_none()
             && ctx.input(|i| i.viewport().close_requested())
@@ -2906,21 +2957,9 @@ impl Studio {
         #[cfg(target_os = "macos")]
         sharing::sync(self);
         // A release and a window-close request can share a frame.
-        if let Some(job) = &mut self.pending {
-            if close_normally || close_for_update {
-                job.close_after = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                close_normally = false;
-                close_for_update = false;
-            }
-        }
-        if let Some(job) = &mut self.photo_move {
-            if close_normally || close_for_update {
-                job.close_after = true;
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                close_normally = false;
-                close_for_update = false;
-            }
+        if self.delay_close(ctx, close_normally || close_for_update) {
+            close_normally = false;
+            close_for_update = false;
         }
         if close_normally {
             match self.finish_normal_close(ctx) {

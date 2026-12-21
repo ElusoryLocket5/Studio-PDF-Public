@@ -41,7 +41,6 @@ pub(super) struct Job {
     delta: [f32; 2],
     grab: Option<Pos2>,
     preview_shift: Vec2,
-    pub(super) close_after: bool,
     deferred: Option<Action>,
     follow: Option<Action>,
 }
@@ -144,7 +143,7 @@ impl Job {
 
 impl Studio {
     pub(super) fn editing_busy(&self) -> bool {
-        self.photo_move.is_some() || self.pending.is_some()
+        self.photo_move.is_some() || self.pending.is_some() || self.submission.is_some()
     }
 
     pub(super) fn start_geometry(&mut self, ctx: &Context, action: &Action) -> Result<bool> {
@@ -343,7 +342,6 @@ impl Studio {
             delta: [0.; 2],
             grab: None,
             preview_shift: Vec2::ZERO,
-            close_after: false,
             deferred: None,
             follow: None,
         });
@@ -498,9 +496,6 @@ impl Studio {
         }
         if let Some(cmd) = job.deferred.take() {
             self.action(ctx, cmd)?;
-        }
-        if job.close_after {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         Ok(())
     }

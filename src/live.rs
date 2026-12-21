@@ -19,6 +19,7 @@ struct DraftKey {
     highlight_rgb: [u8; 3],
     paragraph: Option<Paragraph>,
 }
+#[derive(Clone)]
 struct Draft {
     key: DraftKey,
     rendered: std::result::Result<Rendered, String>,
@@ -26,6 +27,7 @@ struct Draft {
     alternative: Option<Typeface>,
 }
 
+#[derive(Clone)]
 struct Rendered {
     substitute: Option<Typeface>,
     bytes: Snapshot,
@@ -513,7 +515,7 @@ impl Edit {
         doc: &Document,
         style: TextStylePdf,
     ) {
-        let large = doc.history.current().len() >= 8 << 20 && self.paragraph.is_none();
+        let large = doc.history.current().len() >= 8 << 20;
         if let Some(job) = self.checking.take() {
             match job.rx.try_recv() {
                 Ok((draft, bitmap)) if job.same(doc) && self.matches(&draft.key, style) => {
@@ -564,16 +566,7 @@ impl Edit {
                 return;
             }
             let guard = CheckingGuard(busy);
-            let mut work = Self::start(
-                self.at,
-                &self.old,
-                self.original_style,
-                self.original_layout.clone(),
-            );
-            work.fragments = self.fragments.clone();
-            work.new = self.new.clone();
-            work.marks = self.marks;
-            work.highlight_rgb = self.highlight_rgb;
+            let work = self.frozen();
             let data = doc.history.current().clone();
             let page = doc.page;
             let access = engine.read_access(&data);
@@ -1489,4 +1482,204 @@ fn large_text_coalesces_input_and_discards_late_preview() -> Result<()> {
     assert!(matches!(&engine.preview(&confirmed,0)?.items[0].kind,Kind::Text(s) if s=="def"));
     assert!(!doc.dirty());
     Ok(())
+}
+
+// Keep the editor on screen while the reader validates the submitted snapshot.
+// The worker never borrows the live document or writes a file.
+type CheckedText = (Snapshot, View, studio_pdf::worker::PageReader);
+type TextReply = std::result::Result<CheckedText, (String, Option<studio_pdf::Incident>)>;
+
+pub(super) struct Submission {
+    tab: u64,
+    page: i32,
+    rev: u64,
+    source: std::sync::Weak<[u8]>,
+    key: DraftKey,
+    rx: std::sync::mpsc::Receiver<TextReply>,
+    pub(super) then: Option<Action>,
+    repeat: bool,
+}
+
+impl Edit {
+    fn frozen(&self) -> Self {
+        let mut work = Self::start(
+            self.at,
+            &self.old,
+            self.original_style,
+            self.original_layout.clone(),
+        );
+        work.fragments = self.fragments.clone();
+        work.new = self.new.clone();
+        work.marks = self.marks;
+        work.highlight_rgb = self.highlight_rgb;
+        work.paragraph = self.paragraph.clone();
+        work
+    }
+}
+
+impl Studio {
+    pub(super) fn submit_text(&mut self, ctx: &Context) -> Result<bool> {
+        let doc = &self.docs[self.active];
+        let style = self.ui.style;
+        let Some(edit) = self.edit.as_mut() else {
+            return Ok(false);
+        };
+        if !self.modify
+            || self.ui.photo_editor.is_some()
+            || self.ui.empty
+            || self.ui.home
+            || self
+                .view
+                .as_ref()
+                .is_none_or(|v| v.read_only || v.encrypted)
+            || doc.history.current().len() < 8 << 20
+            || edit.unchanged(style)
+        {
+            return Ok(false);
+        }
+        let mut work = edit.frozen();
+        work.draft = edit.draft.clone();
+        if edit
+            .checking
+            .as_ref()
+            .is_some_and(|job| job.same(doc) && edit.matches(&job.key, style))
+        {
+            work.checking = edit.checking.take();
+        }
+        let data = doc.history.current().clone();
+        let page = doc.page;
+        let reader = self.ui.page_cache.reader.clone();
+        let ctx = ctx.clone();
+        let context = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let job = Submission {
+            tab: doc.id,
+            rev: doc.revision,
+            page,
+            source: Arc::downgrade(&data),
+            key: edit.key(style),
+            rx,
+            then: None,
+            repeat: self.ui.draw == "text",
+        };
+        std::thread::Builder::new()
+            .name("Conferma testo".into())
+            .spawn(move || {
+                let run = || -> Result<CheckedText> {
+                    let engine = Engine::load(&library()?)?;
+                    let mut source = Document::new("", data.clone());
+                    source.page = page;
+                    let next =
+                        studio_pdf::with_snapshot(&data, || work.finish(&engine, &source, style))?
+                            .ok_or("Seleziona un testo.")?;
+                    let (reader, preview, actual) =
+                        reader.after_edit(&engine, &data, &next, page)?;
+                    if actual != page || preview.read_only {
+                        return Err(text_interrupted().into());
+                    }
+                    let view = View::from_preview(&context, &engine, &next, page, preview);
+                    Ok((next, view, reader))
+                };
+                let _ = tx
+                    .send(run().map_err(|e| {
+                        (e.to_string(), studio_pdf::Incident::from_error(e.as_ref()))
+                    }));
+                context.request_repaint();
+            })?;
+        self.submission = Some(job);
+        self.pause_update_installation();
+        self.error = false;
+        self.status.clear();
+        ctx.request_repaint();
+        Ok(true)
+    }
+
+    pub(super) fn during_text(&mut self, ctx: &Context, action: Action) -> Result<()> {
+        match action {
+            Action::Clear | Action::Undo => {
+                self.submission = None;
+                return self.apply_action(ctx, Action::Clear);
+            }
+            Action::Replace => {}
+            Action::Save | Action::SaveCopy | Action::SaveAs => {
+                self.submission.as_mut().unwrap().then = Some(action);
+            }
+            Action::Zoom(_) | Action::Format(..) => return self.apply_action(ctx, action),
+            Action::AddText(_)
+            | Action::Page(_)
+            | Action::Tab(_)
+            | Action::Switch(_)
+            | Action::Close
+            | Action::Home
+            | Action::Pick(..) => {
+                self.submission.as_mut().unwrap().then.get_or_insert(action);
+            }
+            _ => {
+                self.status =
+                    studio_pdf::localized!("Conferma del testo in corso…" => "Applying text…")
+            }
+        }
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    pub(super) fn poll_text(&mut self, ctx: &Context) -> Result<()> {
+        let Some(job) = self.submission.as_ref() else {
+            return Ok(());
+        };
+        let doc = self.current();
+        if doc.id != job.tab
+            || doc.revision != job.rev
+            || doc.page != job.page
+            || !job.source.ptr_eq(&Arc::downgrade(doc.history.current()))
+        {
+            self.submission = None;
+            return Err(text_interrupted().into());
+        }
+        let result = job.rx.try_recv();
+        if matches!(result, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            return Ok(());
+        }
+        let job = self.submission.take().unwrap();
+        if self
+            .edit
+            .as_ref()
+            .is_none_or(|e| !e.matches(&job.key, self.ui.style))
+        {
+            // The user resumed typing. Keep the newer draft editable.
+            if let Some(action) = job.then {
+                return self.action(ctx, action);
+            }
+            return Ok(());
+        }
+        let (next, view, reader) = match result {
+            Ok(Ok(ok)) => ok,
+            Ok(Err((message, category))) => {
+                return Err(match category {
+                    Some(code) => code.classify(message),
+                    None => message.into(),
+                })
+            }
+            Err(_) => return Err(text_interrupted().into()),
+        };
+        let partner = self.ui.partner.take();
+        self.ui.continuous.moved_photo(
+            self.docs[self.active].history.current(),
+            &next,
+            [job.page; 2],
+        );
+        self.install_text(ctx, next, Some((view, reader)))?;
+        self.ui.partner = partner;
+        if job.repeat && self.ui.draw.is_empty() {
+            self.ui.draw = "text";
+        }
+        if let Some(action) = job.then {
+            self.action(ctx, action)?;
+        }
+        Ok(())
+    }
+}
+fn text_interrupted() -> String {
+    studio_pdf::localized!("La pagina è cambiata. Operazione annullata." => "The page changed. Operation cancelled.")
 }

@@ -1,4 +1,12 @@
-STUDIO PDF   /   2.8.9   /   macOS 13 o successivo
+STUDIO PDF   /   2.9.0   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 2.9.0
+
+Nei documenti pesanti puoi continuare a scrivere durante i controlli su testi e paragrafi. Una risposta in ritardo lascia intatta la bozza più recente.
+
+Premi Invio e scegli la prossima casella. Lo strumento di scrittura rimane attivo e l’azione successiva attende la verifica.
+
+La chiusura della finestra attende la fine delle operazioni in corso prima di chiedere cosa fare delle modifiche non salvate.
 
 NOVITÀ DELLA VERSIONE 2.8.9
 

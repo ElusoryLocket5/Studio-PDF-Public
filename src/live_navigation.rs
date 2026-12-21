@@ -134,7 +134,7 @@ impl Studio {
             .ok_or("Riga non disponibile.")?;
         rows.rotate_left(pos);
         // Il normale comando conserva la bozza se i controlli falliscono.
-        self.action(ctx, Action::Replace)?;
+        self.apply_action(ctx, Action::Replace)?;
         for target in rows.iter().skip(1) {
             if let Some(index) = self.view.as_ref().and_then(|v| target.locate(v)) {
                 if self.action(ctx, Action::Pick(index, true)).is_ok() && self.edit.is_some() {
