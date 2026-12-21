@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 3.0.1</title><pubDate>Mon, 21 Dec 2026 16:00:26 GMT</pubDate><description>Studio PDF 3.0.1 · Build 87
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 3.0.2</title><pubDate>Mon, 21 Dec 2026 16:59:02 GMT</pubDate><description>Studio PDF 3.0.2 · Build 88
 
 English
 
-- Move and resize photos faster in large PDFs. Studio PDF reuses checked page data and verifies each edited page before committing changes.
-- Tap another photo or a visible neighbouring page while a move is being checked. Studio PDF applies the selection to the verified page, even if object numbers change.
-- Large temporary buffers now release their memory as soon as the last owner lets go. Sparse tables in tagged PDFs load in batches without changing their references.
+- Studio PDF uses Metal to display pages during scrolling and zooming and to draw Liquid Glass. All controls stay in place.
+- The photo editor accelerates sharpening, noise reduction and color adjustments on larger images using the GPU. Small photos stay on the CPU.
+- The app uses OpenGL if Metal is unavailable. PDFium continues to process documents in its own isolated process.
 
 Italiano
 
-- Spostare e ridimensionare le foto nei PDF pesanti è più veloce. Studio PDF riutilizza i dati già controllati e verifica la pagina prima di confermare ogni modifica.
-- Mentre uno spostamento è in verifica puoi toccare un’altra foto o una pagina visibile accanto. L’app applica la selezione sulla pagina verificata, anche se cambia la numerazione degli oggetti.
-- I blocchi di memoria più grandi vengono liberati appena l’app smette di usarli. Le lunghe sequenze di celle vuote nei PDF con tag vengono lette in blocco, conservando tutti i riferimenti.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.1/Studio-PDF-3.0.1-aggiornamento.zip" length="35655980" type="application/octet-stream" sparkle:version="87" sparkle:shortVersionString="3.0.1" sparkle:edSignature="poFYiUucyZvU+4KYMqXz1aGG/Pxa4de2hTLd9l9aLjJ5VTBCIvrmrA/o4oc869Xe4RT3fe6ko2xTMPKqxMa1Cw==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: lcoAP/Ytq8/NuJZxqjFi/40c/C+Vca6zXlAj8dX4UHN4xXjVvnJAXmIRgjxfZBfOoIifGDW+t5a1IYFZO3Y7Dg==
-length: 2273
+- Studio PDF usa Metal per visualizzare le pagine durante lo scorrimento e lo zoom e per disegnare Liquid Glass. I comandi restano nelle stesse posizioni.
+- L’editor foto usa la GPU per accelerare nitidezza, riduzione del rumore e regolazioni del colore sulle immagini più grandi. Per le foto piccole usa la CPU.
+- Se Metal non è disponibile, l’app usa OpenGL. PDFium continua a elaborare i documenti in un processo isolato.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v3.0.2/Studio-PDF-3.0.2-aggiornamento.zip" length="39494095" type="application/octet-stream" sparkle:version="88" sparkle:shortVersionString="3.0.2" sparkle:edSignature="CiwvzLQAHdGQCMDfjcS8+ZjspT8mnQU3p4nCf2ntJaHM4TDTrPTmv5DGzPSOKq+x8tsdCKgplJvKu17V3LAAAA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: nqRvECKdr8H0l5qEEKkF84k5NUuW6rEL8aFIK8Wno2e4U9r7pEMb8yZHQKZfefSs/v6oGG3aDp4NDX00aYbLBQ==
+length: 2048
 -->
