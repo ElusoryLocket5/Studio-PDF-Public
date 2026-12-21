@@ -5719,3 +5719,34 @@ fn large_revision_paste_undo_redo_and_cancel() -> Result<()> {
     assert_eq!(t.studio.view.as_ref().unwrap().items.len(), 2);
     Ok(())
 }
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
+fn cache_keeps_only_pixels_of_unaffected_pages() -> Result<()> {
+    for mode in ["continuous-vertical", "continuous-horizontal"] {
+        let mut t = live_photo_pilot(mode)?;
+        t.studio.action(&t.ctx, Action::Page(1))?;
+        let neighbour = t.studio.view.as_ref().unwrap().texture.id();
+        t.studio.action(&t.ctx, Action::Page(0))?;
+        let original = t.studio.current().history.current().clone();
+        assert!(t.studio.ui.page_cache.ready(t.studio.current(), 1));
+        t.studio.action(&t.ctx, Action::Pick(0, false))?;
+        t.studio.action(&t.ctx, Action::ImageResize([120., 60.]))?;
+        assert!(t.studio.pending.is_some());
+        let start = std::time::Instant::now();
+        while t.studio.pending.is_some() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            t.studio.poll_geometry(&t.ctx)?;
+        }
+        assert_eq!(t.studio.ui.continuous.cached_surface(1), Some(neighbour));
+        assert!(t.studio.ui.continuous.cached_surface(0).is_none());
+        assert!(!t.studio.ui.page_cache.ready(t.studio.current(), 1));
+        assert!(t.studio.ui.page_cache.surfaces(&original).is_empty());
+        t.studio.action(&t.ctx, Action::Undo)?;
+        wait_geometry(&mut t);
+        assert!(t.studio.ui.continuous.cached_surface(1) != Some(neighbour));
+        assert_eq!(t.studio.current().history.current(), &original);
+    }
+    Ok(())
+}

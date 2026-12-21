@@ -615,9 +615,12 @@ impl Studio {
             Default::default()
         };
         let partner = if same { self.ui.partner.take() } else { None };
-        self.ui
-            .continuous
-            .moved_photo(&plan.data, &checked.next, [plan.source, plan.dest]);
+        self.ui.continuous.keep_neighbours(
+            &plan.data,
+            &checked.next,
+            [plan.source, plan.dest],
+            &self.ui.page_cache,
+        );
         self.commit_view(
             checked.next,
             plan.dest,
@@ -714,9 +717,12 @@ impl Studio {
         }
         job.focus -= usize::from(removed && job.focus > plan.index);
         let partner = self.ui.partner.take();
-        self.ui
-            .continuous
-            .moved_photo(&plan.data, &checked.next, [plan.source, plan.dest]);
+        self.ui.continuous.keep_neighbours(
+            &plan.data,
+            &checked.next,
+            [plan.source, plan.dest],
+            &self.ui.page_cache,
+        );
         self.ui.continuous.focus_without_scroll(plan.source);
         self.commit_view(checked.next, plan.source, source, checked.reader, true, "");
         self.keep_photo_neighbour(plan.dest, other, partner);

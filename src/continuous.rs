@@ -211,9 +211,14 @@ impl Reader {
         Ok(reader)
     }
 
-    // A verified photo translation preserves all page sizes and rotations.
-    // Keep the viewport, discard old in-flight work and both affected rasters.
-    pub(super) fn moved_photo(&mut self, before: &Snapshot, next: &Snapshot, pages: [i32; 2]) {
+    // Only for edits that leave every other page visually unchanged.
+    pub(super) fn keep_neighbours(
+        &mut self,
+        before: &Snapshot,
+        next: &Snapshot,
+        pages: [i32; 2],
+        cache: &super::page_cache::Cache,
+    ) {
         if self.flow.is_none() || !self.same(Some(before)) {
             return;
         }
@@ -223,6 +228,19 @@ impl Reader {
         for page in pages {
             self.visible.remove(&(page as usize));
             self.recent.retain(|(n, _)| *n != page as usize);
+        }
+        let mut surfaces = cache.surfaces(before);
+        surfaces.sort_by_key(|(index, _)| std::cmp::Reverse(index.abs_diff(pages[1] as usize)));
+        for (page, texture) in surfaces {
+            if page >= self.pages.len() || pages.contains(&(page as i32)) {
+                continue;
+            }
+            if self.visible.contains_key(&page) && self.room(page, texture.byte_size()) {
+                self.recent.retain(|(idx, _)| *idx != page);
+                self.visible.insert(page, Some(texture));
+            } else if !self.visible.contains_key(&page) {
+                self.remember(page, texture);
+            }
         }
         self.focus_without_scroll(pages[1]);
     }
@@ -383,6 +401,19 @@ impl Reader {
         None
     }
 
+    #[cfg(test)]
+    pub(super) fn cached_surface(&self, page: usize) -> Option<egui::TextureId> {
+        self.visible
+            .get(&page)
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                self.recent
+                    .iter()
+                    .find(|(p, _)| *p == page)
+                    .map(|(_, tex)| tex)
+            })
+            .map(TextureHandle::id)
+    }
     fn bytes_used(&self) -> usize {
         self.visible
             .values()
@@ -803,6 +834,7 @@ pub(super) struct Ahead {
     reverse: bool,
     after: f64,
     attempts: Vec<i32>,
+    budget: usize,
     pending: Option<(Pending, Arc<AtomicBool>)>,
 }
 impl Drop for Ahead {
@@ -839,13 +871,13 @@ impl Ahead {
             self.reverse = self.anchor.is_some_and(|old| anchor < old);
             self.anchor = Some(anchor);
             self.attempts.clear();
-            self.after = now + 0.32;
+            self.after = now + if self.budget == 3 { 0.20 } else { 0.32 };
         }
         if paused {
-            self.after = now + 0.32;
+            self.after = now + if self.budget == 3 { 0.20 } else { 0.32 };
             return None;
         }
-        if self.pending.is_some() || self.attempts.len() >= 2 {
+        if self.pending.is_some() || self.attempts.len() >= self.budget.clamp(2, 3) {
             return None;
         }
         let dir = if self.reverse { -1 } else { 1 };
@@ -881,8 +913,7 @@ impl Studio {
         if view.pages < 2 || view.read_only || view.encrypted || self.ui.compare {
             return;
         }
-        let paused = self.photo_move.is_some()
-            || self.pending.is_some()
+        let paused = self.editing_busy()
             || !idle
             || self.drag_start.is_some()
             || self.edit.is_some()
@@ -897,6 +928,7 @@ impl Studio {
         let Some(recent) = cache.recent(doc) else {
             return;
         };
+        cache.ahead.budget = cache.prefetch_budget();
         let Some(page) = cache.ahead.target(now, anchor, view.pages, paused, |p| {
             p == doc.page || recent.contains(&p)
         }) else {

@@ -123,9 +123,44 @@ impl Cache {
         self.source = doc.map(|d| (d.id, Arc::downgrade(d.history.current())));
     }
 
+    // Retain only display textures for a page-local edit. Prepared selections,
+    // fields, object indices and workers remain tied to the exact snapshot.
+    pub(super) fn surfaces(&self, before: &super::Snapshot) -> Vec<(usize, super::TextureHandle)> {
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|(_, source)| !source.ptr_eq(&Arc::downgrade(before)))
+        {
+            return Vec::new();
+        }
+        self.pages
+            .iter()
+            .filter(|(index, view)| {
+                *index >= 0 && !view.encrypted && !view.read_only && view.fields.is_empty()
+            })
+            .map(|(index, view)| (*index as usize, view.texture.clone()))
+            .collect()
+    }
+
+    pub(super) fn prefetch_budget(&self) -> usize {
+        // Make room for one more peer only when recent pages are light.
+        let bytes: usize = self.pages.iter().map(|(_, v)| v.texture_bytes()).sum();
+        let meta: usize = self.pages.iter().map(|(_, v)| v.meta_bytes).sum();
+        if self.pages.len() < MAX_PAGES - 1 && bytes < MAX_TEXTURES / 2 && meta < MAX_METADATA / 2 {
+            3
+        } else {
+            2
+        }
+    }
+
     pub(super) fn remember(&mut self, page: i32, mut view: View) {
         view.solo_photo = Default::default();
-        let bytes = view.texture_bytes();
+        // Release optional compositing layers before evicting complete pages.
+        let mut bytes = view.texture_bytes();
+        if bytes > MAX_TEXTURES {
+            view.drag_layers = None;
+            bytes = view.texture_bytes();
+        }
         if view.read_only
             || view.encrypted
             || bytes == 0
@@ -136,6 +171,20 @@ impl Cache {
             return;
         }
         self.pages.retain(|(index, _)| *index != page);
+        let mut pressure = bytes
+            + self
+                .pages
+                .iter()
+                .map(|(_, v)| v.texture_bytes())
+                .sum::<usize>();
+        for (_, v) in &mut self.pages {
+            if pressure <= MAX_TEXTURES {
+                break;
+            }
+            if let Some(layers) = v.drag_layers.take() {
+                pressure = pressure.saturating_sub(layers.bytes());
+            }
+        }
         while self.pages.len() >= MAX_PAGES
             || view.meta_bytes + self.pages.iter().map(|(_, v)| v.meta_bytes).sum::<usize>()
                 > MAX_METADATA

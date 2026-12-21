@@ -4,6 +4,18 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 2.9.2
+
+**English**
+
+- Continuous views reuse the on-screen images of unaffected pages after local edits. Editing data is loaded for the current revision.
+- Prefetch up to three neighbouring pages while idle when memory allows. Optional drag textures are released before evicting complete page previews.
+
+**Italiano**
+
+- Le viste continue riutilizzano le anteprime delle pagine vicine dopo una modifica locale. I dati modificabili vengono caricati per la revisione corrente.
+- Nei tempi di inattività si preparano fino a tre pagine vicine se c’è memoria disponibile. Le immagini ausiliarie del trascinamento vengono rilasciate prima delle anteprime complete.
+
 ## 2.9.1
 
 **English**

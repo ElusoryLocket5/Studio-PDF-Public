@@ -1664,10 +1664,11 @@ impl Studio {
             Err(_) => return Err(text_interrupted().into()),
         };
         let partner = self.ui.partner.take();
-        self.ui.continuous.moved_photo(
+        self.ui.continuous.keep_neighbours(
             self.docs[self.active].history.current(),
             &next,
             [job.page; 2],
+            &self.ui.page_cache,
         );
         self.install_text(ctx, next, Some((view, reader)))?;
         self.ui.partner = partner;

@@ -433,9 +433,12 @@ impl Studio {
             editors.insert((job.tab, job.page, editor.object), editor);
         }
         let partner = self.ui.partner.take();
-        self.ui
-            .continuous
-            .moved_photo(&job.source, &ready.data, [job.page; 2]);
+        self.ui.continuous.keep_neighbours(
+            &job.source,
+            &ready.data,
+            [job.page; 2],
+            &self.ui.page_cache,
+        );
         self.commit_view(ready.data, job.page, ready.view, ready.reader, true, "");
         self.ui.partner = partner;
         self.note_placement(&job.items);
