@@ -1,20 +1,16 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.8</title><pubDate>Mon, 21 Dec 2026 14:06:02 GMT</pubDate><description>Studio PDF 2.8.8 · Build 80
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.8.9</title><pubDate>Mon, 21 Dec 2026 14:12:28 GMT</pubDate><description>Studio PDF 2.8.9 · Build 81
 
 English
 
-- Grab a photo again immediately after dropping it, including on a neighbouring page in a large PDF.
-- The arrow keys and alignment guides use the position on screen. Hold Option to move freely.
-- Rapid adjustments to one photo are combined. Save waits for the final position to pass the document checks.
-- Opening from a disk image also works through macOS temporary folder aliases.
+- Resize or rotate objects, and group or move selections on large documents while page checks run in the background.
+- Arrow keys also move grouped items. Escape cancels a pending change, and Save waits for the checked position.
 
 Italiano
 
-- Nei PDF pesanti puoi riprendere una foto appena la lasci, anche sulla pagina accanto.
-- Frecce e guide di allineamento seguono la posizione visibile. Tieni premuto Opzione per spostare liberamente la foto.
-- Le correzioni ravvicinate sulla stessa foto si possono annullare insieme. Salva attende i controlli sulla posizione definitiva.
-- Il lettore si avvia anche dai dischi di installazione montati tramite i percorsi temporanei di macOS.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.8/Studio-PDF-2.8.8-aggiornamento.zip" length="35392798" type="application/octet-stream" sparkle:version="80" sparkle:shortVersionString="2.8.8" sparkle:edSignature="hFeZbrbOmdIJsCaA8QSAO4/joE+QmrTNdKQ/n+cW86/r3b+Vv94+/IW0k9AEgWCSTNa8v0r4ziTtmfMoE6kaCg==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: 7tAV58nrzc/uB4wmdru40Ys9nP+2knir06S/Urz9ji3LgIiY0DN5m7PBO8gC7XOBNYyGgWHV9DJN/uVnSIW6DQ==
-length: 2062
+- Ridimensionamento, rotazione, raggruppamento e spostamento delle selezioni nei documenti pesanti con controlli in sottofondo.
+- Le frecce spostano anche i gruppi. Esc annulla una modifica in corso e Salva attende la verifica della posizione.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.8.9/Studio-PDF-2.8.9-aggiornamento.zip" length="35446122" type="application/octet-stream" sparkle:version="81" sparkle:shortVersionString="2.8.9" sparkle:edSignature="ivzyVLZYdRrG/o6OSp+OaYVLfXX/16GPl3xtqPPGq8kra1qmbT/1ZeblxonOBFpC+OG0k3tgxwjohngm6J0oDg==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 4Lf1wRlrUjxBREefUDqy1a9SegHK0inegJQdnH5Qy2X+G0OPa7TJORlqkWMisSuzIyciW2myGqb+7Mp6Wie5BA==
+length: 1709
 -->
