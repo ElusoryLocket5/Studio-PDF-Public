@@ -88,6 +88,7 @@ struct Cost {
 #[derive(Default)]
 struct Facts {
     base: Option<super::append::Base>,
+    rewind: VecDeque<super::append::Checkpoint>,
     checked: VecDeque<Digest256>,
     photos: Option<(Digest256, Arc<crate::image_move::cache::Index>)>,
     streams: BTreeMap<StreamKey, Cost>,
@@ -128,6 +129,14 @@ impl Checks {
             })
         })
     }
+}
+
+pub(super) fn checkpoints<T>(
+    f: impl FnOnce(&mut VecDeque<super::append::Checkpoint>) -> T,
+) -> Option<T> {
+    let cache = CURRENT.with_borrow(Clone::clone)?;
+    let mut facts = cache.0.lock().ok()?;
+    Some(f(&mut facts.rewind))
 }
 
 pub(super) fn with_base<T>(f: impl FnOnce(&mut Option<super::append::Base>) -> T) -> Option<T> {

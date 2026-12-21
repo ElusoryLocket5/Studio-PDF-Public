@@ -57,7 +57,7 @@ impl Engine {
         if template.is_empty() || template.chars().any(|c| c.is_control() || c as u32 > 255) {
             return Err("Usa una riga di testo latino per il contrassegno.".into());
         }
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let pages = original.pages().len();
         let mut d = crate::pdf_index::load(bytes)?;
         let font=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>"WinAnsiEncoding"});
@@ -119,7 +119,7 @@ impl Engine {
     }
 
     pub fn remove_marks(&self, bytes: &[u8], category: Option<usize>) -> Result<Snapshot> {
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let mut d = crate::pdf_index::load(bytes)?;
         let mut count = 0;
         for id in d.get_pages().into_values() {

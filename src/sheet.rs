@@ -792,6 +792,7 @@ impl Studio {
                         &self.engine,
                         &self.docs[self.active],
                         self.ui.style,
+                        &self.ui.page_cache.reader,
                     );
                 }
                 if had_error && edit.problem().is_none() {

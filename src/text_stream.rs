@@ -294,13 +294,13 @@ impl Engine {
     ) -> Result<Snapshot> {
         let source = self.open(bytes)?;
         let p = source.pages().get(page)?;
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&pdf, page)?;
-        let next = following(&p, index)?;
-        graphics::edit_streams(&mut pdf, id, |data| {
-            graphic_stream::restyle(data, &kinds(&p), index, matrix, rgb, encoded, next)
-        })?;
-        self.write_structured(pdf, source.pages().len())
+        self.change_page(bytes, page, source.pages().len(), true, |pdf, id| {
+            let next = following(&p, index)?;
+            graphics::edit_streams(pdf, id, |data| {
+                graphic_stream::restyle(data, &kinds(&p), index, matrix, rgb, encoded, next)
+            })?;
+            Ok(())
+        })
     }
 
     // Confronta le pagine rilette dai byte che verranno salvati, nascondendo

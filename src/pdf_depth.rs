@@ -107,6 +107,10 @@ pub(super) fn group_hint(bytes: &[u8], scan: impl Fn() -> bool) -> bool {
     )
 }
 
+pub(crate) fn snapshot_digest(bytes: &[u8]) -> Result<[u8; 32]> {
+    key(bytes).map(|(id, _)| id)
+}
+
 fn key(bytes: &[u8]) -> Result<([u8; 32], bool)> {
     if bytes.len() > 256 * 1024 * 1024 {
         return Err(LIMIT.into());
@@ -135,6 +139,9 @@ pub(crate) fn load(
     bytes: &[u8],
     parse: impl FnOnce(&[u8]) -> Result<Document>,
 ) -> Result<Document> {
+    if append::known(bytes) {
+        return parse(bytes);
+    }
     let (id, known) = key(bytes)?;
     if known {
         return parse(bytes);
@@ -150,6 +157,15 @@ pub(crate) fn load(
         }
     }
     Ok(doc)
+}
+
+// A savepoint may later be compared to disk on another thread, after the
+// editable page index has advanced. Retain its exact digest, never its body.
+pub(crate) fn remember_savepoint(bytes: &[u8]) -> Result<()> {
+    if append::known(bytes) {
+        revision::remember(key(bytes)?.0);
+    }
+    Ok(())
 }
 
 pub(crate) fn before_pdfium(bytes: &[u8]) -> Result<()> {
@@ -203,6 +219,30 @@ fn inspect_snapshot<'a>(
         return Ok(input.map(|data| (doc, data)));
     }
     Ok(None)
+}
+
+// Full rewrites (including destructive operations) must pass through
+// syntax and graph validation independently of the original. For a clean
+// file, keep its newly validated index for the next command as well.
+// Repair, encryption and temporary aliases still require the full parser.
+pub(crate) fn checked_output(data: &crate::Snapshot) -> Result<bool> {
+    if data.len() < 16 << 20
+        || !INPUT.with_borrow(|slot| slot.as_ref().and_then(|i| i.matching(data)).is_some())
+    {
+        return Ok(false);
+    }
+    let Some((mut doc, input)) = validated_index(data, None)? else {
+        return Ok(false);
+    };
+    if !std::ptr::eq(input, data.as_ref())
+        || crate::font_resources::clean_for_append(&mut doc).is_err()
+    {
+        return Ok(false);
+    }
+    if append::eligible(data, &doc) {
+        append::keep(data, doc);
+    }
+    Ok(true)
 }
 
 pub(crate) fn decrypted(doc: &Document) -> Result<()> {

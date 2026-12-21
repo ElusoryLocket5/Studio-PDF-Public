@@ -237,7 +237,7 @@ impl Engine {
         status: ReviewState,
     ) -> Result<Snapshot> {
         self.check_extraction(bytes)?;
-        let count = self.editable(bytes)?.pages().len();
+        let count = self.structural_source(bytes)?.pages().len();
         let mut doc = crate::pdf_index::load(bytes)?;
         let author = author.trim();
         let message = message.trim();
@@ -485,7 +485,7 @@ impl Engine {
         rect: [f32; 4],
     ) -> Result<Snapshot> {
         self.check_extraction(bytes)?;
-        let pdf = self.editable(bytes)?;
+        let pdf = self.structural_source(bytes)?;
         let count = pdf.pages().len();
         let mut doc = crate::pdf_index::load(bytes)?;
         let root = threaded(&doc, true)?

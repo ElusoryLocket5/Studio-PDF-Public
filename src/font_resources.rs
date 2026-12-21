@@ -4,7 +4,6 @@
 //! every saved snapshot restores the exact original names before validation.
 use crate::Result;
 use lopdf::{Dictionary, Document, Object};
-use sha2::{Digest, Sha256};
 
 const ORIGINAL: &[u8] = b"StudioPDFOriginalBaseFont";
 const SUFFIX: &[u8] = b"-StudioPDF-";
@@ -112,8 +111,10 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
         return Err("Decifra prima la copia di lavoro dei font protetti.".into());
     }
     // Keep an immutable view for resolving FontDescriptor/DescendantFonts.
-    let original = doc.clone();
-    let digest = Sha256::digest(bytes);
+    // Only dictionary references and stream *types* are consulted here.
+    // Avoid a second copy of all photographs and font programs.
+    let original = crate::pdf_depth::append::inspection(bytes).unwrap_or_else(|| doc.clone());
+    let digest = crate::pdf_depth::snapshot_digest(bytes)?;
     let tag = digest[..12]
         .iter()
         .map(|b| format!("{b:02x}"))

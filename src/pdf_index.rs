@@ -107,7 +107,10 @@ impl<'a> Inspection<'a> {
             Some(snapshot) => snapshot,
             None => {
                 crate::pdf_depth::before_pdfium(self.bytes)?;
-                let (doc, input) = parse_structure(self.bytes)?;
+                let (doc, input) = match crate::pdf_depth::append::inspection(self.bytes) {
+                    Some(doc) => (doc, Some(self.bytes)),
+                    None => parse_structure(self.bytes)?,
+                };
                 let Some(input) = input else {
                     return read(&doc);
                 };

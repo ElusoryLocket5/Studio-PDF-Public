@@ -85,10 +85,13 @@ impl Step {
                 changed,
             } => {
                 debug_assert_eq!(source, current.len());
-                let mut next: Snapshot = std::iter::repeat_n(0u8, target).collect();
-                let dest = Arc::get_mut(&mut next).expect("new snapshot");
                 let overlap = source.min(target);
-                dest[..overlap].copy_from_slice(&current[..overlap]);
+                let mut next = crate::image_move::snapshot::extend(
+                    &current[..overlap],
+                    &vec![0; target - overlap],
+                )
+                .expect("bounded history step");
+                let dest = Arc::get_mut(&mut next).expect("new snapshot");
                 for (offset, block) in changed.iter() {
                     if let Some(tail) = dest.get_mut(*offset..) {
                         for (dst, byte) in tail.iter_mut().zip(block) {

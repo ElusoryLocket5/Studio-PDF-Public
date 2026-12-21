@@ -1161,7 +1161,7 @@ impl Studio {
             .collect::<std::collections::BTreeMap<_, _>>();
         let message = crate::language::tr("Modifica confermata.");
         if let Some((view, reader)) = ready {
-            self.commit_view(next, page, view, reader, false, message);
+            self.commit_view(next, page, view, reader, true, message);
         } else {
             self.change(ctx, next, message)?;
         }
@@ -1300,6 +1300,11 @@ impl Studio {
         {
             let page = match &action {
                 Action::Transform(..)
+                | Action::Paint(..)
+                | Action::GraphicColor(..)
+                | Action::Arrange(..)
+                | Action::Submit
+                | Action::SignaturePlace(..)
                 | Action::GraphicMove(..)
                 | Action::MoveTogether(..)
                 | Action::Nudge(..) => Some(self.current().page),

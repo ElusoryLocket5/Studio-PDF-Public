@@ -133,17 +133,33 @@ impl Engine {
         delta.set_object(page, doc.get_object(page)?.clone());
         drop(doc);
         patch(&mut delta)?;
-        self.append_page(bytes, delta, count)
+        self.append_checked(bytes, delta, count)
     }
 
-    pub(super) fn append_page(
+    /// Transform existing page instructions without changing the original
+    /// content streams. Operations that delete or conceal content and edits
+    /// inside forms must always keep their complete document path.
+    pub(super) fn change_page(
         &self,
         bytes: &[u8],
-        mut delta: Document,
+        number: i32,
         count: i32,
+        isolated: bool,
+        change: impl FnOnce(&mut Document, ObjectId) -> Result<()>,
     ) -> Result<Snapshot> {
-        let next = Self::page_bytes(bytes, &mut delta)?;
-        self.checked_snapshot(next, count)
+        if let Some((mut part, id)) = isolated
+            .then(|| crate::pdf_depth::append::isolated(bytes, number))
+            .flatten()
+        {
+            let last = part.max_id;
+            change(&mut part, id)?;
+            part.objects.retain(|&key, _| key == id || key.0 > last);
+            return self.append_checked(bytes, part, count);
+        }
+        let mut doc = crate::pdf_index::load(bytes)?;
+        let id = page_id(&doc, number)?;
+        change(&mut doc, id)?;
+        self.write_structured(doc, count)
     }
 
     pub(super) fn page_bytes(bytes: &[u8], delta: &mut Document) -> Result<Snapshot> {
@@ -222,9 +238,50 @@ impl Engine {
             }
             _ => {}
         }
+        let p = original.pages().get(page)?;
+        if matches!(op, PageOp::Rotate | PageOp::RotateLeft | PageOp::RotateHalf) {
+            // PDFium resolves /Rotate inherited from a /Pages ancestor.
+            // Override it on this leaf only. Never transform the contents,
+            // annotation rectangles, shared resources or the parent tree.
+            let (size, current) = Self::page_dimensions(&p)?;
+            let step = match op {
+                PageOp::RotateLeft => 3,
+                PageOp::RotateHalf => 2,
+                _ => 1,
+            };
+            let expected = (current + step) % 4;
+            let degrees = i64::from(expected) * 90;
+            drop(p);
+            drop(original);
+            let next =
+                if let Some((mut delta, capture)) = crate::pdf_depth::append::page(bytes, page) {
+                    delta.get_dictionary_mut(capture.id)?.set("Rotate", degrees);
+                    self.append_checked(bytes, delta, n)?
+                } else {
+                    let d = crate::pdf_index::load(bytes)?;
+                    let id = page_id(&d, page)?;
+                    self.write_page_patch(bytes, d, id, n, |output| {
+                        output.get_dictionary_mut(id)?.set("Rotate", degrees);
+                        Ok(())
+                    })?
+                };
+            let check = self.open(&next)?;
+            let observed = Self::page_dimensions(&check.pages().get(page)?)?;
+            let wanted = if step == 2 { size } else { [size[1], size[0]] };
+            if observed.1 != expected
+                || observed
+                    .0
+                    .into_iter()
+                    .zip(wanted)
+                    .any(|(a, b)| (a - b).abs() > 0.01)
+            {
+                return Err(crate::localized!("Rotazione non verificata. Documento invariato." => "Could not verify the rotation. The document is unchanged.").into());
+            }
+            drop(check);
+            return Ok(next);
+        }
         let mut d = crate::pdf_index::load(bytes)?;
         let id = page_id(&d, page)?;
-        let p = original.pages().get(page)?;
         match op {
             PageOp::Move(_) | PageOp::Reverse => {
                 let mut ids: Vec<_> = d.get_pages().values().copied().collect();
@@ -261,39 +318,6 @@ impl Engine {
                 let pg = d.get_dictionary_mut(id)?;
                 pg.set("MediaBox", array([0., 0., w, h]));
                 pg.set("CropBox", array([0., 0., w, h]));
-            }
-            PageOp::Rotate | PageOp::RotateLeft | PageOp::RotateHalf => {
-                // PDFium resolves /Rotate inherited from a /Pages ancestor.
-                // Override it on this leaf only. Never transform the contents,
-                // annotation rectangles, shared resources or the parent tree.
-                let (size, current) = Self::page_dimensions(&p)?;
-                let step = match op {
-                    PageOp::RotateLeft => 3,
-                    PageOp::RotateHalf => 2,
-                    _ => 1,
-                };
-                let expected = (current + step) % 4;
-                let degrees = i64::from(expected) * 90;
-                drop(p);
-                drop(original);
-                let next = self.write_page_patch(bytes, d, id, n, |output| {
-                    output.get_dictionary_mut(id)?.set("Rotate", degrees);
-                    Ok(())
-                })?;
-                let check = self.open(&next)?;
-                let observed = Self::page_dimensions(&check.pages().get(page)?)?;
-                let wanted = if step == 2 { size } else { [size[1], size[0]] };
-                if observed.1 != expected
-                    || observed
-                        .0
-                        .into_iter()
-                        .zip(wanted)
-                        .any(|(a, b)| (a - b).abs() > 0.01)
-                {
-                    return Err(crate::localized!("Rotazione non verificata. Documento invariato." => "Could not verify the rotation. The document is unchanged.").into());
-                }
-                drop(check);
-                return Ok(next);
             }
             PageOp::Crop(rect) => {
                 let [l, b, r, t] =
@@ -375,9 +399,29 @@ impl Engine {
         text: &str,
         points: &[[f32; 2]],
     ) -> Result<Snapshot> {
-        let orig = self.editable(bytes)?;
-        let mut d = crate::pdf_index::load(bytes)?;
-        let id = page_id(&d, page)?;
+        let orig = self.structural_source(bytes)?;
+        let local = matches!(
+            kind,
+            Mark::Note
+                | Mark::Highlight
+                | Mark::Strike
+                | Mark::Underline
+                | Mark::Line
+                | Mark::Circle
+                | Mark::Ink
+                | Mark::FreeText
+                | Mark::Stamp
+        )
+        .then(|| crate::pdf_depth::append::mark_page(bytes, page))
+        .flatten();
+        let incremental = local.is_some();
+        let (mut d, id) = if let Some(local) = local {
+            local
+        } else {
+            let d = crate::pdf_index::load(bytes)?;
+            let id = page_id(&d, page)?;
+            (d, id)
+        };
         let [l, b, r, t] = rect;
         if !inside(rect) {
             return Err("Riquadro non valido.".into());
@@ -591,6 +635,9 @@ impl Engine {
         let mut annots = read_list(&d, d.get_dictionary(id)?, b"Annots")?;
         annots.push(Object::Reference(obj));
         d.get_dictionary_mut(id)?.set("Annots", annots);
+        if incremental {
+            return self.append_checked(bytes, d, orig.pages().len());
+        }
         self.write_structured(d, orig.pages().len())
     }
     pub fn fill(
@@ -600,7 +647,7 @@ impl Engine {
         field_id: ObjectId,
         input: &str,
     ) -> Result<Snapshot> {
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let mut d = crate::pdf_index::load(bytes)?;
         let f = fields(&d, page)?
             .into_iter()
@@ -706,7 +753,7 @@ impl Engine {
         name: &str,
         content: Vec<u8>,
     ) -> Result<Snapshot> {
-        let orig = self.editable(bytes)?;
+        let orig = self.structural_source(bytes)?;
         let mut d = crate::pdf_index::load(bytes)?;
         let id = page_id(&d, page)?;
         let data = d.add_object(Stream::new(dictionary! {"Type"=>"EmbeddedFile"}, content));

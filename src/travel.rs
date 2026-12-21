@@ -90,8 +90,9 @@ impl Studio {
             let run=|| -> Result<Ready>{
                 let engine=Engine::load(&library()?)?;
                 let restoring = turn.is_none() && clip.is_none();
+                reader.edit_scope(&data,(!restoring).then_some(page),||{
                 let message=if let Some(op)=turn{
-                    let next=reader.edit_scope(&data,None,|| engine.page_op(&data,page,op))?;
+                    let next=engine.page_op(&data,page,op)?;
                     history.apply_move(next,&saved);
                     commands::page_rotated()
                 }else if let Some(sel)=clip{
@@ -110,6 +111,7 @@ impl Studio {
                 };
                 let view=View::from_preview(&context,&engine,next,page,preview);
                 Ok(Ready{history,page,view,reader,message})
+                })
             };
             let _=tx.send(run().map_err(|e|(e.to_string(),studio_pdf::Incident::from_error(e.as_ref()))));
             context.request_repaint();

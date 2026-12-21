@@ -156,11 +156,24 @@ fn groups(bytes: &[u8], page: i32) -> Result<Sets> {
 }
 
 pub(super) fn read_groups(bytes: &[u8], page: i32) -> Result<Sets> {
+    if let Some((doc, id)) = crate::pdf_depth::append::isolated(bytes, page) {
+        if let Ok(sets) = page_groups(&doc, id, true) {
+            return Ok(sets);
+        }
+    }
     let doc = crate::pdf_index::load(bytes)?;
     if doc.is_encrypted() {
         return Ok(vec![]);
     }
     let id = structure::page_id(&doc, page)?;
+    page_groups(&doc, id, false)
+}
+pub(super) fn nested_forms(sets: &Sets) -> bool {
+    sets.iter()
+        .flatten()
+        .any(|e| matches!(e, Element::Graphic{children,..} if !children.is_empty()))
+}
+pub(super) fn page_groups(doc: &Document, id: ObjectId, partial: bool) -> Result<Sets> {
     let Ok(data) = doc.get_dictionary(id)?.get(KEY) else {
         return Ok(vec![]);
     };
@@ -169,7 +182,10 @@ pub(super) fn read_groups(bytes: &[u8], page: i32) -> Result<Sets> {
         return Err("Dati dei gruppi troppo grandi.".into());
     }
     let saved: Groups = serde_json::from_slice(raw)?;
-    if saved.content != fingerprint(&doc, id, &saved.mixed)? {
+    if partial && nested_forms(&saved.mixed) {
+        return Err(INVALID.into());
+    }
+    if saved.content != fingerprint(doc, id, &saved.mixed)? {
         return Ok(vec![]);
     }
     let mut result = saved.mixed;
@@ -208,40 +224,54 @@ impl Selection {
     }
 }
 
+// A transform keeps both object order and group membership. Commit the
+// fingerprint and the changed stream in the same revision, so neither the
+// reader nor Undo sees geometry with stale group metadata.
+pub(super) fn write_groups(doc: &mut Document, id: ObjectId, sets: &[Vec<Element>]) -> Result<()> {
+    check_members(sets.iter().map(Vec::as_slice))?;
+    if sets.is_empty() {
+        doc.get_dictionary_mut(id)?.remove(KEY);
+    } else {
+        let mut plain = Vec::new();
+        let mut mixed = Vec::new();
+        for group in sets {
+            if group.iter().all(|e| matches!(e, Element::Item(_))) {
+                plain.push(group.iter().map(|e| indices(e)[0]).collect());
+            } else {
+                mixed.push(group.clone());
+            }
+        }
+        let data = Groups {
+            content: fingerprint(doc, id, &mixed)?,
+            sets: plain,
+            mixed,
+        };
+        let encoded = serde_json::to_vec(&data)?;
+        if encoded.len() > MAX_GROUP_BYTES {
+            return Err("Troppi gruppi nella pagina.".into());
+        }
+        doc.get_dictionary_mut(id)?.set(
+            KEY,
+            Object::String(encoded, lopdf::StringFormat::Hexadecimal),
+        );
+    }
+    Ok(())
+}
+
 impl Engine {
     fn save_groups(&self, bytes: &[u8], page: i32, mut sets: Sets) -> Result<Snapshot> {
         check_members(sets.iter().map(Vec::as_slice))?;
         sets.sort_unstable();
-        let mut doc = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&doc, page)?;
-        let count = self.page_count(bytes)?;
-        if sets.is_empty() {
-            doc.get_dictionary_mut(id)?.remove(KEY);
+        // Exact large revisions have already been admitted by the reader.
+        // Count on that checked buffer without sending the entire PDF again.
+        let count = if crate::pdf_depth::append::indexed(bytes) {
+            self.open(bytes)?.pages().len()
         } else {
-            let mut plain = Vec::new();
-            let mut mixed = Vec::new();
-            for group in &sets {
-                if group.iter().all(|e| matches!(e, Element::Item(_))) {
-                    plain.push(group.iter().map(|e| indices(e)[0]).collect());
-                } else {
-                    mixed.push(group.clone());
-                }
-            }
-            let data = Groups {
-                content: fingerprint(&doc, id, &mixed)?,
-                sets: plain,
-                mixed,
-            };
-            let encoded = serde_json::to_vec(&data)?;
-            if encoded.len() > MAX_GROUP_BYTES {
-                return Err("Troppi gruppi nella pagina.".into());
-            }
-            doc.get_dictionary_mut(id)?.set(
-                KEY,
-                Object::String(encoded, lopdf::StringFormat::Hexadecimal),
-            );
-        }
-        let result = self.write_structured(doc, count)?;
+            self.page_count(bytes)?
+        };
+        let result = self.change_page(bytes, page, count, !nested_forms(&sets), |doc, id| {
+            write_groups(doc, id, &sets)
+        })?;
         if groups(&result, page)? != sets {
             return Err("Il gruppo non è stato conservato.".into());
         }

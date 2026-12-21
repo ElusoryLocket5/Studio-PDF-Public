@@ -313,14 +313,40 @@ impl Lines {
         dest: impl Fn(usize) -> Option<usize>,
         wanted: Option<LineMarks>,
     ) -> Result<Snapshot> {
-        if self.rows.is_empty() {
+        if self.rows.is_empty()
+            || (wanted.is_none() && crate::pdf_depth::append::no_annots(&data, page))
+        {
             return Ok(data);
+        }
+        if let Some(marks) = wanted {
+            if crate::pdf_depth::append::no_annots(&data, page) {
+                if let Some((mut part, pg)) = crate::pdf_depth::append::mark_page(&data, page) {
+                    let doc = engine.structural_source(&data)?;
+                    let mut annotations = Vec::new();
+                    for (k, needed) in marks.flags.into_iter().enumerate() {
+                        if needed {
+                            annotations.push(add_mark(
+                                &mut part,
+                                pg,
+                                self.rows[0],
+                                k,
+                                marks.highlight_rgb,
+                            ));
+                        }
+                    }
+                    if annotations.is_empty() {
+                        return Ok(data.clone());
+                    }
+                    part.get_dictionary_mut(pg)?.set("Annots", annotations);
+                    return engine.append_checked(&data, part, doc.pages().len());
+                }
+            }
         }
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;
         let entries = read_list(&d, d.get_dictionary(pg)?, b"Annots")?;
         let mut keep = Vec::with_capacity(entries.len());
-        let doc = engine.editable(&data)?;
+        let doc = engine.structural_source(&data)?;
         let p = doc.pages().get(page)?;
         let mut changed = false;
         let mut remove = false;
@@ -414,7 +440,7 @@ impl Engine {
         index: usize,
     ) -> Result<([bool; 3], [u8; 3])> {
         let lines = Lines::capture(p, &[index])?;
-        if lines.selected == 0 {
+        if lines.selected == 0 || crate::pdf_depth::append::no_annots(bytes, page) {
             return Ok(([false; 3], HIGHLIGHT_RGB));
         }
         let d = crate::pdf_index::load(bytes)?;
@@ -467,7 +493,7 @@ impl Engine {
         marks: LineMarks,
     ) -> Result<Snapshot> {
         let lines = {
-            let doc = self.editable(&data)?;
+            let doc = self.structural_source(&data)?;
             let p = doc.pages().get(page)?;
             let row = Row::read(&p, index)?.ok_or("Seleziona un testo.")?;
             let found = Lines::capture(&p, &[index])?;
@@ -490,7 +516,7 @@ impl Engine {
         page: i32,
         marks: &[(usize, InlineStyle)],
     ) -> Result<Snapshot> {
-        let doc = self.editable(&data)?;
+        let doc = self.structural_source(&data)?;
         let p = doc.pages().get(page)?;
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;
@@ -531,7 +557,7 @@ impl Engine {
         {
             return Ok(data);
         }
-        let dest = self.editable(&data)?;
+        let dest = self.structural_source(&data)?;
         let target = dest.pages().get(page)?;
         let mut d = Document::load_mem(&data)?;
         let pg = page_id(&d, page)?;

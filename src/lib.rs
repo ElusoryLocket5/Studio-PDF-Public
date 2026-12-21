@@ -494,6 +494,17 @@ impl Engine {
         Ok(doc)
     }
 
+    // Use this only to inspect a page before writing with the structural
+    // editor. The checked index excludes temporary aliases. PDFium writers
+    // must keep using editable() to distinguish embedded font subsets.
+    fn structural_source<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
+        if pdf_depth::append::indexed(bytes) {
+            self.open_for_edit(bytes)
+        } else {
+            self.editable(bytes)
+        }
+    }
+
     fn editable<'a>(&'a self, bytes: &'a [u8]) -> Result<PdfDocument<'a>> {
         let doc = self.open_for_edit(bytes)?;
         if let Some(prepared) = font_resources::prepare(bytes)? {
@@ -873,7 +884,7 @@ impl Engine {
         if page < 0 || from.is_empty() || to.is_empty() || to.contains(['\n', '\r', '\0']) {
             return Err("Pagina o testo non valido per la sostituzione su una riga.".into());
         }
-        let doc = self.editable(bytes)?;
+        let doc = self.structural_source(bytes)?;
         let target = doc.pages().get(page)?;
         let spacing = text_stream::Spacing::default();
         let mut matches = target.objects().iter().enumerate().filter(|(index, o)| {
@@ -972,6 +983,16 @@ impl Engine {
         let source = self.open(&selection.snapshot)?;
         if !source.permissions().can_extract_text_and_graphics()? {
             return Err("Il documento non consente la copia.".into());
+        }
+        if std::ptr::eq(bytes, selection.snapshot.as_ref())
+            && offset.x.is_finite()
+            && offset.y.is_finite()
+            && !selection.indices.is_empty()
+            && selection.indices.windows(2).all(|p| p[0] < p[1])
+        {
+            if let Some(data) = self.paste_local(bytes, page, selection, offset)? {
+                return Ok(data);
+            }
         }
         let mut copy = crate::pdf_index::load(&selection.snapshot)?;
         let prepared = if copy.is_encrypted() {

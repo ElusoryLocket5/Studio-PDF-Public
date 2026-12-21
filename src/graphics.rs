@@ -387,15 +387,6 @@ impl Engine {
             return Err("Seleziona di nuovo la grafica.".into());
         }
         let mut target = g.clone();
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&pdf, page)?;
-        let ids = pdf.get_page_contents(id);
-        if ids.is_empty()
-            || pdf.get_dictionary(id)?.has(b"StudioObjectGroups")
-                && matches!(edit, GraphicEdit::Photo(_) | GraphicEdit::Remove)
-        {
-            return Err(BLOCKED.into());
-        }
         if let GraphicEdit::Transform(to) = edit {
             if !operations::inside(to) {
                 return Err("Trasformazione non valida.".into());
@@ -413,7 +404,6 @@ impl Engine {
         } else {
             target.children.clone()
         };
-        let mut insert = Vec::new();
         if let GraphicEdit::Color { original, new } = edit {
             if original == new {
                 return Ok(bytes.clone());
@@ -422,42 +412,55 @@ impl Engine {
                 return Err(BLOCKED.into());
             }
         }
-        if let GraphicEdit::Photo(editor) = edit {
-            if !editor.changed() {
-                return Ok(bytes.clone());
-            }
-            if !target.children.is_empty() && ids.len() != 1 {
-                return Err(BLOCKED.into());
-            }
-            let mut resources = overlays::resources(&pdf, id)?;
-            insert = insert_photo(&mut pdf, &mut resources, g.bounds, editor)?;
-            pdf.get_dictionary_mut(id)?.set("Resources", resources);
+        if matches!(edit,GraphicEdit::Photo(editor) if !editor.changed()) {
+            return Ok(bytes.clone());
         }
-        if !target.children.is_empty() {
-            modify_form(&mut pdf, id, &p, &target, &selected, edit, &insert)?;
-        } else {
-            let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
-            edit_streams(&mut pdf, id, |data| {
-                let prepared = matches!(edit, GraphicEdit::Transform(_)).then(|| {
-                    graphic_stream::isolate_page_clip(
-                        data,
-                        &kinds,
-                        &selected,
-                        view.visible_bounds(),
-                    )
-                });
-                patch(
-                    prepared.as_deref().unwrap_or(data),
-                    &kinds,
-                    &selected,
-                    g.bounds,
-                    edit,
-                    &insert,
-                    &inks(&p, g)?,
-                )
+        let isolated = target.children.is_empty()
+            && matches!(edit, GraphicEdit::Color { .. } | GraphicEdit::Transform(_));
+        let mut next =
+            self.change_page(bytes, page, original.pages().len(), isolated, |pdf, id| {
+                let mut insert = Vec::new();
+                let ids = pdf.get_page_contents(id);
+                if ids.is_empty()
+                    || pdf.get_dictionary(id)?.has(b"StudioObjectGroups")
+                        && matches!(edit, GraphicEdit::Photo(_) | GraphicEdit::Remove)
+                {
+                    return Err(BLOCKED.into());
+                }
+                if let GraphicEdit::Photo(editor) = edit {
+                    if !target.children.is_empty() && ids.len() != 1 {
+                        return Err(BLOCKED.into());
+                    }
+                    let mut resources = overlays::resources(pdf, id)?;
+                    insert = insert_photo(pdf, &mut resources, g.bounds, editor)?;
+                    pdf.get_dictionary_mut(id)?.set("Resources", resources);
+                }
+                if !target.children.is_empty() {
+                    modify_form(pdf, id, &p, &target, &selected, edit, &insert)?;
+                } else {
+                    let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
+                    edit_streams(pdf, id, |data| {
+                        let prepared = matches!(edit, GraphicEdit::Transform(_)).then(|| {
+                            graphic_stream::isolate_page_clip(
+                                data,
+                                &kinds,
+                                &selected,
+                                view.visible_bounds(),
+                            )
+                        });
+                        patch(
+                            prepared.as_deref().unwrap_or(data),
+                            &kinds,
+                            &selected,
+                            g.bounds,
+                            edit,
+                            &insert,
+                            &inks(&p, g)?,
+                        )
+                    })?;
+                }
+                Ok(())
             })?;
-        }
-        let mut next = self.write_structured(pdf, original.pages().len())?;
         if matches!(edit, GraphicEdit::Transform(_) | GraphicEdit::Color { .. }) {
             next = self.carry_groups(bytes, next, page, None)?;
         }
@@ -620,81 +623,96 @@ impl Engine {
         }
         let ids = top.into_iter().collect::<Vec<_>>();
         let lines = Lines::capture(&p, &ids)?;
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&pdf, page)?;
-        for (graphic, to) in &nested {
-            modify_form(
-                &mut pdf,
-                id,
-                &p,
-                graphic,
-                &graphic.children,
-                GraphicEdit::Transform(*to),
-                &[],
-            )?;
-        }
-        if !ids.is_empty() {
-            edit_streams(&mut pdf, id, |stream| {
-                let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
-                let prepared =
-                    graphic_stream::isolate_page_clip(stream, &kinds, &ids, view.visible_bounds());
-                let stream = prepared.as_ref();
-                let updated = match graphic_stream::translate(stream, &kinds, &ids, delta) {
-                    Ok(data) => data,
-                    Err(err) => {
-                        // Una riga può iniziare dopo una spunta senza un secondo Tm.
-                        // Per le singole righe si conosce la matrice assoluta dal
-                        // motore PDF. I tratti interni di un disegno restano uniti.
-                        let standalone: Vec<_> = elements
-                            .iter()
-                            .filter_map(|element| match element {
-                                Element::Item(i) if kinds[*i] == b't' => Some(*i),
-                                _ => None,
-                            })
-                            .collect();
-                        if standalone.is_empty() || standalone.len() > 128 {
-                            return Err(err);
-                        }
-                        let other: Vec<_> = ids
-                            .iter()
-                            .copied()
-                            .filter(|i| !standalone.contains(i))
-                            .collect();
-                        let mut data = if other.is_empty() {
-                            stream.to_vec()
-                        } else {
-                            graphic_stream::translate(stream, &kinds, &other, delta)?
+        let next = self.change_page(
+            bytes,
+            page,
+            original.pages().len(),
+            nested.is_empty() && !layers::nested_forms(&groups),
+            |pdf, id| {
+                for (graphic, to) in &nested {
+                    modify_form(
+                        pdf,
+                        id,
+                        &p,
+                        graphic,
+                        &graphic.children,
+                        GraphicEdit::Transform(*to),
+                        &[],
+                    )?;
+                }
+                if !ids.is_empty() {
+                    edit_streams(pdf, id, |stream| {
+                        let kinds = p.objects().iter().map(|o| kind(&o)).collect::<Vec<_>>();
+                        let prepared = graphic_stream::isolate_page_clip(
+                            stream,
+                            &kinds,
+                            &ids,
+                            view.visible_bounds(),
+                        );
+                        let stream = prepared.as_ref();
+                        let updated = match graphic_stream::translate(stream, &kinds, &ids, delta) {
+                            Ok(data) => data,
+                            Err(err) => {
+                                // Una riga può iniziare dopo una spunta senza un secondo Tm.
+                                // Per le singole righe si conosce la matrice assoluta dal
+                                // motore PDF. I tratti interni di un disegno restano uniti.
+                                let standalone: Vec<_> = elements
+                                    .iter()
+                                    .filter_map(|element| match element {
+                                        Element::Item(i) if kinds[*i] == b't' => Some(*i),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if standalone.is_empty() || standalone.len() > 128 {
+                                    return Err(err);
+                                }
+                                let other: Vec<_> = ids
+                                    .iter()
+                                    .copied()
+                                    .filter(|i| !standalone.contains(i))
+                                    .collect();
+                                let mut data = if other.is_empty() {
+                                    stream.to_vec()
+                                } else {
+                                    graphic_stream::translate(stream, &kinds, &other, delta)?
+                                };
+                                for i in standalone {
+                                    let obj = p.objects().get(i)?;
+                                    let m = obj.as_text_object().ok_or(ERROR)?.matrix()?;
+                                    let tm = [
+                                        m.a(),
+                                        m.b(),
+                                        m.c(),
+                                        m.d(),
+                                        m.e() + delta[0],
+                                        m.f() + delta[1],
+                                    ];
+                                    data = graphic_stream::restyle(
+                                        &data,
+                                        &kinds,
+                                        i,
+                                        tm,
+                                        None,
+                                        None,
+                                        text_stream::following(&p, i)?,
+                                    )?;
+                                }
+                                data
+                            }
                         };
-                        for i in standalone {
-                            let obj = p.objects().get(i)?;
-                            let m = obj.as_text_object().ok_or(ERROR)?.matrix()?;
-                            let tm = [
-                                m.a(),
-                                m.b(),
-                                m.c(),
-                                m.d(),
-                                m.e() + delta[0],
-                                m.f() + delta[1],
-                            ];
-                            data = graphic_stream::restyle(
-                                &data,
-                                &kinds,
-                                i,
-                                tm,
-                                None,
-                                None,
-                                text_stream::following(&p, i)?,
-                            )?;
-                        }
-                        data
-                    }
-                };
-                Ok(updated)
-            })?;
-        }
-        let next = self.write_structured(pdf, original.pages().len())?;
-        let next = self.carry_groups(bytes, next, page, None)?;
-        if self.element_groups(&next, page)? != groups {
+                        Ok(updated)
+                    })?;
+                }
+                if !groups.is_empty() {
+                    layers::write_groups(pdf, id, &groups)?;
+                }
+                Ok(())
+            },
+        )?;
+        if self.element_groups(&next, page)? != groups
+            || (!groups.is_empty()
+                && self.object_count(bytes, page)? != self.object_count(&next, page)?)
+        {
             return Err(ERROR.into());
         }
         let check = self.open(&next)?;

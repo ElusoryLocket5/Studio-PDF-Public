@@ -138,6 +138,52 @@ fn append(
     Ok(())
 }
 
+// Serialize inserted content in a fresh one-page PDF. Do not let the
+// PDFium writer regenerate unrelated operators on a large existing page.
+// Renumber before importing and copy only objects reachable from Resources.
+pub(super) fn insert_layer(
+    engine: &Engine,
+    bytes: &[u8],
+    page: i32,
+    pages: i32,
+    scratch: &PdfDocument<'_>,
+) -> Result<Option<Snapshot>> {
+    let Some((mut delta, target)) = pdf_depth::append::destination(bytes, page) else {
+        return Ok(None);
+    };
+    let generated = scratch.save_to_bytes()?;
+    if generated.len() > pdf_depth::append::MAX_PATCH {
+        return Ok(None);
+    }
+    let mut objects = pdf_index::exact(&generated)?;
+    if objects.objects.len() > 480 || objects.page_iter().count() != 1 {
+        return Ok(None);
+    }
+    objects.renumber_objects_with(delta.max_id + 1);
+    let id = structure::page_id(&objects, 0)?;
+    let instructions = text_stream::content(&objects, id)?;
+    let resources = overlays::resources(&objects, id)?;
+    objects.trailer = lopdf::dictionary! {"Resources"=>resources.clone()};
+    objects.prune_objects();
+    if objects
+        .objects
+        .iter()
+        .any(|(key, value)| key.0 <= delta.max_id || !pdf_depth::append::new_resource(value))
+    {
+        return Ok(None);
+    }
+    delta.max_id = objects.max_id;
+    delta.objects.append(&mut objects.objects);
+    append(
+        &mut delta,
+        target,
+        &resources,
+        &instructions,
+        [1., 0., 0., 1., 0., 0.],
+    )?;
+    Ok(Some(engine.append_checked(bytes, delta, pages)?))
+}
+
 // Shared Forms may contain two independent logos. Build the outgoing
 // invocation on a temporary page dictionary, with private streams. Then
 // remove only the chosen paths from the originating invocation.
@@ -197,6 +243,73 @@ impl Engine {
         self.transfer_to_page(bytes, from, to, elements, |_, _, _| matrix)
     }
 
+    pub(super) fn paste_local(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        sel: &Selection,
+        offset: Offset,
+    ) -> Result<Option<Snapshot>> {
+        let Some((mut delta, target)) = pdf_depth::append::destination(bytes, page) else {
+            return Ok(None);
+        };
+        let Some((pdf, id)) = pdf_depth::append::isolated(bytes, sel.page) else {
+            return Ok(None);
+        };
+        let Some((resources, src)) = pdf_depth::append::destination(bytes, sel.page) else {
+            return Ok(None);
+        };
+        let original = self.open_for_edit(bytes)?;
+        let source = original.pages().get(sel.page)?;
+        let kinds = text_stream::kinds(&source);
+        let Ok(draw) =
+            graphic_stream::extract(&text_stream::content(&pdf, id)?, &kinds, &sel.indices)
+        else {
+            return Ok(None);
+        };
+        let matrix = [1., 0., 0., 1., f64::from(offset.x), f64::from(offset.y)];
+        if append(
+            &mut delta,
+            target,
+            &overlays::resources(&resources, src)?,
+            &draw,
+            matrix,
+        )
+        .is_err()
+        {
+            return Ok(None);
+        }
+        let mut dest = original.pages().get(page)?;
+        let start = dest.objects().len();
+        let next = self.append_checked(bytes, delta, original.pages().len())?;
+        let result = self.open(&next)?;
+        let mut placed = result.pages().get(page)?;
+        if placed.objects().len() != start + sel.count() {
+            return Err(INVALID.into());
+        }
+        for (pos, &i) in sel.indices.iter().enumerate() {
+            rotation::verify_object(
+                &source.objects().get(i)?,
+                &placed.objects().get(start + pos)?,
+                matrix,
+            )?;
+        }
+        let added = Selection {
+            snapshot: next.clone(),
+            page,
+            indices: (start..start + sel.count()).collect(),
+            grouped: false,
+            original_pixels: None,
+        };
+        Self::verify_loaded_backdrop(&mut placed, &mut dest, &added, true, None)?;
+        drop(placed);
+        drop(result);
+        let next = self.copy_line_marks(sel, next, page, start)?;
+        Ok(Some(
+            self.groups_after_paste(bytes, next, page, start, sel)?,
+        ))
+    }
+
     /// The drop needs only the target crop origin, rotated dimensions in points
     /// and clockwise quarter turns. Read them from the document opened for the
     /// transfer itself, even when the passive page has left the preview cache.
@@ -238,7 +351,7 @@ impl Engine {
         } else {
             false
         };
-        let original = if photo_only {
+        let original = if photo_only || pdf_depth::append::indexed(bytes) {
             source
         } else {
             drop(source);
@@ -344,7 +457,7 @@ impl Engine {
             original_pixels: None,
         };
         let kinds = text_stream::kinds(&src);
-        let prepared = photo_only
+        let prepared = (photo_only || partial.is_empty())
             .then(|| pdf_depth::append::spread(bytes, from, to))
             .flatten();
         let incremental = prepared.is_some();
@@ -396,7 +509,7 @@ impl Engine {
         let next = if incremental {
             pdf.objects
                 .retain(|&id, _| id == old || id == new || id.0 > last);
-            self.append_photo(bytes, pdf, original.pages().len())?
+            self.append_checked(bytes, pdf, original.pages().len())?
         } else {
             self.write_structured(pdf, original.pages().len())?
         };

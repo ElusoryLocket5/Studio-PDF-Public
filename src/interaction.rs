@@ -5867,6 +5867,64 @@ fn large_save_keeps_later_changes_dirty_and_detects_conflicts() -> Result<()> {
 
 #[test]
 #[ignore = "richiede PDFIUM_LIB"]
+fn background_copy_as_and_first_save_pin_the_requested_snapshot() -> Result<()> {
+    use crate::saving::Mode;
+    let mut t = live_photo_pilot("spread")?;
+    let index = t.studio.active;
+    let initial = t.studio.current().history.current().clone();
+    let mut data = initial.clone();
+    for _ in 0..3 {
+        data = large_photo_fixture(&data)?;
+    }
+    t.studio.change(&t.ctx, data.clone(), "")?;
+    t.studio.docs[index].path = None;
+    let root = std::env::temp_dir().join(format!(
+        "studio-as-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root)?;
+    let first = root.join("first.pdf");
+    let copy = root.join("copy.pdf");
+    let renamed = root.join("new.pdf");
+    t.studio.start_write(&t.ctx, Mode::Save, first.clone())?;
+    wait_geometry(&mut t);
+    assert!(!t.studio.current().dirty());
+    assert_eq!(t.studio.current().path.as_ref(), Some(&first));
+    assert_eq!(t.studio.current().name, "first");
+    let later = large_photo_fixture(&data)?;
+    t.studio.change(&t.ctx, later.clone(), "")?;
+    assert!(t
+        .studio
+        .start_write(&t.ctx, Mode::Copy, first.clone())
+        .is_err());
+    t.studio.start_write(&t.ctx, Mode::Copy, copy.clone())?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.current().path.as_ref(), Some(&first));
+    assert!(t.studio.current().dirty());
+    assert!(Arc::ptr_eq(&t.studio.current().saved, &data));
+    t.studio.start_write(&t.ctx, Mode::As, renamed.clone())?;
+    t.studio.change(&t.ctx, initial.clone(), "")?;
+    wait_geometry(&mut t);
+    assert_eq!(t.studio.current().name, "new");
+    assert_eq!(t.studio.current().path.as_ref(), Some(&renamed));
+    assert!(Arc::ptr_eq(&t.studio.current().saved, &later));
+    assert!(Arc::ptr_eq(&initial, t.studio.current().history.current()));
+    assert!(t.studio.current().dirty());
+    assert!(std::fs::read(&first)?.as_slice() == data.as_ref());
+    for path in [copy, renamed] {
+        assert!(std::fs::read(&path)?.as_slice() == later.as_ref());
+        std::fs::remove_file(path)?;
+    }
+    std::fs::remove_file(first)?;
+    std::fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "richiede PDFIUM_LIB"]
 fn chained_move_resize_rotate_and_history_on_one_selection() -> Result<()> {
     let mut t = live_photo_pilot("spread")?;
     let original = t.studio.current().history.current().clone();

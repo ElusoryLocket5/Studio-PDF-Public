@@ -381,7 +381,7 @@ impl Engine {
                 target.data,
                 source,
             )?;
-            self.append_photo(bytes, delta, pages)?
+            self.append_checked(bytes, delta, pages)?
         } else {
             // Clone only the affected stream. Other pages can use the very same
             // image, content stream or indirect /Contents array.

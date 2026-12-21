@@ -4,6 +4,20 @@
 
 The latest changes appear in English and Italian. Earlier release notes are preserved in Italian, newest first.
 
+## 3.0.4
+
+**English**
+
+- Studio PDF now reuses verified page data for more edits, including object rotation, resizing, text, vector graphics, groups, annotations and page rotation. Complex changes still go through a full rewrite when required.
+- Undo and Redo can reuse recent verified changes. A typing preview has its own working data until you confirm it.
+- Save, Save As and Save a Copy run in the background for large documents. When replacing an original, Studio PDF checks the file for external changes before committing. Later edits remain unsaved.
+
+**Italiano**
+
+- Studio PDF riutilizza i dati verificati delle pagine per più operazioni, tra cui rotazione e ridimensionamento degli oggetti, testo, grafica vettoriale, gruppi, annotazioni e rotazione delle pagine. Quando serve, continua a riscrivere e verificare il documento completo.
+- Annulla e Ripeti possono riutilizzare i dati delle modifiche recenti già verificate. L’anteprima del testo resta separata fino alla conferma.
+- Salva, Salva con nome e Salva una copia lavorano in background sui PDF pesanti. Prima di sostituire l’originale, Studio PDF verifica che il file non sia cambiato sul disco. Le modifiche successive restano da salvare.
+
 ## 3.0.3
 
 **English**

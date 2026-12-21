@@ -99,7 +99,7 @@ impl Engine {
         if title.is_empty() || title.chars().count() > 256 || title.chars().any(char::is_control) {
             return Err("Inserisci un titolo da 1 a 256 caratteri su una riga.".into());
         }
-        let count = self.editable(bytes)?.pages().len();
+        let count = self.structural_source(bytes)?.pages().len();
         if !(0..count).contains(&page) {
             return Err("Pagina non valida.".into());
         }
@@ -458,7 +458,7 @@ impl Engine {
         if data.len() > ATTACHMENT_LIMIT {
             return Err("Allegato oltre il limite di 32 MiB.".into());
         }
-        let n = self.editable(bytes)?.pages().len();
+        let n = self.structural_source(bytes)?.pages().len();
         let mut doc = self.attachment_doc(bytes)?;
         let files = attachments(&doc)?;
         let file = files.get(index).ok_or("Seleziona un allegato.")?;
@@ -504,7 +504,7 @@ impl Engine {
         if title.is_empty() || title.chars().count() > 256 || title.chars().any(char::is_control) {
             return Err("Inserisci un titolo da 1 a 256 caratteri su una riga.".into());
         }
-        let count = self.editable(bytes)?.pages().len();
+        let count = self.structural_source(bytes)?.pages().len();
         let mut expected = self.bookmarks(bytes)?;
         expected.get_mut(index).ok_or("Segnalibro assente.")?.title = title.into();
         let mut doc = crate::pdf_index::load(bytes)?;

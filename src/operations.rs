@@ -263,9 +263,12 @@ impl Engine {
     pub(super) fn checked_snapshot(&self, mut bytes: Snapshot, expected: i32) -> Result<Snapshot> {
         crate::pdf_depth::track_output(&bytes);
         worker::stage(self, &bytes)?;
-        if let Some(restored) = crate::font_resources::restored(&bytes)? {
-            bytes = restored.into();
-            crate::pdf_depth::track_output(&bytes);
+        if !crate::pdf_depth::checked_output(&bytes)? {
+            if let Some(restored) = crate::font_resources::restored(&bytes)? {
+                bytes = restored.into();
+                crate::pdf_depth::track_output(&bytes);
+                crate::pdf_depth::checked_output(&bytes)?;
+            }
         }
         let saved = self.open(&bytes)?;
         if saved.pages().len() != expected || expected < 1 {
@@ -525,20 +528,25 @@ impl Engine {
         {
             return Err("Inserisci una riga da 4 a 180 punti. Per lettere e simboli aggiuntivi scegli un font installato.".into());
         }
-        let mut d = self.editable(bytes)?;
-        let font = style.font(&mut d, text)?;
-        let mut p = d.pages().get(page)?;
-        let n = p.objects().len();
-        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
-        let mut t =
-            p.objects_mut()
-                .create_text_object(pp(xy[0]), pp(xy[1]), text, font, pp(style.size))?;
-        let [r, g, b] = style.rgb;
-        t.set_fill_color(PdfColor::new(r, g, b, 255))?;
-        drop(t);
-        p.regenerate_content()?;
-        drop(p);
-        let result = self.checked(d.save_to_bytes()?, d.pages().len())?;
+        let add = |d: &mut PdfDocument<'_>, page: i32| -> Result<()> {
+            let font = style.font(d, text)?;
+            let mut p = d.pages().get(page)?;
+
+            p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            let mut t = p.objects_mut().create_text_object(
+                pp(xy[0]),
+                pp(xy[1]),
+                text,
+                font,
+                pp(style.size),
+            )?;
+            let [r, g, b] = style.rgb;
+            t.set_fill_color(PdfColor::new(r, g, b, 255))?;
+            drop(t);
+            p.regenerate_content()?;
+            Ok(())
+        };
+        let (result, n) = self.insert_object(bytes, page, add)?;
         let check = self.open(&result)?;
         let saved = check.pages().get(page)?;
         let obj = saved.objects().get(n)?;
@@ -555,6 +563,9 @@ impl Engine {
         drop(saved);
         drop(check);
         self.verify_text_edit(bytes, &result, page, &[], n..n + 1)?;
+        if !crate::layers::may_have_groups(bytes) {
+            return Ok(result);
+        }
         self.groups_after_removal(
             bytes,
             result,
@@ -567,6 +578,33 @@ impl Engine {
             },
         )
     }
+    fn insert_object(
+        &self,
+        bytes: &[u8],
+        page: i32,
+        add: impl Fn(&mut PdfDocument<'_>, i32) -> Result<()>,
+    ) -> Result<(Snapshot, usize)> {
+        if bytes.len() >= 16 << 20 {
+            let original = self.open_for_edit(bytes)?;
+            if pdf_depth::append::indexed(bytes) {
+                let pages = original.pages().len();
+                let count = original.pages().get(page)?.objects().len();
+                let mut scratch = self.0.create_new_pdf()?;
+                scratch
+                    .pages_mut()
+                    .create_page_at_index(PdfPagePaperSize::a4(), 0)?;
+                add(&mut scratch, 0)?;
+                if let Some(result) = transfer::insert_layer(self, bytes, page, pages, &scratch)? {
+                    return Ok((result, count));
+                }
+            }
+        }
+        let mut d = self.editable(bytes)?;
+        let count = d.pages().get(page)?.objects().len();
+        add(&mut d, page)?;
+        Ok((self.checked(d.save_to_bytes()?, d.pages().len())?, count))
+    }
+
     pub fn add_image(
         &self,
         bytes: &[u8],
@@ -577,20 +615,30 @@ impl Engine {
         if page < 0 || !inside(rect) {
             return Err("Dimensioni non valide.".into());
         }
-        let d = self.editable(bytes)?;
-        let mut p = d.pages().get(page)?;
-        let [l, b, r, t] = rect;
-        crate::pdf_pixels::input(image.width(), image.height())?;
-        p.objects_mut().create_image_object(
-            pp(l),
-            pp(b),
-            image,
-            Some(pp(r - l)),
-            Some(pp(t - b)),
-        )?;
-        p.regenerate_content()?;
-        drop(p);
-        self.checked(d.save_to_bytes()?, d.pages().len())
+        let (result, count) = self.insert_object(bytes, page, |d, page| {
+            let mut p = d.pages().get(page)?;
+            let [l, b, r, t] = rect;
+            crate::pdf_pixels::input(image.width(), image.height())?;
+            p.objects_mut().create_image_object(
+                pp(l),
+                pp(b),
+                image,
+                Some(pp(r - l)),
+                Some(pp(t - b)),
+            )?;
+            p.regenerate_content()?;
+            Ok(())
+        })?;
+        let doc = self.open(&result)?;
+        let saved = doc.pages().get(page)?;
+        if saved.objects().len() != count + 1
+            || saved.objects().get(count)?.as_image_object().is_none()
+        {
+            return Err("Immagine non conservata.".into());
+        }
+        drop(saved);
+        drop(doc);
+        Ok(result)
     }
     pub fn images(&self, bytes: &[u8], page: i32) -> Result<Vec<DynamicImage>> {
         let d = self.open(bytes)?;
@@ -614,7 +662,7 @@ impl Engine {
         if bytes != sel.snapshot.as_ref() {
             return Err("Selezione scaduta.".into());
         }
-        let d = self.editable(bytes)?;
+        let d = self.structural_source(bytes)?;
         let mut p = d.pages().get(sel.page)?;
         let lines = Lines::capture(&p, &sel.indices)?;
         let kinds = text_stream::kinds(&p);
@@ -771,12 +819,11 @@ impl Engine {
         // Percorso condiviso dai tracciati grezzi e dai gruppi. La rigenerazione
         // PDFium dell'intera pagina può perdere colori CMYK e maschere altrui.
         let kinds = text_stream::kinds(&p);
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&pdf, sel.page)?;
-        graphics::edit_streams(&mut pdf, id, |data| {
-            graphic_stream::transform(data, &kinds, &sel.indices, from, to)
+        let saved = self.change_page(bytes, sel.page, d.pages().len(), true, |pdf, id| {
+            graphics::edit_streams(pdf, id, |data| {
+                graphic_stream::transform(data, &kinds, &sel.indices, from, to)
+            })
         })?;
-        let saved = self.write_structured(pdf, d.pages().len())?;
         self.verify_selection_backdrop(&mut p, &saved, sel, false)?;
         let next = lines.follow(self, saved, sel.page)?;
         let next = self.carry_groups(bytes, next, sel.page, None)?;
@@ -1007,7 +1054,11 @@ impl Engine {
         if same_text && style == old {
             return Ok(bytes.into());
         }
-        let mut d = self.editable(bytes)?;
+        let mut d = if same_text && old.face == style.face && pdf_depth::append::indexed(bytes) {
+            self.open_for_edit(bytes)?
+        } else {
+            self.editable(bytes)?
+        };
         let new_font = if old.face != style.face {
             Some(style.font(&mut d, text)?)
         } else {

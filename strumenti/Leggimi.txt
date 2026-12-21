@@ -1,4 +1,12 @@
-STUDIO PDF   /   3.0.3   /   macOS 13 o successivo
+STUDIO PDF   /   3.0.4   /   macOS 13 o successivo
+
+NOVITÀ DELLA VERSIONE 3.0.4
+
+Studio PDF riutilizza i dati verificati delle pagine per più operazioni, tra cui rotazione e ridimensionamento degli oggetti, testo, grafica vettoriale, gruppi, annotazioni e rotazione delle pagine. Quando serve, continua a riscrivere e verificare il documento completo.
+
+Annulla e Ripeti possono riutilizzare i dati delle modifiche recenti già verificate. L’anteprima del testo resta separata fino alla conferma.
+
+Salva, Salva con nome e Salva una copia lavorano in background sui PDF pesanti. Prima di sostituire l’originale, Studio PDF verifica che il file non sia cambiato sul disco. Le modifiche successive restano da salvare.
 
 NOVITÀ DELLA VERSIONE 3.0.3
 

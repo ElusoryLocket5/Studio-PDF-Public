@@ -62,7 +62,7 @@ impl Engine {
         id: ObjectId,
         change: SignatureFieldEdit<'_>,
     ) -> Result<Snapshot> {
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let mut d = crypto::unsigned_document(bytes)?;
         let ids = blank_ids(&d)?;
         let p = page_id(&d, page)?;
@@ -181,7 +181,7 @@ impl Engine {
         if from == to || !field.movable_signature() || !self.allows_replacement(bytes)? {
             return Err("Campo firma protetto o già firmato.".into());
         }
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let mut doc = crypto::unsigned_document(bytes)?;
         let old = page_id(&doc, from)?;
         let target = page_id(&doc, to)?;

@@ -47,6 +47,43 @@ impl PageReader {
         self.1.scope(|| crate::with_snapshot(bytes, f))
     }
 
+    /// A discarded typing preview must not evict the committed revision,
+    /// its undo checkpoints, or an active worker handling another gesture.
+    pub fn draft_scope<T>(&self, data: &Snapshot, f: impl FnOnce() -> T) -> T {
+        // This runs only on the draft thread. Let a just-opened document
+        // finish preparing its index before deciding on a full rewrite.
+        self.finish_preparation(data);
+        self.1.scope(|| {
+            crate::with_snapshot(data, || {
+                let index = crate::pdf_depth::append::inspection(data);
+                crate::pdf_depth::Checks::default().scope(|| {
+                    if let Some(doc) = index {
+                        crate::pdf_depth::append::keep(data, doc);
+                    }
+                    let result = f();
+                    if let Some(key) = crate::pdf_depth::append::preview_key() {
+                        if let Ok(mut pool) = self.0.lock() {
+                            pool.draft = Some(key);
+                        }
+                    }
+                    result
+                })
+            })
+        })
+    }
+
+    /// Reuse structural facts only for the precise revision being written.
+    /// Always reopen it with PDFium to check permissions and signatures.
+    pub fn permits_save(&self, engine: &Engine, data: &Snapshot) -> Result<bool> {
+        self.edit_scope(data, None, || {
+            if !engine.allows_replacement(data)? {
+                return Ok(false);
+            }
+            crate::pdf_depth::remember_savepoint(data)?;
+            Ok(true)
+        })
+    }
+
     fn handoff(&self, before: &Snapshot, next: &Snapshot) -> Result<Option<Session<'static>>> {
         let Some(mut session) = self.take(before) else {
             return Ok(None);
@@ -89,7 +126,26 @@ impl PageReader {
         let reader = Self(Default::default(), self.1.clone());
         let eligible = eligible(engine, next);
         if eligible && restored {
+            if crate::pdf_depth::append::revisit(before, next)? {
+                if let Some(mut session) = self.take(before) {
+                    if before.len() > next.len() {
+                        session.send(&serde_json::to_vec(&Request::Rewind(next.len()))?)?;
+                    } else {
+                        session.send(&serde_json::to_vec(&Request::Append(before.len()))?)?;
+                        session.send(&next[before.len()..])?;
+                    }
+                    reader.park(next, session);
+                }
+                let (view, page) = reader.navigation(engine, next, requested)?;
+                return Ok((reader, view, page));
+            }
             reader.prepare_edits(next);
+        }
+        if eligible && !restored && STAGE.with_borrow(|s| matches!(s, Some(Stage::Ready(..)))) {
+            let key = self.0.lock().ok().and_then(|mut pool| pool.draft.take());
+            if let Some(key) = key {
+                key.confirm(engine, before, next)?;
+            }
         }
         let stage = STAGE.take();
         if let Some(job) = stage.filter(|j| j.matches(next, requested)) {
@@ -105,6 +161,9 @@ impl PageReader {
                 return Ok((reader, preview, page));
             }
         } else if eligible {
+            if !restored && !crate::pdf_depth::append::indexed(next) {
+                reader.prepare_edits(next);
+            }
             if let Some(session) = self.handoff(before, next)? {
                 reader.park(next, session);
             }

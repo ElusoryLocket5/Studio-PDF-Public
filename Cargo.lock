@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "studio-pdf"
-version = "3.0.3"
+version = "3.0.4"
 dependencies = [
  "block2 0.6.2",
  "bytemuck",

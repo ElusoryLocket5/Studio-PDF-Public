@@ -243,7 +243,7 @@ impl Reader<'_> {
     /// Studio PDF: parse just the direct objects of a locally generated
     /// incremental section. The caller retains the verified previous index.
     /// No recovery, hybrid entries, encryption or references into the prefix.
-    pub fn read_delta(mut self, prefix: usize, previous: usize) -> Result<Document> {
+    pub fn read_delta(mut self, prefix: usize, previous: usize, previous_max: u32) -> Result<Document> {
         let start = Self::get_xref_start(self.buffer)?;
         if previous >= prefix || start < prefix || start >= self.buffer.len() {
             return Err(Error::Xref(XrefError::Start));
@@ -252,7 +252,9 @@ impl Reader<'_> {
             parser::xref_and_trailer(ParserInput::new_extra(&self.buffer[start..], "xref"), &self)?;
         if trailer.remove(b"Prev").and_then(|v| v.as_i64().ok()) != Some(previous as i64)
             || trailer.has(b"XRefStm") || trailer.has(b"Encrypt") || xref.entries.len() > 512
-            || xref.max_id().checked_add(1) != Some(xref.size) {
+            // A dictionary-only update of an existing page in a classic
+            // xref table has no new object. Its /Size still covers the prefix.
+            || xref.max_id().max(previous_max).checked_add(1) != Some(xref.size) {
             return Err(Error::Xref(XrefError::PrevStart));
         }
         for (&id, entry) in &xref.entries {
@@ -263,7 +265,7 @@ impl Reader<'_> {
             }
         }
         self.document.xref_start = start;
-        self.document.max_id = xref.max_id();
+        self.document.max_id = xref.max_id().max(previous_max);
         self.document.trailer = trailer;
         self.document.reference_table = xref;
         self.load_objects_raw(None, true)?;

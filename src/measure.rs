@@ -301,7 +301,7 @@ impl Engine {
         calibration: Calibration,
     ) -> Result<Snapshot> {
         value(MeasureKind::Distance, &[[0., 0.], [72., 0.]], calibration)?;
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let n = original.pages().len();
         if page.is_some_and(|p| !(0..n).contains(&p)) {
             return Err("Pagina non valida.".into());
@@ -366,7 +366,7 @@ impl Engine {
         calibration: Calibration,
     ) -> Result<Snapshot> {
         validate(kind, points, calibration)?;
-        let original = self.editable(bytes)?;
+        let original = self.structural_source(bytes)?;
         let n = original.pages().len();
         if !(0..n).contains(&page) {
             return Err("Pagina non valida.".into());

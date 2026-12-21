@@ -177,7 +177,9 @@ impl Engine {
         {
             return Err(UNSAFE.into());
         }
-        let doc = self.editable(bytes)?;
+        // Only the selected operators are transformed. A verified source has
+        // no temporary aliases and no PDFium font regeneration is required.
+        let doc = self.structural_source(bytes)?;
         let mut p = doc.pages().get(page)?;
         let view = Self::preview_page(&doc, bytes, page)?;
         if view.read_only || !doc.permissions().can_extract_text_and_graphics()? {
@@ -247,36 +249,47 @@ impl Engine {
         }
         let ids = ids.into_iter().collect::<Vec<_>>();
         let lines = Lines::capture(&p, &ids)?;
-        let mut pdf = crate::pdf_index::load(bytes)?;
-        let id = structure::page_id(&pdf, page)?;
-        for g in &nested {
-            graphics::patch_form(&mut pdf, id, &p, g, &[], |data, kinds, parent, frame| {
-                let original = frame.filter(|r| operations::inside(*r)).ok_or(UNSAFE)?;
-                let change = local(matrix(parent), m)?;
-                let obj = p.objects().get(g.indices[0])?;
-                let form = obj.as_x_object_form_object().ok_or(UNSAFE)?;
-                for &child in &g.children {
-                    let rect = form.get(child)?.bounds()?.to_rect();
-                    let before = [
-                        rect.left().value,
-                        rect.bottom().value,
-                        rect.right().value,
-                        rect.top().value,
-                    ];
-                    graphics::fit_page_form(&p, parent, frame, rotated(change, before))?;
-                    if !enclosed(before, original) {
-                        return Err(UNSAFE.into());
-                    }
+        let next = self.change_page(
+            bytes,
+            page,
+            doc.pages().len(),
+            nested.is_empty() && !layers::nested_forms(&groups),
+            |pdf, id| {
+                for g in &nested {
+                    graphics::patch_form(pdf, id, &p, g, &[], |data, kinds, parent, frame| {
+                        let original = frame.filter(|r| operations::inside(*r)).ok_or(UNSAFE)?;
+                        let change = local(matrix(parent), m)?;
+                        let obj = p.objects().get(g.indices[0])?;
+                        let form = obj.as_x_object_form_object().ok_or(UNSAFE)?;
+                        for &child in &g.children {
+                            let rect = form.get(child)?.bounds()?.to_rect();
+                            let before = [
+                                rect.left().value,
+                                rect.bottom().value,
+                                rect.right().value,
+                                rect.top().value,
+                            ];
+                            graphics::fit_page_form(&p, parent, frame, rotated(change, before))?;
+                            if !enclosed(before, original) {
+                                return Err(UNSAFE.into());
+                            }
+                        }
+                        graphic_stream::rotate(data, kinds, &g.children, change)
+                    })?;
                 }
-                graphic_stream::rotate(data, kinds, &g.children, change)
-            })?;
-        }
-        if !ids.is_empty() {
-            graphics::edit_streams(&mut pdf, id, |data| patch(data, &p, &ids, m))?;
-        }
-        let next = self.write_structured(pdf, doc.pages().len())?;
-        let next = self.carry_groups(bytes, next, page, None)?;
-        if self.element_groups(&next, page)? != groups {
+                if !ids.is_empty() {
+                    graphics::edit_streams(pdf, id, |data| patch(data, &p, &ids, m))?;
+                }
+                if !groups.is_empty() {
+                    layers::write_groups(pdf, id, &groups)?;
+                }
+                Ok(())
+            },
+        )?;
+        if self.element_groups(&next, page)? != groups
+            || (!groups.is_empty()
+                && self.object_count(bytes, page)? != self.object_count(&next, page)?)
+        {
             return Err(UNSAFE.into());
         }
         let check = self.open(&next)?;

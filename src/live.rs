@@ -514,6 +514,7 @@ impl Edit {
         engine: &Engine,
         doc: &Document,
         style: TextStylePdf,
+        reader: &studio_pdf::worker::PageReader,
     ) {
         let large = doc.history.current().len() >= 8 << 20;
         if let Some(job) = self.checking.take() {
@@ -572,6 +573,7 @@ impl Edit {
             let access = engine.read_access(&data);
             let context = ctx.clone();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let reader = reader.clone();
             let job = Checking {
                 key: self.key(style),
                 page,
@@ -587,7 +589,7 @@ impl Edit {
                         }
                         let mut source = Document::new("", data);
                         source.page = page;
-                        let result = studio_pdf::with_snapshot(source.history.current(), || {
+                        let result = reader.draft_scope(source.history.current(), || {
                             work.render(&engine, &source, style)
                         });
                         let _ = tx.send(result);
@@ -1461,7 +1463,7 @@ fn large_text_coalesces_input_and_discards_late_preview() -> Result<()> {
                 time: Some(n as f64 / 10.),
                 ..Default::default()
             },
-            |ctx| edit.update(ctx, &engine, &large, style),
+            |ctx| edit.update(ctx, &engine, &large, style, &Default::default()),
         );
         assert!(edit.quiet.is_some() && edit.checking.is_none() && edit.draft.is_none());
     }
@@ -1475,9 +1477,9 @@ fn large_text_coalesces_input_and_discards_late_preview() -> Result<()> {
     });
     assert!(tx.send(old).is_ok());
     edit.new = "def".into();
-    edit.update(&ctx, &engine, &large, style);
+    edit.update(&ctx, &engine, &large, style, &Default::default());
     assert!(edit.checking.is_none() && edit.draft.is_none());
-    edit.update(&ctx, &engine, &doc, style);
+    edit.update(&ctx, &engine, &doc, style, &Default::default());
     let confirmed = edit.finish(&engine, &doc, style)?.unwrap();
     assert!(matches!(&engine.preview(&confirmed,0)?.items[0].kind,Kind::Text(s) if s=="def"));
     assert!(!doc.dirty());
@@ -1569,16 +1571,18 @@ impl Studio {
                     let engine = Engine::load(&library()?)?;
                     let mut source = Document::new("", data.clone());
                     source.page = page;
-                    let next =
-                        studio_pdf::with_snapshot(&data, || work.finish(&engine, &source, style))?
+                    reader.edit_scope(&data, Some(page), || {
+                        let next = work
+                            .finish(&engine, &source, style)?
                             .ok_or("Seleziona un testo.")?;
-                    let (reader, preview, actual) =
-                        reader.after_edit(&engine, &data, &next, page)?;
-                    if actual != page || preview.read_only {
-                        return Err(text_interrupted().into());
-                    }
-                    let view = View::from_preview(&context, &engine, &next, page, preview);
-                    Ok((next, view, reader))
+                        let (reader, preview, actual) =
+                            reader.after_edit(&engine, &data, &next, page)?;
+                        if actual != page || preview.read_only {
+                            return Err(text_interrupted().into());
+                        }
+                        let view = View::from_preview(&context, &engine, &next, page, preview);
+                        Ok((next, view, reader))
+                    })
                 };
                 let _ = tx
                     .send(run().map_err(|e| {

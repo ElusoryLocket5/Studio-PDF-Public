@@ -154,10 +154,35 @@ pub(super) fn write_prepared(
         .map_err(write_error)?;
     let guard = Temporary(tmp);
     prepare(&file)?;
-    file.write_all(data).map_err(write_error)?;
-    file.sync_all().map_err(write_error)?;
-    if let Some(baseline) = original {
-        let metadata = unchanged(path, baseline)?;
+    let mut write = || -> Result<()> {
+        file.write_all(data).map_err(write_error)?;
+        file.sync_all().map_err(write_error)?;
+        Ok(())
+    };
+    let metadata = if let Some(baseline) = original.filter(|b| b.len() >= 16 << 20) {
+        // A complete comparison is still mandatory. Join it before copying
+        // attributes and check identity, links and timestamps again at commit.
+        std::thread::scope(|scope| -> Result<_> {
+            let comparison = std::thread::Builder::new()
+                .name("PDF su disco".into())
+                .spawn_scoped(scope, || {
+                    unchanged(path, baseline).map_err(|e| e.to_string())
+                });
+            write()?;
+            let result = match comparison {
+                Ok(task) => task
+                    .join()
+                    .map_err(|_| Incident::SaveVerify.classify("File non verificato."))?
+                    .map_err(|e| Incident::SaveVerify.classify(e)),
+                Err(_) => unchanged(path, baseline),
+            };
+            result.map(Some)
+        })?
+    } else {
+        write()?;
+        original.map(|b| unchanged(path, b)).transpose()?
+    };
+    if let Some(metadata) = metadata {
         #[cfg(target_os = "macos")]
         preserve_metadata(path, &guard.0)?;
         file.set_permissions(metadata.permissions())?;
@@ -288,6 +313,14 @@ impl Studio {
         if self.editing_busy() {
             return Err(crate::pending::working().into());
         }
+        let Some(path) = self.destination(index, mode, suffix) else {
+            return Ok(false);
+        };
+        self.save_to(index, mode, path)?;
+        Ok(true)
+    }
+
+    fn destination(&self, index: usize, mode: Mode, suffix: &str) -> Option<PathBuf> {
         let doc = &self.docs[index];
         let path = match (&doc.path, mode) {
             (Some(p), Mode::Save) => p.clone(),
@@ -308,9 +341,7 @@ impl Studio {
                 if let Some(parent) = doc.path.as_deref().and_then(Path::parent) {
                     dialog = dialog.set_directory(parent);
                 }
-                let Some(mut path) = dialog.save_file() else {
-                    return Ok(false);
-                };
+                let mut path = dialog.save_file()?;
                 if !path
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
@@ -320,8 +351,7 @@ impl Studio {
                 path
             }
         };
-        self.save_to(index, mode, path)?;
-        Ok(true)
+        Some(path)
     }
 
     pub(super) fn finish_normal_close(&mut self, ctx: &Context) -> Result<bool> {
@@ -409,11 +439,13 @@ impl Studio {
     }
 }
 
-// Ordinary Save already has a destination. Pin both the exact version the
-// user asked to save and the last known disk contents until replacement.
+// Keep the source tab and its savepoint distinct from the chosen destination.
+// Only a successful Save or Save As may change the document's identity.
 type Written = std::result::Result<Option<String>, (String, Option<Incident>)>;
 pub(super) struct Writing {
     tab: u64,
+    mode: Mode,
+    source: Option<PathBuf>,
     path: PathBuf,
     before: Snapshot,
     requested: Snapshot,
@@ -441,32 +473,61 @@ impl Studio {
             ctx.request_repaint();
             return Ok(true);
         }
+        let mode = match action {
+            Action::Save => Mode::Save,
+            Action::SaveAs => Mode::As,
+            Action::SaveCopy => Mode::Copy,
+            _ => return Ok(false),
+        };
+        if self.ui.empty {
+            return Ok(false);
+        }
         let doc = self.current();
-        if !matches!(action, Action::Save)
-            || self.ui.empty
-            || self.edit.is_some()
+        if self.edit.is_some()
             || self.ui.photo_editor.is_some()
             || self.opening_busy()
             || doc.pending_edit.is_some()
-            || doc.locked
-            || doc.history.current().len() < 16 << 20
-            || !doc.dirty()
+            || doc.history.current().len().max(doc.saved.len()) < 16 << 20
         {
             return Ok(false);
         }
-        let Some(path) = doc.path.clone() else {
-            return Ok(false);
-        };
-        if self
-            .docs
-            .iter()
-            .any(|d| d.id != doc.id && d.path.as_ref() == Some(&path) && d.dirty())
+        // The native panel stays on the main thread. All file work follows
+        // the same background path, including a first save and Save a Copy.
+        if let Some(path) = self.destination(self.active, mode, "copia") {
+            self.start_write(ctx, mode, path)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn start_write(&mut self, ctx: &Context, mode: Mode, path: PathBuf) -> Result<()> {
+        if self.editing_busy() {
+            return Err(saving_now().into());
+        }
+        let doc = self.current();
+        if doc.pending_edit.is_some() || self.edit.is_some() {
+            return Err(
+                crate::language::tr("Completa la modifica del testo prima di salvare.").into(),
+            );
+        }
+        let same = doc.path.as_ref() == Some(&path);
+        if same && mode == Mode::Copy {
+            return Err(crate::language::tr("Scegli un nome diverso per la copia.").into());
+        }
+        let unchanged_only = same && !doc.dirty();
+        if same
+            && !unchanged_only
+            && (doc.locked
+                || self
+                    .docs
+                    .iter()
+                    .any(|d| d.id != doc.id && d.path.as_ref() == Some(&path) && d.dirty()))
         {
             return Err(crate::language::tr(
                 "Originale bloccato o modificato in un’altra scheda. Usa Salva con nome.",
             )
             .into());
         }
+        let reader = self.ui.page_cache.reader.clone();
         let before = doc.saved.clone();
         let requested = doc.history.current().clone();
         let versions = self.versions.clone();
@@ -474,6 +535,8 @@ impl Studio {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let job = Writing {
             tab: doc.id,
+            mode,
+            source: doc.path.clone(),
             path: path.clone(),
             before: before.clone(),
             requested: requested.clone(),
@@ -485,9 +548,17 @@ impl Studio {
             .name("Salvataggio PDF".into())
             .spawn(move || {
                 let write = || -> Result<Option<String>> {
+                    if unchanged_only {
+                        unchanged(&path, &before)?;
+                        return Ok(None);
+                    }
+                    if !same {
+                        write_pdf(&path, &requested, None)?;
+                        return Ok(None);
+                    }
                     let engine = Engine::load(&library()?)?;
-                    if !engine.allows_replacement(&requested)?
-                        || !engine.allows_replacement(&before)?
+                    if !reader.permits_save(&engine, &requested)?
+                        || !reader.permits_save(&engine, &before)?
                     {
                         return Err(crate::language::tr(
                             "Documento firmato o protetto. Salva una copia separata.",
@@ -509,7 +580,7 @@ impl Studio {
         self.error = false;
         self.status = saving_now();
         ctx.request_repaint();
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn poll_write(&mut self, ctx: &Context) -> Result<()> {
@@ -532,20 +603,32 @@ impl Studio {
             Err(_)=>return Err(studio_pdf::localized!("Salvataggio interrotto. Verifica il file prima di riprovare." => "Save interrupted. Check the file before trying again.").into())
         };
         let Some(index) = self.docs.iter().position(|doc| {
-            doc.id == job.tab
-                && doc.path.as_ref() == Some(&job.path)
-                && Arc::ptr_eq(&doc.saved, &job.before)
+            doc.id == job.tab && doc.path == job.source && Arc::ptr_eq(&doc.saved, &job.before)
         }) else {
             return Err(studio_pdf::localized!("File scritto. La scheda è cambiata, verifica la versione su disco." => "File written. The tab changed, check the version on disk.").into());
         };
         let doc = &mut self.docs[index];
-        doc.saved = job.requested;
-        doc.needs_save = false;
+        if job.mode != Mode::Copy {
+            doc.saved = job.requested;
+            doc.needs_save = false;
+            if job.source.as_ref() != Some(&job.path) {
+                doc.name = job
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
+                doc.path = Some(job.path.clone());
+            }
+        }
         let dirty = doc.dirty() || (index == self.active && self.edit.is_some());
         self.remember(job.path);
         if let Some(detail) = warning {
             self.error = true;
             self.status = studio_pdf::localized!("PDF salvato. Versione precedente non archiviata. {}" => "PDF saved. Previous version could not be archived. {}",detail);
+        } else if job.mode == Mode::Copy {
+            self.status =
+                crate::language::tr("Copia salvata. Il documento aperto resta invariato.").into();
         } else if dirty {
             self.status = studio_pdf::localized!("Versione salvata. Restano modifiche più recenti." => "Version saved. Newer edits are still unsaved.");
         } else {

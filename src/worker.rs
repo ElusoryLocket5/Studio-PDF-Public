@@ -159,7 +159,19 @@ impl Engine {
             .groups
             .get_or_init(|| crate::layers::may_have_groups(bytes))
         {
-            crate::layers::read_groups(bytes, page).unwrap_or_default()
+            info.source
+                .with_document(Some(page), |doc| {
+                    if doc.is_encrypted() {
+                        return Ok(Some(Vec::new()));
+                    }
+                    let id = crate::structure::page_id(doc, page)?;
+                    // Unsupported nested groups use the complete representation.
+                    Ok(crate::layers::page_groups(doc, id, true).ok())
+                })
+                .ok()
+                .flatten()
+                .or_else(|| crate::layers::read_groups(bytes, page).ok())
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -216,6 +228,7 @@ enum Request {
     Prepare,
     Revision,
     Append(usize),
+    Rewind(usize),
     Find(String),
     Preview(i32, bool, Frame),
     Lift(i32, usize),
@@ -708,6 +721,7 @@ pub struct PageReader(Arc<Mutex<Pool>>, crate::pdf_depth::Checks);
 
 #[derive(Default)]
 struct Pool {
+    draft: Option<crate::pdf_depth::append::PreviewKey>,
     transferred: Option<(Weak<[u8]>, i32, Box<Preview>)>,
     photo: Option<photo::Warm>,
     preparing: Option<(Weak<[u8]>, std::sync::mpsc::Receiver<()>)>,
@@ -1066,7 +1080,7 @@ fn process<'a>(
                 && crate::visible_box(&doc.pages().get(0)?).is_some();
             Ok((Reply::Editable(allowed), vec![]))
         }
-        Request::Revision | Request::Append(_) => Err(BAD.into()),
+        Request::Revision | Request::Append(_) | Request::Rewind(_) => Err(BAD.into()),
         Request::Find(q) => Ok((Reply::Found(e.find(bytes, &q)?), vec![])),
         Request::Preview(requested, clamp, frame) => {
             let doc = strip.as_ref().ok_or(BAD)?;
@@ -1232,6 +1246,26 @@ fn serve_revision<'a>(
 ) -> Result<bool> {
     let mut strip = None;
     while let Some(req) = next_request(io)? {
+        if let Request::Rewind(len) = req {
+            let bytes = info.source.bytes();
+            if len < 16 << 20
+                || len >= bytes.len()
+                || bytes.len() - len > crate::pdf_depth::append::MAX_PATCH
+                || strip.is_none()
+                || !e.1.borrow().is_empty()
+            {
+                return Err(BAD.into());
+            }
+            drop(strip);
+            let data = crate::image_move::snapshot::extend(&bytes[..len], &[])?;
+            let index = if let Some(mut doc) = info.source.take_deferred() {
+                crate::pdf_depth::append::rewind(&mut doc, bytes, &data)?.map(|cost| (doc, cost))
+            } else {
+                None
+            };
+            *pending = Some(PendingRevision { data, index });
+            return Ok(true);
+        }
         if let Request::Append(prefix) = req {
             let bytes = info.source.bytes();
             if prefix != bytes.len() || strip.is_none() || !e.1.borrow().is_empty() {
