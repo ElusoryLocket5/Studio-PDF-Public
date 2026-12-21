@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.2</title><pubDate>Mon, 21 Dec 2026 14:38:58 GMT</pubDate><description>Studio PDF 2.9.2 · Build 84
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Studio PDF · aggiornamenti</title><link>https://github.com/ElusoryLocket5/Studio-PDF-Public</link><language>it</language><sparkle:bundleIdentifier>local.studiopdf.pilot</sparkle:bundleIdentifier><item><title>Studio PDF 2.9.3</title><pubDate>Mon, 21 Dec 2026 14:56:09 GMT</pubDate><description>Studio PDF 2.9.3 · Build 85
 
 English
 
-- Continuous views reuse the on-screen images of unaffected pages after local edits. Editing data is loaded for the current revision.
-- Prefetch up to three neighbouring pages while idle when memory allows. Optional drag textures are released before evicting complete page previews.
+- Save an existing large document in the background. The file receives the exact confirmed revision, and later edits remain marked as unsaved.
+- Recovery keeps the previous checkpoint during replacement. A conflicting change on disk stops the save without overwriting the external file.
+- Open PDFs whose last compressed index ends at a flush boundary when the full table is present. Incomplete tables are rejected and the original file stays untouched.
+- A more compact representation reduces memory use in tagged PDFs with large sparse tables, preserving each entry and its position.
 
 Italiano
 
-- Le viste continue riutilizzano le anteprime delle pagine vicine dopo una modifica locale. I dati modificabili vengono caricati per la revisione corrente.
-- Nei tempi di inattività si preparano fino a tre pagine vicine se c’è memoria disponibile. Le immagini ausiliarie del trascinamento vengono rilasciate prima delle anteprime complete.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.2/Studio-PDF-2.9.2-aggiornamento.zip" length="35499382" type="application/octet-stream" sparkle:version="84" sparkle:shortVersionString="2.9.2" sparkle:edSignature="MXv8y16du1s+QUTZhJvUCGNSrWRK3Z2z5R6y5uwMjdlbRitsDOi8Rsv8xx5N+LQrajTCapbO9/k5m5RhfDgOBA==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
-edSignature: eBOvkaOyuapNJNNiNCsAHOcGkejxboUWElKKdeLIgLQ2LZmQ3M4Rq6ckyZRZ1mrQK7HWvlvE5twOiAfjRtOpBA==
-length: 1863
+- Salva i documenti pesanti già aperti da disco in sottofondo. Il file riceve la versione confermata e le modifiche successive restano contrassegnate come da salvare.
+- Il recupero conserva la bozza precedente durante la sostituzione. Se il file cambia sul disco, il salvataggio si interrompe senza sovrascrivere le modifiche esterne.
+- Si aprono anche i PDF il cui ultimo indice compresso termina senza chiusura standard, dopo la verifica di tutte le righe. Le tabelle incomplete vengono respinte e l’originale resta intatto.
+- I PDF con tabelle di accessibilità molto estese usano meno memoria. Ogni voce della tabella mantiene la propria posizione.</description><sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion><enclosure url="https://github.com/ElusoryLocket5/Studio-PDF-Public/releases/download/v2.9.3/Studio-PDF-2.9.3-aggiornamento.zip" length="35524249" type="application/octet-stream" sparkle:version="85" sparkle:shortVersionString="2.9.3" sparkle:edSignature="NcZ983cLEwKsufAiewSfPaaP88Sdgm+DgtVx0hMVJYRWCTWEyC6SzDhvKWLWm5T245Q/YGAyKOYBpmerzQ1cAQ==" sparkle:installationType="application"></enclosure></item></channel></rss><!-- sparkle-signatures:
+edSignature: 4L1kD+RuJGQgP62vo16UDd1r/o/jtRlfgyBMsNEfuDyxqpNghqg5Ru3Puu+JqzYJA8B21C1Qd5keHCDHxEk8Aw==
+length: 2478
 -->
